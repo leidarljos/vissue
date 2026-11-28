@@ -3265,3 +3265,89 @@ fn a_duplicated_birth_key_keeps_both_lines() {
         folded.conflicts
     );
 }
+
+/// U+0000 sits inside a headline. The org reader writes it back, and the
+/// fold has to keep the same title. U+0001 is the neighbouring control.
+#[test]
+fn a_title_holding_a_zero_byte_folds() {
+    fn heading_title(title: &str) -> String {
+        let org = format!("* TODO [#B] {title}\n:PROPERTIES:\n:ID:         proj-1\n:END:\n");
+        let doc = IssueDoc::parse("proj", PathBuf::from("issues.org"), &org).unwrap();
+        assert_eq!(doc.headings.len(), 1);
+        assert_eq!(doc.headings[0].title, title);
+        let again = IssueDoc::parse(
+            "proj",
+            PathBuf::from("issues.org"),
+            &doc.headings[0].render(),
+        )
+        .unwrap();
+        assert_eq!(again.headings[0].title, title);
+        let described = describe("proj", &doc.headings).expect("describe");
+        let folded = fold(&described).expect("fold");
+        let got = folded.issues[&("proj".to_string(), "proj-1".to_string())]
+            .title
+            .clone();
+        assert_eq!(got, title);
+        let bytes = described[0].message_bytes().unwrap();
+        let back = Op::from_message_bytes(&bytes).unwrap();
+        match &back.kind {
+            OpKind::GenesisImport { heading, .. } => assert_eq!(heading.title, title),
+            other => panic!("genesis, got {other:?}"),
+        }
+        got
+    }
+
+    assert_eq!(heading_title("before\u{0000}after"), "before\u{0000}after");
+    assert_eq!(heading_title("before\u{0001}after"), "before\u{0001}after");
+}
+
+/// `a\0b` / `c` and `a` / `b\0c` are one hash of project, a zero, and the id.
+/// Neither spelling may enter. The hash itself stays, so the two calls still
+/// compare equal.
+#[test]
+fn a_zero_byte_in_the_project_or_the_id_is_rejected() {
+    let birth = Op::create("a\0b", "c", "Original", "seat");
+    let anchor = Op::create("kept", "kept-1", "Kept", "seat").expect("anchor");
+    let write = Op::set_field(&[&anchor], "a", "b\0c", "title", "Hijacked", "seat");
+    if let (Ok(birth), Ok(_)) = (&birth, &write) {
+        let write = Op::set_field(&[birth], "a", "b\0c", "title", "Hijacked", "seat")
+            .expect("set_field on the birth");
+        let folded = fold(&[birth.clone(), write]).expect("fold");
+        let shown = folded
+            .issues
+            .iter()
+            .map(|((project, id), heading)| format!("{project:?} {id:?} {:?}", heading.title))
+            .collect::<Vec<_>>()
+            .join("; ");
+        panic!(
+            "aliased key folded with {} conflicts: {shown}",
+            folded.conflicts.len()
+        );
+    }
+    let birth = birth
+        .expect_err("a project contains a zero byte")
+        .to_string();
+    let write = write
+        .expect_err("an issue id contains a zero byte")
+        .to_string();
+    assert_eq!(birth, "a project contains a zero byte");
+    assert_eq!(write, "an issue id contains a zero byte");
+
+    let aliased = IssueKey::derive("a\0b", "c");
+    assert_eq!(aliased, IssueKey::derive("a", "b\0c"));
+    let hex: String = aliased
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(hex, "ddaa3690b66d3290aec21352be252929");
+
+    let imported = describe("a\0b", &[heading("c")])
+        .expect_err("import project")
+        .to_string();
+    assert_eq!(imported, "a project contains a zero byte");
+    let imported = describe("a", &[heading("b\0c")])
+        .expect_err("import id")
+        .to_string();
+    assert_eq!(imported, "an issue id contains a zero byte");
+}

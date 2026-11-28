@@ -139,9 +139,12 @@ pub struct CreateOpts<'a> {
 /// # Errors
 ///
 /// Returns an error if the priority is not `A`/`B`/`C`, a date does not parse,
-/// `parent` is not a known org id, the id space is exhausted, or the file
-/// cannot be locked or rewritten.
+/// `parent` is not a known org id, the project contains a zero byte, the id
+/// space is exhausted, or the file cannot be locked or rewritten.
 pub fn create(layout: &Layout, project: &str, title: &str, opts: CreateOpts<'_>) -> Result<String> {
+    if project.as_bytes().contains(&0) {
+        return Err(anyhow!("a project contains a zero byte").into());
+    }
     // A board this tracker projects from another holds its issues there; a
     // heading written here lands in a stub no seat reads. Its inbox is where
     // work for it goes, so the issue is written there with its id, and the
@@ -471,8 +474,15 @@ fn inbox_heading(title: &str, body: &str) -> InboxHeading {
 ///
 /// # Errors
 ///
-/// Returns an error when the id is not in that form.
+/// Returns an error when the id is not in that form, or when the project or
+/// the id contains a zero byte.
 pub(crate) fn validate_explicit_id(project: &str, id: &str) -> Result<()> {
+    if project.as_bytes().contains(&0) {
+        return Err(anyhow!("a project contains a zero byte").into());
+    }
+    if id.as_bytes().contains(&0) {
+        return Err(anyhow!("an issue id contains a zero byte").into());
+    }
     let prefix = format!("{project}-");
     let Some(suffix) = id.strip_prefix(&prefix) else {
         return Err(anyhow!("--id {id} is not {project}-<suffix>").into());

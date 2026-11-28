@@ -197,7 +197,7 @@ impl Op {
     ///
     /// # Errors
     ///
-    /// Returns an error when `project` or `short_id` is empty.
+    /// Returns an error when `project` or `short_id` is empty or contains a zero byte.
     pub fn create(project: &str, short_id: &str, title: &str, seat: &str) -> Result<Self> {
         if project.is_empty() || short_id.is_empty() {
             return Err(bad("an op needs a project and an issue id"));
@@ -220,7 +220,8 @@ impl Op {
     ///
     /// # Errors
     ///
-    /// Returns an error when a parent cannot be encoded, or the names are empty.
+    /// Returns an error when a parent cannot be encoded, the names are empty,
+    /// or `project` or `short_id` contains a zero byte.
     pub fn set_field(
         parents: &[&Self],
         project: &str,
@@ -245,7 +246,8 @@ impl Op {
     ///
     /// # Errors
     ///
-    /// Returns an error when a parent cannot be encoded, or the names are empty.
+    /// Returns an error when a parent cannot be encoded, the names are empty,
+    /// or `project` or `short_id` contains a zero byte.
     pub fn append_log(
         parents: &[&Self],
         project: &str,
@@ -272,6 +274,12 @@ impl Op {
         if project.is_empty() || short_id.is_empty() {
             return Err(bad("an op needs a project and an issue id"));
         }
+        // The key hashes project, one zero, then the id. A zero inside either
+        // side is a second split, so two different pairs become one key.
+        // Free text keeps its zeros; only these two inputs are refused.
+        // The hash bytes are unchanged.
+        reject_zero_byte("a project", project)?;
+        reject_zero_byte("an issue id", short_id)?;
         let mut ids = Vec::with_capacity(parents.len());
         let mut max_lamport = 0u64;
         for parent in parents {
@@ -308,8 +316,7 @@ impl Op {
     ///
     /// # Errors
     ///
-    /// Returns an error when a text field contains a zero byte or the op is
-    /// too large for one segment.
+    /// Returns an error when the op is too large for one segment.
     pub fn canonical_segment(&self) -> Result<Vec<u8>> {
         encode_op(self)
     }
@@ -334,8 +341,9 @@ impl Op {
     /// # Errors
     ///
     /// Returns an error when the bytes are not the canonical encoding of one
-    /// op, the issue key is not [`IssueKey::derive`] of its project and id, or
-    /// a field name is not one the fold can write.
+    /// op, the project or issue id contains a zero byte, the issue key is not
+    /// [`IssueKey::derive`] of its project and id, or a field name is not one
+    /// the fold can write.
     pub fn from_message_bytes(bytes: &[u8]) -> Result<Self> {
         if bytes.len() < 8 || !bytes.len().is_multiple_of(8) {
             return Err(bad("op message is not a whole number of words"));
@@ -353,7 +361,8 @@ impl Op {
 ///
 /// # Errors
 ///
-/// Returns an error when a heading has no id.
+/// Returns an error when a heading has no id, or the project or that id
+/// contains a zero byte.
 pub fn describe(project: &str, headings: &[IssueHeading]) -> Result<Vec<Op>> {
     headings
         .iter()
@@ -392,8 +401,8 @@ pub fn describe(project: &str, headings: &[IssueHeading]) -> Result<Vec<Op>> {
 /// # Errors
 ///
 /// Returns an error when a parent is missing, the lamport clock does not
-/// match the parents, the graph has a cycle, or an op names an issue that
-/// has not been created.
+/// match the parents, the graph has a cycle, an op names an issue that
+/// has not been created, or a project or issue id contains a zero byte.
 pub fn fold(ops: &[Op]) -> Result<Folded> {
     for op in ops {
         check_op(op)?;
@@ -435,6 +444,16 @@ fn require_created(mem: &Mem) -> Result<()> {
 
 fn bad(msg: impl Into<String>) -> Error {
     anyhow!(msg.into()).into()
+}
+
+/// A zero byte is legal in Cap'n Proto text. It is not legal in a project or
+/// an issue id. [`IssueKey::derive`] writes the project, one zero, then the
+/// id, and that encoding is injective only when neither side contains a zero.
+fn reject_zero_byte(what: &str, value: &str) -> Result<()> {
+    if value.as_bytes().contains(&0) {
+        return Err(bad(format!("{what} contains a zero byte")));
+    }
+    Ok(())
 }
 
 fn index(ops: &[Op]) -> Result<BTreeMap<OpId, Op>> {
@@ -2161,6 +2180,7 @@ fn genesis_diff(heading: &IssueHeading, parsed: &IssueHeading) -> Option<String>
 }
 
 fn check_op(op: &Op) -> Result<()> {
+    reject_zero_byte("a project", &op.project)?;
     match &op.kind {
         OpKind::Create {
             short_id,
@@ -2168,6 +2188,7 @@ fn check_op(op: &Op) -> Result<()> {
             state,
             priority,
         } => {
+            reject_zero_byte("an issue id", short_id)?;
             stores("id", short_id, "")?;
             stores("title", title, "")?;
             stores("state", state, "")?;
@@ -2175,6 +2196,7 @@ fn check_op(op: &Op) -> Result<()> {
             require_derived(&op.project, short_id, op.issue)
         }
         OpKind::GenesisImport { heading, .. } => {
+            reject_zero_byte("an issue id", &heading.id)?;
             genesis_round_trip(heading)?;
             require_derived(&op.project, &heading.id, op.issue)
         }
@@ -2833,9 +2855,9 @@ fn parents_node(ids: &[OpId]) -> Option<Node> {
 }
 
 fn text_node(text: &str) -> Result<Node> {
-    if text.as_bytes().contains(&0) {
-        return Err(bad("a text field contains a zero byte"));
-    }
+    // Text is a sized UTF-8 blob whose last byte is zero. An earlier zero
+    // is part of the string. A headline title can hold U+0000, and the org
+    // reader writes that title back.
     let mut bytes = text.as_bytes().to_vec();
     bytes.push(0);
     Ok(Node::Bytes(bytes))
@@ -3478,9 +3500,6 @@ fn as_text(bytes: Vec<u8>) -> Result<String> {
     let Some((&0, body)) = bytes.split_last() else {
         return Err(bad("text is missing its trailing zero"));
     };
-    if body.contains(&0) {
-        return Err(bad("text contains an interior zero"));
-    }
     String::from_utf8(body.to_vec()).map_err(|_| bad("text is not utf-8"))
 }
 
