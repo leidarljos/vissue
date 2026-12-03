@@ -1,0 +1,25 @@
+[workspace]
+name = "vissue"
+channels = ["conda-forge"]
+platforms = ["linux-64", "linux-aarch64", "osx-arm64"]
+
+# rust-toolchain.toml pins 1.97.1; this pins the same series. cargo,
+# clippy and rustfmt come from the rust package; the compilers are
+# the linker and C toolchain the build scripts call. emacs runs the
+# org interop test against the release binary.
+[dependencies]
+rust = "1.97.*"
+c-compiler = "*"
+cxx-compiler = "*"
+emacs = "*"
+
+[target.linux.dependencies]
+libxkbcommon = "*"
+
+[tasks]
+build = "cargo build --locked --release --bin vissue"
+test = "cargo test --locked --workspace --no-fail-fast"
+clippy = "cargo clippy --locked --workspace --all-targets -- -D warnings"
+fmt-check = "cargo fmt --all --check"
+docs = "cargo doc --locked --workspace --no-deps --document-private-items"
+org-interop = { cmd = "bash tests/org_interop.sh ./target/release/vissue", depends-on = ["build"] }
