@@ -7,9 +7,7 @@ use capnp::serialize;
 use serde_json::Value;
 
 use crate::frame::{FrameError, Framing};
-use crate::rpc::{
-    Error, JsonRpcError, JsonRpcId, JsonRpcRequest, JsonRpcResponse, Notification,
-};
+use crate::rpc::{Error, JsonRpcError, JsonRpcId, JsonRpcRequest, JsonRpcResponse, Notification};
 use crate::vissue_wire_capnp::{SummonAction, rpc_envelope, rpc_id, rpc_response, summon_request};
 
 /// Decoded control-socket envelope carried inside a Cap'n Proto frame.
@@ -49,7 +47,9 @@ fn read_rpc_id(reader: rpc_id::Reader<'_>) -> Result<Option<JsonRpcId>, Error> {
         rpc_id::NullVal(()) => Ok(Some(JsonRpcId::Null)),
         rpc_id::Number(n) => Ok(Some(JsonRpcId::Number(n))),
         rpc_id::Text(res) => {
-            let text = res?.to_str().map_err(|e| capnp::Error::failed(e.to_string()))?;
+            let text = res?
+                .to_str()
+                .map_err(|e| capnp::Error::failed(e.to_string()))?;
             Ok(Some(JsonRpcId::String(text.to_string())))
         }
     }
@@ -246,9 +246,10 @@ pub fn decode_request_payload(payload: &[u8], framing: Framing) -> Result<JsonRp
     match framing {
         Framing::Capnp => match decode_envelope_capnp(payload)? {
             WireMessage::Request(req) => Ok(req),
-            WireMessage::Notification(note) => {
-                Ok(JsonRpcRequest::notification(note.method(), note.to_params()))
-            }
+            WireMessage::Notification(note) => Ok(JsonRpcRequest::notification(
+                note.method(),
+                note.to_params(),
+            )),
             WireMessage::Response(_) => Err(Error::Frame(FrameError::InvalidCapnpFrame)),
         },
         Framing::Jsonl | Framing::Headers => {
@@ -341,7 +342,8 @@ mod tests {
             WireMessage::Request(req)
         );
 
-        let resp_ok = JsonRpcResponse::ok(Some(JsonRpcId::String("s1".into())), json!({"ok": true}));
+        let resp_ok =
+            JsonRpcResponse::ok(Some(JsonRpcId::String("s1".into())), json!({"ok": true}));
         let bytes = encode_response_capnp(&resp_ok).unwrap();
         assert_eq!(
             decode_envelope_capnp(&bytes).unwrap(),
@@ -386,8 +388,14 @@ mod tests {
             (SummonVerb::Toggle, Some("tok-42".into()))
         );
         let bytes = encode_summon_capnp(SummonVerb::Hide, Some("ignored")).unwrap();
-        assert_eq!(decode_summon_capnp(&bytes).unwrap(), (SummonVerb::Hide, None));
+        assert_eq!(
+            decode_summon_capnp(&bytes).unwrap(),
+            (SummonVerb::Hide, None)
+        );
         let bytes = encode_summon_capnp(SummonVerb::Show, None).unwrap();
-        assert_eq!(decode_summon_capnp(&bytes).unwrap(), (SummonVerb::Show, None));
+        assert_eq!(
+            decode_summon_capnp(&bytes).unwrap(),
+            (SummonVerb::Show, None)
+        );
     }
 }

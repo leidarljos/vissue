@@ -518,8 +518,8 @@ fn write_locked(
     resp: &JsonRpcResponse,
     framing: Framing,
 ) -> io::Result<()> {
-    let bytes = vissue_control::wire::encode_response_payload(resp, framing)
-        .map_err(io::Error::other)?;
+    let bytes =
+        vissue_control::wire::encode_response_payload(resp, framing).map_err(io::Error::other)?;
     let mut guard = writer.lock().unwrap_or_else(|p| p.into_inner());
     write_message(&mut *guard, &bytes, framing)?;
     guard.flush()

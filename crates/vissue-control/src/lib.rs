@@ -6,6 +6,7 @@ pub mod frame;
 pub mod path;
 pub mod rpc;
 /// Generated Cap'n Proto wire schema for control RPC and HUD summon.
+#[rustfmt::skip]
 #[allow(
     missing_docs,
     missing_debug_implementations,
