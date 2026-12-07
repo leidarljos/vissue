@@ -565,6 +565,11 @@ fn dispatch_update(
     let params: UpdateParams = decode(params)?;
     let agent = resolve_agent(session, params.agent.as_deref())?;
     let priority = parse_priority(params.priority.as_deref())?;
+    if let Some(w) = params.weight
+        && !w.is_finite()
+    {
+        return Err(invalid_params("weight must be finite"));
+    }
     let outcome = ops::update_as_pred(
         &state.layout,
         &params.id,
@@ -577,7 +582,10 @@ fn dispatch_update(
             if_state: params.if_state.as_deref(),
             if_gen: params.if_gen,
         },
-        vissue_core::Weighting::default(),
+        vissue_core::Weighting {
+            weight: params.weight,
+            edge: params.edge.as_deref(),
+        },
     )
     .map_err(map_core)?;
     let issue = detail_one(&state.layout, &params.id);

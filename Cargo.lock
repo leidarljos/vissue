@@ -6134,6 +6134,7 @@ dependencies = [
 name = "vissue-control"
 version = "0.25.1"
 dependencies = [
+ "capnp",
  "nix 0.31.3",
  "serde",
  "serde_json",

@@ -47,8 +47,17 @@ impl CrossProcessLock {
             .append(true)
             .open(&lock_path)
             .with_context(|| format!("open lock {}", lock_path.display()))?;
-        file.lock_exclusive()
-            .with_context(|| format!("lock {}", lock_path.display()))?;
+        loop {
+            match file.lock_exclusive() {
+                Ok(()) => break,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    return Err(err)
+                        .with_context(|| format!("lock {}", lock_path.display()))
+                        .map_err(crate::error::Error::from);
+                }
+            }
+        }
         Ok(Self { file })
     }
 }

@@ -270,7 +270,7 @@ pub fn send_command_to(path: &Path, action: SummonAction) -> Result<(), SummonEr
     send_request_to(path, &SummonRequest::new(action))
 }
 
-/// Write one wire line to `path`.
+/// Write one Cap'n Proto framed summon request to `path`.
 ///
 /// # Errors
 ///
@@ -280,11 +280,24 @@ pub fn send_request_to(path: &Path, req: &SummonRequest) -> Result<(), SummonErr
     #[cfg(unix)]
     {
         use std::os::unix::net::UnixStream;
+        use vissue_control::frame::{Framing, write_message};
+        use vissue_control::wire::{SummonVerb, encode_summon_capnp};
+
         let mut stream = UnixStream::connect(path)
             .map_err(|err| SummonError::NotRunning(format!("{}: {err}", path.display())))?;
         let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-        let line = encode_request(req);
-        stream.write_all(line.as_bytes())?;
+        let verb = match req.action {
+            SummonAction::Show => SummonVerb::Show,
+            SummonAction::Hide => SummonVerb::Hide,
+            SummonAction::Toggle => SummonVerb::Toggle,
+        };
+        let token = match req.action {
+            SummonAction::Hide => None,
+            _ => req.token.as_deref().and_then(sanitize_token),
+        };
+        let payload = encode_summon_capnp(verb, token.as_deref())
+            .map_err(|err| SummonError::Other(err.to_string()))?;
+        write_message(&mut stream, &payload, Framing::Capnp)?;
         stream.flush()?;
         Ok(())
     }
@@ -441,8 +454,29 @@ fn accept_loop(listener: std::os::unix::net::UnixListener) {
 
 #[cfg(unix)]
 fn read_action(stream: std::os::unix::net::UnixStream) -> Option<SummonRequest> {
+    use vissue_control::frame::{CAPNP_MAGIC, Framing, read_message};
+    use vissue_control::wire::{SummonVerb, decode_summon_capnp};
+
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let mut reader = BufReader::new(stream);
+    let first = *reader.fill_buf().ok()?.first()?;
+    if first == CAPNP_MAGIC[0] {
+        let (payload, framing) = read_message(&mut reader).ok()?;
+        if framing != Framing::Capnp {
+            return None;
+        }
+        let (verb, token) = decode_summon_capnp(&payload).ok()?;
+        let action = match verb {
+            SummonVerb::Show => SummonAction::Show,
+            SummonVerb::Hide => SummonAction::Hide,
+            SummonVerb::Toggle => SummonAction::Toggle,
+        };
+        let token = match action {
+            SummonAction::Hide => None,
+            _ => token.as_deref().and_then(sanitize_token),
+        };
+        return Some(SummonRequest { action, token });
+    }
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
     parse_request(&line)
@@ -817,5 +851,39 @@ mod tests {
             err,
             SummonError::NotRunning(_) | SummonError::Unsupported
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_action_accepts_legacy_text_fallback() {
+        use std::os::unix::net::UnixListener;
+
+        let dir =
+            std::env::temp_dir().join(format!("vissue-hud-summon-legacy-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("hud.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).expect("bind");
+        let (tx, rx) = mpsc::sync_channel(1);
+        let path_server = path.clone();
+        let handle = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let req = read_action(stream).expect("legacy request");
+            tx.send(req).unwrap();
+            let _ = std::fs::remove_file(&path_server);
+        });
+        let mut client = std::os::unix::net::UnixStream::connect(&path).expect("connect");
+        client.write_all(b"toggle legacy-tok\n").expect("write");
+        client.flush().expect("flush");
+        let got = rx.recv_timeout(Duration::from_secs(2)).expect("recv");
+        assert_eq!(
+            got,
+            SummonRequest {
+                action: SummonAction::Toggle,
+                token: Some("legacy-tok".into()),
+            }
+        );
+        handle.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

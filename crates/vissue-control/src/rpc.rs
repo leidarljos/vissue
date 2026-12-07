@@ -49,6 +49,8 @@ pub enum Error {
     Io(std::io::Error),
     /// JSON encode or decode.
     Json(serde_json::Error),
+    /// Cap'n Proto encode or decode.
+    Capnp(capnp::Error),
     /// Frame read or write.
     Frame(FrameError),
     /// Server JSON-RPC error object.
@@ -62,6 +64,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::Io(err) => write!(f, "{err}"),
             Error::Json(err) => write!(f, "{err}"),
+            Error::Capnp(err) => write!(f, "{err}"),
             Error::Frame(err) => write!(f, "{err}"),
             Error::Rpc(err) => write!(f, "{}", err.message),
             Error::Unsupported(msg) => write!(f, "{msg}"),
@@ -74,6 +77,7 @@ impl std::error::Error for Error {
         match self {
             Error::Io(err) => Some(err),
             Error::Json(err) => Some(err),
+            Error::Capnp(err) => Some(err),
             Error::Frame(err) => Some(err),
             _ => None,
         }
@@ -89,6 +93,12 @@ impl From<std::io::Error> for Error {
 impl From<serde_json::Error> for Error {
     fn from(err: serde_json::Error) -> Self {
         Error::Json(err)
+    }
+}
+
+impl From<capnp::Error> for Error {
+    fn from(err: capnp::Error) -> Self {
+        Error::Capnp(err)
     }
 }
 
@@ -908,7 +918,7 @@ pub struct CreateParams {
 }
 
 /// `issue/update` params.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UpdateParams {
     /// Issue id.
     pub id: String,
@@ -924,6 +934,12 @@ pub struct UpdateParams {
     /// Remove this blocker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unblock: Option<String>,
+    /// Edge importance weight for `block` or `edge`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<f64>,
+    /// Target edge to weight (`parent`, origin edge, pivot edge, or `link:ID`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<String>,
     /// Refuse unless the heading is still this state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub if_state: Option<String>,
@@ -2106,6 +2122,8 @@ mod tests {
             priority: None,
             block: None,
             unblock: None,
+            weight: None,
+            edge: None,
             if_state: None,
             if_gen: None,
             agent: None,

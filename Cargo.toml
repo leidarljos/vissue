@@ -54,6 +54,7 @@ vissue-serve = { version = "0.25.1", path = "crates/vissue-serve" }
 vissue-tui = { version = "0.25.1", path = "crates/vissue-tui" }
 # [[[end]]]
 anyhow = "1"
+capnp = "0.27"
 chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
