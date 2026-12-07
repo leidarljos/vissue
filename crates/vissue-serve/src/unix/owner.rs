@@ -32,7 +32,7 @@ pub(super) struct OwnerState {
     pub layout: vissue_core::config::Layout,
     pub clients: AtomicUsize,
     pub client_sem: Arc<Semaphore>,
-    pub catalog: RwLock<Catalog>,
+    pub catalog: RwLock<Arc<Catalog>>,
     pub selection: Mutex<Option<(String, String)>>,
     pub bus: Bus,
     pub reload_sem: Semaphore,
@@ -45,11 +45,15 @@ impl OwnerState {
             layout,
             clients: AtomicUsize::new(0),
             client_sem: Arc::new(Semaphore::new(MAX_CLIENTS)),
-            catalog: RwLock::new(catalog),
+            catalog: RwLock::new(Arc::new(catalog)),
             selection: Mutex::new(None),
             bus: Bus::new(),
             reload_sem: Semaphore::new(2),
         })
+    }
+
+    pub(super) fn snapshot(&self) -> Arc<Catalog> {
+        Arc::clone(&self.catalog.read().unwrap_or_else(|p| p.into_inner()))
     }
 }
 

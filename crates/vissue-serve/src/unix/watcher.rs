@@ -73,11 +73,7 @@ pub async fn run(state: Arc<OwnerState>) -> Result<()> {
 
     let mut last_gen = events::generation(&state.layout);
     let mut last_mtimes = collect_mtimes(&state.layout);
-    let mut published = state
-        .catalog
-        .read()
-        .unwrap_or_else(|p| p.into_inner())
-        .revision;
+    let mut published = state.snapshot().revision;
     let mut pending: Option<Pending> = None;
     let mut poll = tokio::time::interval(Duration::from_millis(GEN_POLL_MS));
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -243,13 +239,13 @@ async fn rebuild(state: &OwnerState, dirty: HashSet<String>, full: bool, publish
         return;
     };
     let note = {
-        let mut cat = state.catalog.write().unwrap_or_else(|p| p.into_inner());
+        let mut guard = state.catalog.write().unwrap_or_else(|p| p.into_inner());
         let settled =
-            cat.revision == *published && cat.generation == events::generation(&state.layout);
+            guard.revision == *published && guard.generation == events::generation(&state.layout);
         match reload {
             Reload::Full { recs, dirty } => {
                 let dirty = if settled {
-                    cat.changed_projects(&state.layout, &recs)
+                    guard.changed_projects(&state.layout, &recs)
                 } else {
                     dirty
                 };
@@ -266,28 +262,28 @@ async fn rebuild(state: &OwnerState, dirty: HashSet<String>, full: bool, publish
                             .collect(),
                     )
                 };
-                cat.apply_full(&state.layout, recs, dirty, ids);
+                Arc::make_mut(&mut *guard).apply_full(&state.layout, recs, dirty, ids);
             }
             Reload::Partial(parts) => {
                 let parts: Vec<_> = parts
                     .into_iter()
                     .filter(|(project, fresh)| {
                         let listed = state.layout.project_issues_path(project).exists();
-                        !settled || !cat.holds(project, listed, fresh)
+                        !settled || !guard.holds(project, listed, fresh)
                     })
                     .collect();
                 if parts.is_empty() {
                     return;
                 }
-                cat.replace_projects(&state.layout, parts);
+                Arc::make_mut(&mut *guard).replace_projects(&state.layout, parts);
             }
         }
-        *published = cat.revision;
+        *published = guard.revision;
         Notification::VaultChanged(VaultChanged {
-            generation: cat.generation,
-            revision: cat.revision,
-            projects: cat.dirty_projects.clone(),
-            ids: cat.dirty_ids.clone(),
+            generation: guard.generation,
+            revision: guard.revision,
+            projects: guard.dirty_projects.clone(),
+            ids: guard.dirty_ids.clone(),
         })
     };
     state.bus.broadcast(&note);

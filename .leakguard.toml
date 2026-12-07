@@ -4,6 +4,7 @@
 allow = [
     "vissue ",
     "vissue:",
+    "discovered-from",
     "chatgpt",
     "claude",
 ]

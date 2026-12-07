@@ -1,5 +1,6 @@
 //! JSON-RPC method table. Reads use the cached catalog; mutations call `ops`.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use serde::de::DeserializeOwned;
@@ -24,7 +25,7 @@ use vissue_core::report;
 use vissue_core::store::find_by_id;
 use vissue_core::views::{IssueDetail, ListQuery};
 
-use super::catalog::{INITIAL_REVISION, load_project_recs};
+use super::catalog::{Catalog, load_project_recs};
 use super::owner::{OwnerState, Session};
 use crate::LIVE_CAPABILITIES;
 
@@ -44,7 +45,7 @@ pub fn dispatch_ex(state: &OwnerState, session: &mut Session, req: &JsonRpcReque
     let id = req.id.clone();
     let started = Instant::now();
     let mut after = Vec::new();
-    let mut result = match req.method.as_str() {
+    let result = match req.method.as_str() {
         "initialize" => dispatch_initialize(state, session, req.params.as_ref()),
         "identity/get" => dispatch_identity(state, session),
         "issue/list" => dispatch_list(state, req.params.as_ref(), false),
@@ -95,12 +96,6 @@ pub fn dispatch_ex(state: &OwnerState, session: &mut Session, req: &JsonRpcReque
         other => Err(method_not_found(other)),
     };
     if is_mutating(req.method.as_str()) {
-        if let Ok(value) = result.as_mut() {
-            let revision = refresh_after_write(state);
-            if let Some(slot) = value.get_mut("revision") {
-                *slot = json!(revision);
-            }
-        }
         let ms = started.elapsed().as_millis();
         let id_label = req
             .params
@@ -123,17 +118,95 @@ pub fn dispatch_ex(state: &OwnerState, session: &mut Session, req: &JsonRpcReque
     }
 }
 
-/// Rebuild the catalog from disk after a write, so a read on the same
-/// connection sees it, and hand back the revision. A full reload, since
-/// `refile` touches two projects; an unreadable catalog keeps the previous
-/// revision.
-fn refresh_after_write(state: &OwnerState) -> u64 {
+/// Resolve `project` against existing project names case-insensitively.
+fn resolve_project_case(state: &OwnerState, project: &str) -> String {
+    let cat = state.snapshot();
+    cat.projects
+        .iter()
+        .find(|p| p.eq_ignore_ascii_case(project))
+        .cloned()
+        .unwrap_or_else(|| project.to_string())
+}
+
+/// Look up an issue's project in the in-memory catalog first (O(1)), falling
+/// back to a disk scan only if the id is absent from the snapshot.
+fn project_of_id(state: &OwnerState, id: &str) -> Option<String> {
+    let cat = state.snapshot();
+    if let Some(&idx) = cat.by_id.get(id)
+        && let Some(rec) = cat.issues.get(idx)
+    {
+        return Some(rec.project.clone());
+    }
+    find_by_id(&state.layout, id)
+        .ok()
+        .flatten()
+        .map(|(_, _, project)| project)
+}
+
+/// Reload the full catalog from disk. Used for multi-project operations whose
+/// touched set is not known ahead of time (`release`, whole-vault `normalize`).
+fn refresh_full(state: &OwnerState) -> Arc<Catalog> {
     let Ok(recs) = load_recs(&state.layout) else {
-        return catalog_revision(state);
+        return state.snapshot();
     };
-    let mut cat = state.catalog.write().unwrap_or_else(|p| p.into_inner());
-    cat.apply_full(&state.layout, recs, Vec::new(), None);
-    cat.revision
+    let mut guard = state.catalog.write().unwrap_or_else(|p| p.into_inner());
+    Arc::make_mut(&mut *guard).apply_full(&state.layout, recs, Vec::new(), None);
+    Arc::clone(&*guard)
+}
+
+/// Reload only the project files a mutation touched, then swap the catalog
+/// snapshot under a brief write lock. Falls back to [`refresh_full`] when
+/// `projects` is empty or any targeted project fails to load.
+fn refresh_projects(state: &OwnerState, projects: &[String]) -> Arc<Catalog> {
+    let mut unique: Vec<&str> = Vec::with_capacity(projects.len());
+    for p in projects {
+        if !p.is_empty() && !unique.contains(&p.as_str()) {
+            unique.push(p.as_str());
+        }
+    }
+    if unique.is_empty() {
+        return refresh_full(state);
+    }
+    let mut parts = Vec::with_capacity(unique.len());
+    for project in unique {
+        let Ok(recs) = load_project_recs(&state.layout, project) else {
+            return refresh_full(state);
+        };
+        parts.push((project.to_string(), recs));
+    }
+    let mut guard = state.catalog.write().unwrap_or_else(|p| p.into_inner());
+    Arc::make_mut(&mut *guard).replace_projects(&state.layout, parts);
+    Arc::clone(&*guard)
+}
+
+fn finish_mutation(
+    state: &OwnerState,
+    report: String,
+    issue_id: Option<&str>,
+    touched_projects: &[String],
+) -> Result<Value, JsonRpcError> {
+    let mut cat = refresh_projects(state, touched_projects);
+    if let Some(id) = issue_id
+        && !cat.by_id.contains_key(id)
+        && let Ok(Some((_, _, actual_project))) = find_by_id(&state.layout, id)
+        && !touched_projects.iter().any(|p| p == &actual_project)
+    {
+        cat = refresh_projects(state, &[actual_project]);
+    }
+    let issue = issue_id.and_then(|id| {
+        let svc = CatalogService::from_recs_indexed(&cat.issues, &cat.by_id);
+        svc.detail(id)
+            .ok()
+            .or_else(|| detail_one(&state.layout, id))
+    });
+    serde_json::to_value(MutResult {
+        ok: true,
+        report,
+        issue,
+        revision: cat.revision,
+        generation: cat.generation,
+    })
+    .map_err(map_json)
 }
 
 fn is_mutating(method: &str) -> bool {
@@ -172,27 +245,19 @@ fn map_json(err: serde_json::Error) -> JsonRpcError {
 }
 
 fn catalog_revision(state: &OwnerState) -> u64 {
-    state
-        .catalog
-        .read()
-        .map(|c| c.revision)
-        .unwrap_or(INITIAL_REVISION)
+    state.snapshot().revision
 }
 
 fn catalog_generation(state: &OwnerState) -> u64 {
-    state
-        .catalog
-        .read()
-        .map(|c| c.generation)
-        .unwrap_or_else(|_| events::generation(&state.layout))
+    state.snapshot().generation
 }
 
 fn with_service<T>(
     state: &OwnerState,
     f: impl FnOnce(&CatalogService<'_>, u64, u64) -> Result<T, JsonRpcError>,
 ) -> Result<T, JsonRpcError> {
-    let cat = state.catalog.read().unwrap_or_else(|p| p.into_inner());
-    let svc = CatalogService::from_recs(&cat.issues);
+    let cat = state.snapshot();
+    let svc = CatalogService::from_recs_indexed(&cat.issues, &cat.by_id);
     f(&svc, cat.revision, cat.generation)
 }
 
@@ -250,13 +315,7 @@ fn dispatch_list(
             .map_err(map_json);
         }
         let ready = ready_forced || params.ready.unwrap_or(false);
-        let total = svc
-            .issues_rows(ListQuery {
-                project: params.project.clone(),
-                ..ListQuery::default()
-            })
-            .map_err(map_core)?
-            .len() as u64;
+        let total = svc.count_project(params.project.as_deref());
         let matched_rows = svc
             .issues_rows(ListQuery {
                 project: params.project.clone(),
@@ -338,10 +397,10 @@ fn dispatch_agenda(state: &OwnerState, params: Option<&Value>) -> Result<Value, 
 fn dispatch_tree(state: &OwnerState, params: Option<&Value>) -> Result<Value, JsonRpcError> {
     let params: TreeParams = decode(params)?;
     let format = params.format.as_deref().unwrap_or("nodes");
-    let cat = state.catalog.read().unwrap_or_else(|p| p.into_inner());
+    let cat = state.snapshot();
     match format {
         "nodes" => {
-            let svc = CatalogService::from_recs(&cat.issues);
+            let svc = CatalogService::from_recs_indexed(&cat.issues, &cat.by_id);
             serde_json::to_value(TreeResult::Nodes(svc.tree(&params.id).map_err(map_core)?))
                 .map_err(map_json)
         }
@@ -369,10 +428,11 @@ fn dispatch_related(state: &OwnerState, params: Option<&Value>) -> Result<Value,
 /// mutating table even for a read, since it is one request.
 fn dispatch_deed(state: &OwnerState, params: Option<&Value>) -> Result<Value, JsonRpcError> {
     let params: DeedParams = decode(params)?;
+    let project = project_of_id(state, &params.id);
     let report =
         ops::deed(&state.layout, &params.id, &params.add, &params.remove).map_err(map_core)?;
-    let issue = detail_one(&state.layout, &params.id);
-    mut_result(state, report, issue)
+    let touched: Vec<String> = project.into_iter().collect();
+    finish_mutation(state, report, Some(&params.id), &touched)
 }
 
 /// `issue/recall`: the working set for an issue, as structure.
@@ -457,7 +517,7 @@ fn dispatch_open(
 }
 
 fn dispatch_projects(state: &OwnerState) -> Result<Value, JsonRpcError> {
-    let cat = state.catalog.read().unwrap_or_else(|p| p.into_inner());
+    let cat = state.snapshot();
     serde_json::to_value(ProjectListResult {
         projects: cat.projects.clone(),
         revision: cat.revision,
@@ -500,21 +560,6 @@ fn resolve_agent(session: &Session, override_agent: Option<&str>) -> Result<Stri
         .ok_or_else(|| invalid_params("initialize required"))
 }
 
-fn mut_result(
-    state: &OwnerState,
-    report: String,
-    issue: Option<IssueDetail>,
-) -> Result<Value, JsonRpcError> {
-    serde_json::to_value(MutResult {
-        ok: true,
-        report,
-        issue,
-        revision: catalog_revision(state),
-        generation: events::generation(&state.layout),
-    })
-    .map_err(map_json)
-}
-
 fn detail_one(layout: &Layout, id: &str) -> Option<IssueDetail> {
     let (_, _, project) = find_by_id(layout, id).ok().flatten()?;
     let recs = load_project_recs(layout, &project).ok()?;
@@ -548,13 +593,10 @@ fn dispatch_create(
         },
     )
     .map_err(map_core)?;
-    let id = report.split_whitespace().next().unwrap_or("");
-    let issue = if id.is_empty() {
-        None
-    } else {
-        detail_one(&state.layout, id)
-    };
-    mut_result(state, report, issue)
+    let id = report.split_whitespace().next().unwrap_or("").to_string();
+    let project = resolve_project_case(state, &params.project);
+    let issue_id = (!id.is_empty()).then_some(id.as_str());
+    finish_mutation(state, report, issue_id, &[project])
 }
 
 fn dispatch_update(
@@ -570,6 +612,7 @@ fn dispatch_update(
     {
         return Err(invalid_params("weight must be finite"));
     }
+    let project = project_of_id(state, &params.id);
     let outcome = ops::update_as_pred(
         &state.layout,
         &params.id,
@@ -588,8 +631,8 @@ fn dispatch_update(
         },
     )
     .map_err(map_core)?;
-    let issue = detail_one(&state.layout, &params.id);
-    mut_result(state, outcome.report, issue)
+    let touched: Vec<String> = project.into_iter().collect();
+    finish_mutation(state, outcome.report, Some(&params.id), &touched)
 }
 
 fn parse_priority(raw: Option<&str>) -> Result<Option<char>, JsonRpcError> {
@@ -615,10 +658,11 @@ fn dispatch_claim(
 ) -> Result<Value, JsonRpcError> {
     let params: ClaimParams = decode(params)?;
     let agent = resolve_agent(session, params.agent.as_deref())?;
+    let project = project_of_id(state, &params.id);
     let report =
         ops::claim_as(&state.layout, &params.id, params.force, &agent).map_err(map_core)?;
-    let issue = detail_one(&state.layout, &params.id);
-    mut_result(state, report, issue)
+    let touched: Vec<String> = project.into_iter().collect();
+    finish_mutation(state, report, Some(&params.id), &touched)
 }
 
 fn dispatch_release(
@@ -637,7 +681,7 @@ fn dispatch_release(
         &agent,
     )
     .map_err(map_core)?;
-    mut_result(state, report, None)
+    finish_mutation(state, report, None, &[])
 }
 
 /// A ballot is cast as the session's agent, not as the process identity, because
@@ -649,10 +693,11 @@ fn dispatch_vote(
 ) -> Result<Value, JsonRpcError> {
     let params: VoteParams = decode(params)?;
     let agent = resolve_agent(session, params.agent.as_deref())?;
+    let project = project_of_id(state, &params.id);
     let report =
         ops::vote(&state.layout, &params.id, params.choice.as_deref(), &agent).map_err(map_core)?;
-    let issue = detail_one(&state.layout, &params.id);
-    mut_result(state, report, issue)
+    let touched: Vec<String> = project.into_iter().collect();
+    finish_mutation(state, report, Some(&params.id), &touched)
 }
 
 /// The remaining mutating verbs, so the socket is a complete surface.
@@ -663,10 +708,11 @@ fn dispatch_append(
 ) -> Result<Value, JsonRpcError> {
     let params: AppendParams = decode(params)?;
     let agent = resolve_agent(session, params.agent.as_deref())?;
+    let project = project_of_id(state, &params.id);
     let report =
         ops::append_body_as(&state.layout, &params.id, &params.text, &agent).map_err(map_core)?;
-    let issue = detail_one(&state.layout, &params.id);
-    mut_result(state, report, issue)
+    let touched: Vec<String> = project.into_iter().collect();
+    finish_mutation(state, report, Some(&params.id), &touched)
 }
 
 fn dispatch_resolve(
@@ -676,10 +722,11 @@ fn dispatch_resolve(
 ) -> Result<Value, JsonRpcError> {
     let params: ResolveParams = decode(params)?;
     let _ = resolve_agent(session, None)?;
+    let project = project_of_id(state, &params.id);
     let report =
         ops::resolve_terminal(&state.layout, &params.id, &params.state).map_err(map_core)?;
-    let issue = detail_one(&state.layout, &params.id);
-    mut_result(state, report, issue)
+    let touched: Vec<String> = project.into_iter().collect();
+    finish_mutation(state, report, Some(&params.id), &touched)
 }
 
 fn dispatch_reject(
@@ -689,6 +736,18 @@ fn dispatch_reject(
 ) -> Result<Value, JsonRpcError> {
     let params: RejectParams = decode(params)?;
     let _ = resolve_agent(session, None)?;
+    let mut touched: Vec<String> = Vec::new();
+    if let Some(p) = project_of_id(state, &params.id) {
+        touched.push(p);
+    }
+    if let Some(p) = params.project.as_deref() {
+        touched.push(resolve_project_case(state, p));
+    }
+    if let Some(to) = params.to.as_deref()
+        && let Some(p) = project_of_id(state, to)
+    {
+        touched.push(p);
+    }
     // One layout per server, so the successor lands here and there is no twin file
     // to reserve against.
     let report = ops::reject(
@@ -704,8 +763,7 @@ fn dispatch_reject(
         },
     )
     .map_err(map_core)?;
-    let issue = detail_one(&state.layout, &params.id);
-    mut_result(state, report, issue)
+    finish_mutation(state, report, Some(&params.id), &touched)
 }
 
 fn dispatch_fold(
@@ -719,7 +777,7 @@ fn dispatch_fold(
         ops::resolve_project(&state.layout, params.project.as_deref()).map_err(map_core)?;
     let report =
         ops::fold(&state.layout, std::path::Path::new(&params.file), &project).map_err(map_core)?;
-    mut_result(state, report, None)
+    finish_mutation(state, report, None, &[project])
 }
 
 fn dispatch_normalize(
@@ -731,7 +789,13 @@ fn dispatch_normalize(
     let _ = resolve_agent(session, None)?;
     let report = ops::normalize(&state.layout, params.project.as_deref(), params.dry_run)
         .map_err(map_core)?;
-    mut_result(state, report, None)
+    let touched: Vec<String> = params
+        .project
+        .as_deref()
+        .map(|p| resolve_project_case(state, p))
+        .into_iter()
+        .collect();
+    finish_mutation(state, report, None, &touched)
 }
 
 /// The text reads, one layout per server, each the single-layout core function.
@@ -909,9 +973,10 @@ fn dispatch_note(
 ) -> Result<Value, JsonRpcError> {
     let params: NoteParams = decode(params)?;
     let _ = resolve_agent(session, None)?;
+    let project = project_of_id(state, &params.id);
     let report = ops::note(&state.layout, &params.id, &params.text).map_err(map_core)?;
-    let issue = detail_one(&state.layout, &params.id);
-    mut_result(state, report, issue)
+    let touched: Vec<String> = project.into_iter().collect();
+    finish_mutation(state, report, Some(&params.id), &touched)
 }
 
 fn dispatch_refile(
@@ -921,7 +986,13 @@ fn dispatch_refile(
 ) -> Result<Value, JsonRpcError> {
     let params: RefileParams = decode(params)?;
     let _ = resolve_agent(session, None)?;
+    let old_project = project_of_id(state, &params.id);
+    let new_project = resolve_project_case(state, &params.to);
     let report = ops::refile(&state.layout, &params.id, &params.to).map_err(map_core)?;
-    let issue = detail_one(&state.layout, &params.id);
-    mut_result(state, report, issue)
+    let mut touched = Vec::with_capacity(2);
+    if let Some(old) = old_project {
+        touched.push(old);
+    }
+    touched.push(new_project);
+    finish_mutation(state, report, Some(&params.id), &touched)
 }

@@ -248,15 +248,43 @@ pub fn shared_all(layout: &Layout) -> Result<std::sync::Arc<Vec<(String, IssueHe
 #[derive(Debug)]
 pub struct CatalogService<'a> {
     issues: &'a [IssueRec],
+    by_id: Option<&'a HashMap<String, usize>>,
 }
 
 impl<'a> CatalogService<'a> {
     /// Query over an already-loaded catalog snapshot.
     pub fn from_recs(issues: &'a [IssueRec]) -> Self {
-        Self { issues }
+        Self {
+            issues,
+            by_id: None,
+        }
+    }
+
+    /// Query over an already-loaded catalog snapshot with an O(1) id index.
+    pub fn from_recs_indexed(issues: &'a [IssueRec], by_id: &'a HashMap<String, usize>) -> Self {
+        Self {
+            issues,
+            by_id: Some(by_id),
+        }
+    }
+
+    /// Count issues matching `project` without building or sorting rows.
+    #[must_use]
+    pub fn count_project(&self, project: Option<&str>) -> u64 {
+        self.issues
+            .iter()
+            .filter(|rec| project_selected(&rec.project, project))
+            .count() as u64
     }
 
     fn rec(&self, id: &str) -> Result<&IssueRec> {
+        if let Some(index) = self.by_id
+            && let Some(&pos) = index.get(id)
+            && let Some(found) = self.issues.get(pos)
+            && found.heading.id == id
+        {
+            return Ok(found);
+        }
         self.issues
             .iter()
             .find(|r| r.heading.id == id)
