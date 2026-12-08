@@ -260,6 +260,7 @@ const operations :List(Operation) = [
       ( cli = "json", tool = "", socket = "", note = "the ballot rows as JSON, reads only; the remote surfaces answer in structure already", toolType = "", socketType = "" ),
       ( cli = "used", tool = "", socket = "", note = "command line only: the deeds this ballot drew on, or none", toolType = "", socketType = "" ),
       ( cli = "confidence", tool = "", socket = "", note = "command line only: the probability in (0, 1] that the choice is the outcome", toolType = "", socketType = "" ),
+      ( cli = "rev", tool = "rev", socket = "", note = "the revision this ballot judged; a tally with rev counts only that revision. Absent from the socket, which still casts and reads without one", toolType = "Option<String>", socketType = "" ),
       ( cli = "withdraw", tool = "", socket = "", note = "command line only: take back this identity's ballot; the logbook keeps what it was", toolType = "", socketType = "" )
     ] ),
   ( cli = "deed", socket = "issue/deed", mcp = "vissue_deed", mutates = true, local = false,
@@ -268,6 +269,27 @@ const operations :List(Operation) = [
       ( cli = "", tool = "issue_id", socket = "id", note = "the issue being acted on: positional on the command line, and the two remote surfaces spell it as they spell every other id", toolType = "String", socketType = "String" ),
       ( cli = "add", tool = "add", socket = "add", note = "repeatable on the command line; a list on the two remote surfaces, and absent on both lists is the read", toolType = "Option<Vec<String>>", socketType = "Vec<String>", omittable = true ),
       ( cli = "remove", tool = "remove", socket = "remove", note = "repeatable on the command line; a list on the two remote surfaces, and absent on both lists is the read", toolType = "Option<Vec<String>>", socketType = "Vec<String>", omittable = true )
+    ] ),
+  ( cli = "target", socket = "issue/target", mcp = "vissue_target", mutates = true, local = false,
+    note = "",
+    fields = [
+      ( cli = "", tool = "issue_id", socket = "id", note = "positional on the command line and optional: a target record is named by repo and branch, and the remote surfaces spell the issue the way they spell every other id", toolType = "Option<String>", socketType = "Option<String>", omittable = true ),
+      ( cli = "repo", tool = "repo", socket = "repo", note = "", toolType = "Option<String>", socketType = "Option<String>", omittable = true ),
+      ( cli = "branch", tool = "branch", socket = "branch", note = "", toolType = "Option<String>", socketType = "Option<String>", omittable = true ),
+      ( cli = "mode", tool = "mode", socket = "mode", note = "", toolType = "Option<String>", socketType = "Option<String>", omittable = true ),
+      ( cli = "lease", tool = "lease", socket = "lease", note = "", toolType = "Option<String>", socketType = "Option<String>", omittable = true ),
+      ( cli = "quorum", tool = "quorum", socket = "quorum", note = "", toolType = "Option<String>", socketType = "Option<String>", omittable = true ),
+      ( cli = "landers", tool = "landers", socket = "landers", note = "", toolType = "Option<String>", socketType = "Option<String>", omittable = true ),
+      ( cli = "check", tool = "checks", socket = "checks", note = "repeatable on the command line; a list on the two remote surfaces", toolType = "Option<Vec<String>>", socketType = "Vec<String>", omittable = true ),
+      ( cli = "owned", tool = "owned", socket = "owned", note = "", toolType = "Option<String>", socketType = "Option<String>", omittable = true ),
+      ( cli = "fork", tool = "fork", socket = "fork", note = "", toolType = "Option<String>", socketType = "Option<String>", omittable = true ),
+      ( cli = "mirror", tool = "mirrors", socket = "mirrors", note = "repeatable on the command line; a list on the two remote surfaces", toolType = "Option<Vec<String>>", socketType = "Vec<String>", omittable = true ),
+      ( cli = "add", tool = "add", socket = "add", note = "repeatable on the command line; a list on the two remote surfaces", toolType = "Option<Vec<String>>", socketType = "Vec<String>", omittable = true ),
+      ( cli = "remove", tool = "remove", socket = "remove", note = "repeatable on the command line; a list on the two remote surfaces", toolType = "Option<Vec<String>>", socketType = "Vec<String>", omittable = true ),
+      ( cli = "from", tool = "from", socket = "from", note = "", toolType = "Option<String>", socketType = "Option<String>", omittable = true ),
+      ( cli = "to", tool = "to", socket = "to", note = "", toolType = "Option<String>", socketType = "Option<String>", omittable = true ),
+      ( cli = "land-target", tool = "land_target", socket = "land_target", note = "the flag spells the land field; the remote surfaces use a field name", toolType = "Option<String>", socketType = "Option<String>", omittable = true ),
+      ( cli = "org", tool = "org", socket = "org", note = "", toolType = "Option<bool>", socketType = "Option<bool>", omittable = true )
     ] ),
   ( cli = "recall", socket = "issue/recall", mcp = "vissue_recall", mutates = false, local = false,
     note = "",
@@ -409,6 +431,11 @@ const operations :List(Operation) = [
       ( cli = "json", tool = "", socket = "", note = "the remote surfaces answer in structure already, so they need no flag to ask for it", toolType = "", socketType = "" ),
       ( cli = "limit", tool = "limit", socket = "limit", note = "", toolType = "Option<usize>", socketType = "Option<usize>" ),
       ( cli = "project", tool = "", socket = "", note = "command line only: search one project's issues, on the tracker that project routes to", toolType = "", socketType = "" )
+    ] ),
+  ( cli = "find", socket = "", mcp = "", mutates = false, local = false,
+    note = "command line only: the issue whose property equals a value. list and search do not answer that, and a remote caller that already holds the corpus can read the property drawer.",
+    fields = [
+      ( cli = "prop", tool = "", socket = "", note = "KEY=VALUE", toolType = "", socketType = "" )
     ] ),
   ( cli = "show", socket = "issue/show", mcp = "vissue_show", mutates = false, local = false,
     note = "",

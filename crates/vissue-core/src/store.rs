@@ -1243,17 +1243,22 @@ pub const ID_SEED_ENV: &str = "VISSUE_ID_SEED";
 /// # Errors
 ///
 /// Returns an error when every suffix of that length is taken, naming the config
-/// key that widens it.
+/// key that widens it, or when `project` contains a zero byte.
 pub fn generate_id(
     project: &str,
     subject: &str,
     existing: &[String],
     length: usize,
 ) -> Result<String> {
+    if project.as_bytes().contains(&0) {
+        return Err(anyhow!("a project contains a zero byte").into());
+    }
     let len = length.max(2);
     let taken: std::collections::HashSet<&str> = existing.iter().map(String::as_str).collect();
-    // Project and subject both, separated by a byte neither can contain, so the
-    // two fields cannot run together into the same material. The project is in
+    // Project, one zero, then the subject. The project cannot contain that
+    // zero, so the first zero is the split and a subject that holds one (a
+    // title may) does not collide with another project. The bytes are the
+    // same ones a project without a zero already hashed. The project is in
     // there so one pinned seed does not hand every project the same start; the
     // subject is what makes distinct issues start apart.
     let mut material = Vec::with_capacity(project.len() + subject.len() + 1);
@@ -2594,5 +2599,26 @@ mod tests {
         let two = generate_id("proj", "subject", &[], 4).unwrap();
         crate::process_env::clear_override(ID_SEED_ENV);
         assert_ne!(one, two);
+    }
+
+    /// Project and subject are joined by a zero. A zero in the project is the
+    /// same bytes as a zero in the subject, so that project is refused. A
+    /// subject may still hold one: it is the title, and the minted id does not
+    /// copy it.
+    #[test]
+    fn a_zero_byte_in_the_project_does_not_share_a_minted_suffix() {
+        crate::process_env::override_var(ID_SEED_ENV, Some("1"));
+        let split = generate_id("a\0b", "c", &[], 4);
+        let other = generate_id("a", "b\0c", &[], 4);
+        crate::process_env::clear_override(ID_SEED_ENV);
+        match split {
+            Ok(id) => {
+                panic!("project with a zero byte minted {id:?}; other subject minted {other:?}")
+            }
+            Err(err) => assert_eq!(err.to_string(), "a project contains a zero byte"),
+        }
+        let other = other.expect("a subject may hold a zero byte");
+        assert_eq!(other, "a-q183");
+        assert!(!other.contains('\0'));
     }
 }

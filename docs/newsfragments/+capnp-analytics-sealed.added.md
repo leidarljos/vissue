@@ -1,0 +1,1 @@
+Add Cap'n Proto wire framing (`vissue-control`), flow analytics (`lead-time`, `cycle-time`, `wip`, `cfd`, `throughput`, `staleness`), a structured query DSL, in-repo `.ljos/tickets` discovery (`vissue init --in-repo`), selective per-ticket `age` encryption (`vissue seal`/`unseal`), and append-only immutable `.srec` secrets (`vissue secret`).

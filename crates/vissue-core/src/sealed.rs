@@ -1583,6 +1583,8 @@ pub fn load_sealed_ticket(
                     let (removed, _) = ledger::apply_records(h, ops, &pre_text, &origin, 1)?;
                     if removed {
                         tombstoned = true;
+                    } else if ops.contains("%% replace ") || ops.contains("%% replace\n") {
+                        tombstoned = false;
                     }
                 }
             }
@@ -2885,9 +2887,16 @@ pub fn compact_issue(
 ///
 /// Returns an error if `id` does not exist.
 pub fn verify_issue(layout: &Layout, id: &str) -> Result<VerifyReport> {
-    let (_h0, path, project) =
-        find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
-    verify_sealed_dir(layout, &path, &project, id)
+    if let Some((_h0, path, project)) = find_by_id(layout, id).ok().flatten() {
+        return verify_sealed_dir(layout, &path, &project, id);
+    }
+    for project in list_projects(layout)? {
+        let issues_org = layout.project_issues_path(&project);
+        if sealed_dir(&issues_org, id).is_dir() {
+            return verify_sealed_dir(layout, &issues_org, &project, id);
+        }
+    }
+    Err(Error::IssueNotFound { id: id.to_string() })
 }
 
 /// Verify integrity of every `.sealed/` directory inside `project`.
@@ -3130,5 +3139,679 @@ mod tests {
         assert_eq!(ordered[0].0.record_id, "aaaa");
         assert_eq!(ordered[1].0.record_id, "bbbb");
         assert_eq!(tips, vec!["bbbb".to_string()]);
+
+        // Cycle detection preserves all records and flags `had_cycle`.
+        let cyc_a = make("cccc", 1000, vec!["dddd"]);
+        let cyc_b = make("dddd", 1001, vec!["cccc"]);
+        let (cyc_ord, _, cyc_flag) = topo_sort_records(vec![cyc_a, cyc_b]);
+        assert!(cyc_flag);
+        assert_eq!(cyc_ord.len(), 2);
+    }
+
+    struct EnvGuard {
+        keys: Vec<&'static str>,
+    }
+
+    impl EnvGuard {
+        fn new(pairs: &[(&'static str, Option<&str>)]) -> Self {
+            let mut keys = Vec::with_capacity(pairs.len());
+            for &(k, v) in pairs {
+                crate::process_env::override_var(k, v);
+                keys.push(k);
+            }
+            Self { keys }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for k in &self.keys {
+                crate::process_env::clear_override(k);
+            }
+        }
+    }
+
+    fn make_record(kind: RecordKind, record_id: &str) -> InnerRecord {
+        InnerRecord {
+            v: ENVELOPE_VERSION,
+            issue_id: "demo-a1b2".into(),
+            project: "demo".into(),
+            scope: "default".into(),
+            record_id: record_id.into(),
+            ts_ms: 1_700_000_000_000,
+            author: "tester@host".into(),
+            parents: Vec::new(),
+            kind,
+            preamble: None,
+            heading_org: None,
+            ops: None,
+            secret: None,
+            part: None,
+            revoke_target: None,
+            revoke_reason: None,
+            pad: String::new(),
+        }
+    }
+
+    #[test]
+    fn verify_report_placeholder_and_helpers() {
+        let mut a = VerifyReport {
+            issues_checked: 1,
+            records_checked: 2,
+            decrypted_records: 2,
+            locked_records: 0,
+            stale_rekey_records: 0,
+            max_record_bytes: 256,
+            errors: Vec::new(),
+            warnings: vec!["w1".into()],
+        };
+        assert!(a.is_ok());
+        let b = VerifyReport {
+            issues_checked: 1,
+            records_checked: 3,
+            decrypted_records: 1,
+            locked_records: 2,
+            stale_rekey_records: 1,
+            max_record_bytes: 1024,
+            errors: vec!["e1".into()],
+            warnings: vec!["w2".into()],
+        };
+        a.merge(b);
+        assert!(!a.is_ok());
+        assert_eq!(a.issues_checked, 2);
+        assert_eq!(a.records_checked, 5);
+        assert_eq!(a.max_record_bytes, 1024);
+        let rendered = a.render();
+        assert!(rendered.contains("ERROR: e1"));
+        assert!(rendered.contains("WARN:  w1"));
+        assert!(rendered.contains("verified 2 sealed issue(s), 5 record(s)"));
+
+        let mut ph = locked_placeholder_heading("demo-a1b2", "ops", 3);
+        assert!(is_locked_placeholder(&ph));
+        ph.state = "TODO".into();
+        assert!(!is_locked_placeholder(&ph));
+
+        assert_eq!(decode_sealed_dir_name(".sealed"), None);
+        assert_eq!(decode_sealed_dir_name("plain"), None);
+        assert_eq!(
+            decode_sealed_dir_name("bad%ZZ.sealed"),
+            Some("bad%ZZ".into())
+        );
+        assert_eq!(slugify("My Repo / Name!"), "my-repo---name");
+        assert_eq!(slugify("///"), "repo");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let gi = tmp.path().join(".gitignore");
+        fs::write(&gi, "target").unwrap();
+        append_missing_lines(&gi, &["target", "*.tmp"]).unwrap();
+        assert_eq!(fs::read_to_string(&gi).unwrap(), "target\n*.tmp\n");
+        append_missing_lines(&gi, &["*.tmp"]).unwrap();
+        assert_eq!(fs::read_to_string(&gi).unwrap(), "target\n*.tmp\n");
+    }
+
+    #[test]
+    fn identity_generation_and_discovery() {
+        let tmp = tempfile::tempdir().unwrap();
+        let xdg = tmp.path().join("xdg");
+        let home = tmp.path().join("home");
+        fs::create_dir_all(&xdg).unwrap();
+        fs::create_dir_all(&home).unwrap();
+
+        let _g = EnvGuard::new(&[
+            ("XDG_CONFIG_HOME", Some(xdg.to_str().unwrap())),
+            ("HOME", Some(home.to_str().unwrap())),
+            ("VISSUE_AGE_IDENTITY", None),
+            ("LJOS_AGE_IDENTITY", None),
+            ("VISSUE_AGE_IDENTITIES", None),
+            ("VISSUE_NO_DEFAULT_KEYS", None),
+        ]);
+
+        assert_eq!(default_identity_path(), Some(xdg.join("vissue/age.key")));
+        assert!(default_identity_public_key().is_none());
+
+        let (key_path, pub1) = generate_identity(None, false).unwrap();
+        assert_eq!(key_path, xdg.join("vissue/age.key"));
+        assert!(pub1.starts_with("age1"));
+        assert!(generate_identity(Some(&key_path), false).is_err());
+        let (_, pub2) = generate_identity(Some(&key_path), true).unwrap();
+        assert_ne!(pub1, pub2);
+
+        let (found_path, found_pub) = default_identity_public_key().unwrap();
+        assert_eq!(found_path, key_path);
+        assert_eq!(found_pub, pub2);
+
+        // Cloud scope also checks ljos/cloud.age
+        let cloud_key = xdg.join("ljos/cloud.age");
+        let (_, cloud_pub) = generate_identity(Some(&cloud_key), true).unwrap();
+        let loaded_cloud = load_identities("cloud");
+        assert!(
+            loaded_cloud
+                .iter()
+                .any(|k| k.to_public().to_string() == cloud_pub)
+        );
+        assert!(
+            loaded_cloud
+                .iter()
+                .any(|k| k.to_public().to_string() == pub2)
+        );
+
+        // Direct env key, colon list, tilde expansion, and disabling default keys
+        let id3 = age::x25519::Identity::generate();
+        let id3_sec = id3.to_string().expose_secret().to_string();
+        let id3_pub = id3.to_public().to_string();
+        let home_key = home.join("extra.key");
+        let (_, home_pub) = generate_identity(Some(&home_key), true).unwrap();
+
+        {
+            let _g2 = EnvGuard::new(&[
+                ("VISSUE_AGE_IDENTITY", Some(&id3_sec)),
+                ("VISSUE_AGE_IDENTITIES", Some("~/extra.key:none:")),
+                ("VISSUE_NO_DEFAULT_KEYS", Some("1")),
+            ]);
+            assert!(env_disables_default_keys());
+            let (p, pk) = default_identity_public_key().unwrap();
+            assert_eq!(p, PathBuf::from("<env>"));
+            assert_eq!(pk, id3_pub);
+            let ids = load_identities("default");
+            let pubs: Vec<String> = ids.iter().map(|i| i.to_public().to_string()).collect();
+            assert!(pubs.contains(&id3_pub));
+            assert!(pubs.contains(&home_pub));
+            assert!(!pubs.contains(&pub2));
+        }
+
+        {
+            let _g3 = EnvGuard::new(&[("VISSUE_AGE_IDENTITY", Some("none"))]);
+            assert!(env_disables_default_keys());
+            assert!(default_identity_public_key().is_none());
+            assert!(load_identities("default").is_empty());
+        }
+
+        {
+            let _g4 = EnvGuard::new(&[("VISSUE_AGE_IDENTITY", Some("~/extra.key"))]);
+            let (p, pk) = default_identity_public_key().unwrap();
+            assert_eq!(p, home_key);
+            assert_eq!(pk, home_pub);
+        }
+    }
+
+    #[test]
+    fn recipients_resolution_enrollment_and_fallback() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let tracker = repo.join(".ljos/tickets");
+        fs::create_dir_all(&tracker).unwrap();
+        let layout = Layout::new(&tracker, IN_REPO_PREFIX);
+
+        // No recipients anywhere -> error
+        assert!(resolve_recipients(&layout, "default").is_err());
+
+        // Fallback to sibling `<repo>/.ljos/sync.toml`
+        let id1 = age::x25519::Identity::generate();
+        let id2 = age::x25519::Identity::generate();
+        let pub1 = id1.to_public().to_string();
+        let pub2 = id2.to_public().to_string();
+        fs::write(
+            repo.join(".ljos/sync.toml"),
+            format!("recipients = [\"{pub1}\"]\n[scopes.ops]\nrecipients = [\"{pub2}\"]\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_recipients(&layout, "default").unwrap(),
+            vec![pub1.clone()]
+        );
+        assert_eq!(
+            resolve_recipients(&layout, "ops").unwrap(),
+            vec![pub2.clone()]
+        );
+
+        // Invalid recipient rejected by enroll_recipient
+        assert!(enroll_recipient(&layout, "default", "not-an-age-key").is_err());
+
+        // Enroll into vissue.toml and verify idempotency
+        let cfg_path = enroll_recipient(&layout, "default", &pub1).unwrap();
+        assert!(cfg_path.exists());
+        enroll_recipient(&layout, "default", &pub1).unwrap();
+        enroll_recipient(&layout, "default", &pub2).unwrap();
+        let resolved = resolve_recipients(&layout, "default").unwrap();
+        assert_eq!(resolved.len(), 2);
+
+        // recipients_file support and invalid key detection
+        fs::write(tracker.join("extra.txt"), format!("# comment\n\n{pub1}\n")).unwrap();
+        fs::write(
+            tracker.join("vissue.toml"),
+            "[encryption.scopes.file]\nrecipients_file = \"extra.txt\"\n[encryption.scopes.bad]\nrecipients = [\"age1invalid\"]\n",
+        )
+        .unwrap();
+        assert_eq!(resolve_recipients(&layout, "file").unwrap(), vec![pub1]);
+        assert!(resolve_recipients(&layout, "bad").is_err());
+    }
+
+    #[test]
+    #[allow(clippy::cognitive_complexity)]
+    fn envelope_binding_decrypt_and_reassembly_checks() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        // read_envelope errors
+        let bad_json = tmp.path().join("bad.srec");
+        fs::write(&bad_json, b"not json").unwrap();
+        assert!(read_envelope(&bad_json).is_err());
+
+        let bad_ver = tmp.path().join("ver.srec");
+        fs::write(
+            &bad_ver,
+            r#"{"v":99,"id":"a","scope":"s","r_fp":"f","ct":"x"}"#,
+        )
+        .unwrap();
+        assert!(read_envelope(&bad_ver).is_err());
+
+        let missing = tmp.path().join("missing.srec");
+        fs::write(
+            &missing,
+            r#"{"v":1,"id":"","scope":"s","r_fp":"f","ct":"x"}"#,
+        )
+        .unwrap();
+        assert!(read_envelope(&missing).is_err());
+
+        // verify_inner_binding checks every field
+        let env = Envelope {
+            v: ENVELOPE_VERSION,
+            id: "rec1".into(),
+            scope: "default".into(),
+            r_fp: "fp".into(),
+            ct: "ct".into(),
+        };
+        let mut inner = make_record(RecordKind::SecretRevoke, "rec1");
+        assert!(verify_inner_binding(&bad_json, &env, &inner, "demo", "demo-a1b2").is_ok());
+
+        inner.v = 2;
+        assert!(verify_inner_binding(&bad_json, &env, &inner, "demo", "demo-a1b2").is_err());
+        inner.v = ENVELOPE_VERSION;
+        assert!(verify_inner_binding(&bad_json, &env, &inner, "demo", "other-1").is_err());
+        assert!(verify_inner_binding(&bad_json, &env, &inner, "other", "demo-a1b2").is_err());
+        inner.scope = "ops".into();
+        assert!(verify_inner_binding(&bad_json, &env, &inner, "demo", "demo-a1b2").is_err());
+        inner.scope = "default".into();
+        inner.record_id = "rec2".into();
+        assert!(verify_inner_binding(&bad_json, &env, &inner, "demo", "demo-a1b2").is_err());
+
+        // decrypt_bytes outcomes
+        let id1 = age::x25519::Identity::generate();
+        let id2 = age::x25519::Identity::generate();
+        let ct = encrypt_bytes(b"hello", &[id1.to_public().to_string()]).unwrap();
+        assert!(matches!(decrypt_bytes(&ct, &[id1]), DecryptAttempt::Ok(pt) if pt == b"hello"));
+        assert!(matches!(
+            decrypt_bytes(&ct, &[]),
+            DecryptAttempt::NoMatchingKey
+        ));
+        assert!(matches!(
+            decrypt_bytes(&ct, &[id2]),
+            DecryptAttempt::NoMatchingKey
+        ));
+        let id_corrupt = age::x25519::Identity::generate();
+        assert!(matches!(
+            decrypt_bytes(b"corrupt", &[id_corrupt]),
+            DecryptAttempt::Corrupt(_)
+        ));
+
+        // reassemble_parts single-part bad SHA
+        let mut bad_sha = make_record(RecordKind::SecretAdd, "r1");
+        bad_sha.secret = Some(SecretPayload {
+            label: "k".into(),
+            content_type: "text/plain".into(),
+            encoding: "utf8".into(),
+            data: "abc".into(),
+            sha256: "0000".into(),
+            bytes: 3,
+        });
+        assert!(reassemble_parts(vec![bad_sha]).is_err());
+
+        // reassemble_parts multi-part total=0, incomplete, bad index, inconsistent manifest, and valid
+        let payload = b"hello multipart world";
+        let full_sha = sha256_hex(payload);
+        let p0_b64 = base64::engine::general_purpose::STANDARD.encode(&payload[..10]);
+        let p1_b64 = base64::engine::general_purpose::STANDARD.encode(&payload[10..]);
+        let make_part = |idx: usize, total: usize, b64: &str, sha: &str| {
+            let mut r = make_record(RecordKind::SecretAdd, &format!("p{idx}"));
+            r.part = Some(PartInfo {
+                group_id: "grp1".into(),
+                index: idx,
+                total,
+                full_bytes: payload.len(),
+                full_sha256: sha.into(),
+            });
+            r.secret = Some(SecretPayload {
+                label: "big".into(),
+                content_type: "application/octet-stream".into(),
+                encoding: "base64".into(),
+                data: b64.into(),
+                sha256: sha256_hex(b64.as_bytes()),
+                bytes: b64.len(),
+            });
+            r
+        };
+
+        assert!(reassemble_parts(vec![make_part(0, 0, &p0_b64, &full_sha)]).is_err());
+        assert!(reassemble_parts(vec![make_part(0, 2, &p0_b64, &full_sha)]).is_err());
+        assert!(
+            reassemble_parts(vec![
+                make_part(0, 2, &p0_b64, &full_sha),
+                make_part(0, 2, &p1_b64, &full_sha),
+            ])
+            .is_err()
+        );
+        assert!(
+            reassemble_parts(vec![
+                make_part(0, 2, &p0_b64, &full_sha),
+                make_part(1, 2, &p1_b64, "wrongsha"),
+            ])
+            .is_err()
+        );
+        let ok = reassemble_parts(vec![
+            make_part(1, 2, &p1_b64, &full_sha),
+            make_part(0, 2, &p0_b64, &full_sha),
+        ])
+        .unwrap();
+        assert_eq!(ok.len(), 1);
+        assert_eq!(ok[0].1, 2);
+        let decoded = decode_secret_bytes(ok[0].0.secret.as_ref().unwrap()).unwrap();
+        assert_eq!(decoded, payload);
+    }
+
+    #[test]
+    #[allow(clippy::cognitive_complexity)]
+    fn init_seal_secret_rekey_compact_unseal_and_verify_lifecycle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let xdg = tmp.path().join("xdg");
+        let cfg_file = tmp.path().join("vissue-user-config.toml");
+        let repo = tmp.path().join("demo-repo");
+        fs::create_dir_all(&xdg).unwrap();
+        fs::create_dir_all(&repo).unwrap();
+
+        let _g = EnvGuard::new(&[
+            ("XDG_CONFIG_HOME", Some(xdg.to_str().unwrap())),
+            ("VISSUE_CONFIG", Some(cfg_file.to_str().unwrap())),
+            ("VISSUE_AGE_IDENTITY", None),
+            ("LJOS_AGE_IDENTITY", None),
+            ("VISSUE_AGE_IDENTITIES", None),
+            ("VISSUE_NO_DEFAULT_KEYS", None),
+            ("VISSUE_AGENT", Some("unit-seat")),
+        ]);
+
+        // 1. init_in_repo with auto-keygen + register + idempotency + force
+        let init1 = init_in_repo(InitInRepoOpts {
+            cwd: Some(&repo),
+            register: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(!init1.already_initialized);
+        assert!(init1.generated_key);
+        assert!(init1.registered_config.is_some());
+        assert_eq!(init1.project, "demo-repo");
+
+        let init2 = init_in_repo(InitInRepoOpts {
+            cwd: Some(&repo),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(init2.already_initialized);
+
+        let init3 = init_in_repo(InitInRepoOpts {
+            cwd: Some(&repo),
+            force: true,
+            no_keygen: true,
+            recipients: &init1.recipients,
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(!init3.already_initialized);
+
+        let layout = Layout::new(&init1.tracker_root, IN_REPO_PREFIX);
+        let project = &init1.project;
+
+        // 2. Create plaintext issue, verify empty secret/summary views, then seal
+        let created = crate::ops::create(
+            &layout,
+            project,
+            "Secret ticket",
+            crate::ops::CreateOpts::default(),
+        )
+        .unwrap();
+        let id = created
+            .split_whitespace()
+            .find(|tok| tok.starts_with(&format!("{project}-")))
+            .unwrap()
+            .trim_end_matches(':')
+            .to_string();
+        let issues_org = layout.project_issues_path(project);
+        assert!(
+            summary_for_issue(&issues_org, project, &id, true)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            list_secrets(&layout, &id, false)
+                .unwrap()
+                .secrets
+                .is_empty()
+        );
+        assert!(get_secret(&layout, &id, "missing", None).is_err());
+        assert!(unseal_issue(&layout, &id, false).is_err());
+
+        let seal_msg = seal_issue(&layout, &id, None).unwrap();
+        assert!(seal_msg.contains("sealed"));
+        assert!(seal_issue(&layout, &id, None).is_err());
+        assert_eq!(list_sealed_ids(&issues_org).unwrap(), vec![id.clone()]);
+        assert_eq!(
+            list_sealed_ids_under(&init1.tracker_root.join(IN_REPO_PREFIX)).unwrap(),
+            vec![id.clone()]
+        );
+
+        // 3. write_ticket_diff (no-op and real), tombstone, and replace
+        let fold = load_sealed_ticket(&issues_org, project, &id)
+            .unwrap()
+            .unwrap();
+        let old_h = fold.heading.clone().unwrap();
+        assert!(
+            write_ticket_diff(
+                &layout,
+                &issues_org,
+                project,
+                "default",
+                &old_h,
+                &old_h,
+                fold.tips.clone()
+            )
+            .unwrap()
+            .is_empty()
+        );
+        let mut new_h = old_h.clone();
+        new_h.title = "Updated encrypted title".into();
+        let diff_files = write_ticket_diff(
+            &layout,
+            &issues_org,
+            project,
+            "default",
+            &old_h,
+            &new_h,
+            fold.tips.clone(),
+        )
+        .unwrap();
+        assert_eq!(diff_files.len(), 1);
+        let fold2 = load_sealed_ticket(&issues_org, project, &id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            fold2.heading.as_ref().unwrap().title,
+            "Updated encrypted title"
+        );
+
+        write_ticket_tombstone(
+            &layout,
+            &issues_org,
+            project,
+            &id,
+            "default",
+            fold2.tips.clone(),
+        )
+        .unwrap();
+        let fold_tomb = load_sealed_ticket(&issues_org, project, &id)
+            .unwrap()
+            .unwrap();
+        assert!(fold_tomb.tombstoned);
+        write_ticket_replace(
+            &layout,
+            &issues_org,
+            project,
+            &new_h,
+            "default",
+            fold_tomb.tips,
+        )
+        .unwrap();
+        let fold_rep = load_sealed_ticket(&issues_org, project, &id)
+            .unwrap()
+            .unwrap();
+        assert!(!fold_rep.tombstoned);
+
+        // 4. Add UTF-8 + binary secrets, list, get (label + record_id), revoke, locked view
+        assert!(
+            add_secret(
+                &layout,
+                &id,
+                AddSecretOpts {
+                    label: "   ",
+                    data: b"x",
+                    content_type: None,
+                    scope: None,
+                },
+            )
+            .is_err()
+        );
+        let s1 = add_secret(
+            &layout,
+            &id,
+            AddSecretOpts {
+                label: "api_key",
+                data: b"tok-v1",
+                content_type: None,
+                scope: None,
+            },
+        )
+        .unwrap();
+        let _s2 = add_secret(
+            &layout,
+            &id,
+            AddSecretOpts {
+                label: "api_key",
+                data: b"tok-v2",
+                content_type: Some("text/plain"),
+                scope: None,
+            },
+        )
+        .unwrap();
+        let _sbin = add_secret(
+            &layout,
+            &id,
+            AddSecretOpts {
+                label: "raw_blob",
+                data: &[0xff, 0x00, 0xfe, 0x01],
+                content_type: None,
+                scope: None,
+            },
+        )
+        .unwrap();
+
+        let active = list_secrets(&layout, &id, false).unwrap();
+        assert_eq!(active.secrets.len(), 2);
+        let all = list_secrets(&layout, &id, true).unwrap();
+        assert_eq!(all.secrets.len(), 3);
+        assert_eq!(
+            get_secret(&layout, &id, "api_key", None).unwrap().value,
+            b"tok-v2"
+        );
+        assert_eq!(
+            get_secret(&layout, &id, "", Some(&s1.record_id[..8]))
+                .unwrap()
+                .value,
+            b"tok-v1"
+        );
+        assert!(get_secret(&layout, &id, "", Some("nonexistent")).is_err());
+
+        assert!(revoke_secret(&layout, &id, "  ", None, None).is_err());
+        revoke_secret(&layout, &id, "raw_blob", Some("rotated"), None).unwrap();
+        assert!(get_secret(&layout, &id, "raw_blob", None).is_err());
+
+        // Locked view without keys
+        {
+            let _nokey = EnvGuard::new(&[("VISSUE_AGE_IDENTITY", Some("none"))]);
+            let locked_view = list_secrets(&layout, &id, false).unwrap();
+            assert!(locked_view.locked);
+            assert!(get_secret(&layout, &id, "api_key", None).is_err());
+            assert!(compact_issue(&layout, &id, None, false).is_err());
+            let locked_verify = verify_issue(&layout, &id).unwrap();
+            assert!(locked_verify.is_ok());
+            assert!(locked_verify.locked_records > 0);
+            assert!(!locked_verify.warnings.is_empty());
+        }
+
+        // 5. Rekey (skip, dry_run, force, rotate to 2nd key, rekey_all)
+        let r_skip = rekey_issue(&layout, &id, None, false, false).unwrap();
+        assert_eq!(r_skip.records_rekeyed, 0);
+        assert!(r_skip.records_skipped > 0);
+        let r_dry = rekey_issue(&layout, &id, None, true, true).unwrap();
+        assert!(r_dry.dry_run);
+        assert!(r_dry.records_rekeyed > 0);
+
+        let id2 = age::x25519::Identity::generate();
+        let pub2 = id2.to_public().to_string();
+        enroll_recipient(&layout, "default", &pub2).unwrap();
+        let stale = verify_all(&layout).unwrap();
+        assert!(stale.stale_rekey_records > 0);
+        assert!(!stale.warnings.is_empty());
+
+        let r_all = rekey_all(&layout, None, false, false).unwrap();
+        assert!(r_all.records_rekeyed > 0);
+        let clean = verify_all(&layout).unwrap();
+        assert!(clean.is_ok());
+        assert_eq!(clean.stale_rekey_records, 0);
+
+        // 6. Compact (keep revoked, then drop revoked)
+        let c1 = compact_issue(&layout, &id, None, false).unwrap();
+        assert!(c1.records_after <= c1.records_before);
+        let c2 = compact_issue(&layout, &id, None, true).unwrap();
+        assert!(c2.secrets_dropped >= 1);
+        assert_eq!(verify_project(&layout, project).unwrap().errors.len(), 0);
+
+        // 7. Unseal keeping secrets, then re-seal and unseal dropping secrets
+        let u1 = unseal_issue(&layout, &id, false).unwrap();
+        assert!(u1.contains("unsealed"));
+        assert_eq!(
+            get_secret(&layout, &id, "api_key", None).unwrap().value,
+            b"tok-v2"
+        );
+        seal_issue(&layout, &id, None).unwrap();
+        let u2 = unseal_issue(&layout, &id, true).unwrap();
+        assert!(u2.contains("unsealed"));
+        assert!(!sealed_dir(&issues_org, &id).exists());
+
+        // 8. verify_issue catches corrupt envelope + invalid base64 + invalid inner JSON
+        seal_issue(&layout, &id, None).unwrap();
+        let dir = sealed_dir(&issues_org, &id);
+        fs::write(dir.join("0000000000001-corrupt.srec"), b"{not valid json").unwrap();
+        fs::write(
+            dir.join("0000000000002-badb64.srec"),
+            r#"{"v":1,"id":"x","scope":"default","r_fp":"0000","ct":"!!!not-b64!!!"}"#,
+        )
+        .unwrap();
+        let bad_inner_ct = encrypt_bytes(b"not-json-inner", &init1.recipients).unwrap();
+        let bad_inner_b64 = base64::engine::general_purpose::STANDARD.encode(&bad_inner_ct);
+        fs::write(
+            dir.join("0000000000003-badinner.srec"),
+            format!(r#"{{"v":1,"id":"y","scope":"default","r_fp":"0000","ct":"{bad_inner_b64}"}}"#),
+        )
+        .unwrap();
+        let vr = verify_issue(&layout, &id).unwrap();
+        assert!(!vr.is_ok());
+        assert!(vr.errors.len() >= 3);
     }
 }
