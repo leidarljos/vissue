@@ -6,6 +6,18 @@ All notable changes to vissue are recorded here. The format follows
 
 <!-- towncrier release notes start -->
 
+## [0.26.0](https://github.com/leidarljos/vissue/releases/tag/v0.26.0) - 2026-12-08
+
+### Added
+
+- Add Cap'n Proto wire framing (`vissue-control`), flow analytics (`lead-time`, `cycle-time`, `wip`, `cfd`, `throughput`, `staleness`), a structured query DSL, in-repo `.ljos/tickets` discovery (`vissue init --in-repo`), selective per-ticket `age` encryption (`vissue seal`/`unseal`), and append-only immutable `.srec` secrets (`vissue secret`).
+- `vissue-core` callers can retain a `CatalogSnapshot` for repeated queries and claim lookups; one snapshot load also reads each shared Org setup file once.
+
+### Fixed
+
+- The `update` help now says how to close an issue.
+
+
 ## [0.25.0](https://github.com/leidarljos/vissue/releases/tag/v0.25.0) - 2026-11-18
 
 ### Added
