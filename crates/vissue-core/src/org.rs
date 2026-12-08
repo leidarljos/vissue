@@ -151,6 +151,26 @@ impl OrgScan {
     /// Observe `line`. Returns true when the line is not document
     /// structure: it belongs to a block or to a Babel results element.
     pub fn observe(&mut self, line: &str) -> bool {
+        // Fast path: when outside blocks and results, only `#+...` lines can
+        // open a block or results payload.
+        if !self.blocks.inside() && matches!(self.results, ResultsState::Out) {
+            let trimmed = line.trim_start();
+            if !trimmed.starts_with("#+") {
+                return false;
+            }
+            if is_block_end(trimmed) {
+                return self.blocks.observe(line);
+            }
+            if is_results_keyword(trimmed.trim_end()) {
+                self.results = ResultsState::Awaiting;
+                return true;
+            }
+            if is_block_begin(trimmed) {
+                return self.blocks.observe(line);
+            }
+            return false;
+        }
+
         let trimmed = line.trim_start();
 
         if self.blocks.inside() || is_block_end(trimmed) {
@@ -293,6 +313,10 @@ pub fn is_babel_call(trimmed: &str) -> bool {
 
 /// Affiliated keyword that binds to the next element (manual 16.3, org-element).
 pub fn is_affiliated_keyword(trimmed: &str) -> bool {
+    const AFFILIATED: &[&str] = &[
+        "CAPTION", "DATA", "HEADER", "HEADERS", "LABEL", "NAME", "PLOT", "RESNAME", "RESULT",
+        "RESULTS", "SOURCE", "SRCNAME", "TBLNAME",
+    ];
     let Some(rest) = strip_hash_plus(trimmed.trim()) else {
         return false;
     };
@@ -303,22 +327,7 @@ pub fn is_affiliated_keyword(trimmed: &str) -> bool {
     if starts_ignore_ascii(key, "ATTR_") {
         return true;
     }
-    matches!(
-        key.to_ascii_uppercase().as_str(),
-        "CAPTION"
-            | "DATA"
-            | "HEADER"
-            | "HEADERS"
-            | "LABEL"
-            | "NAME"
-            | "PLOT"
-            | "RESNAME"
-            | "RESULT"
-            | "RESULTS"
-            | "SOURCE"
-            | "SRCNAME"
-            | "TBLNAME"
-    )
+    AFFILIATED.iter().any(|k| key.eq_ignore_ascii_case(k))
 }
 
 /// The `#+BEGIN_SRC lang switches :headers` line (manual 16.2).
@@ -617,6 +626,9 @@ pub fn todo_sequence_from_lines(lines: &[&str]) -> TodoSequence {
     let mut seq = TodoSequence::house();
     for line in lines {
         let trimmed = line.trim();
+        if !trimmed.starts_with("#+") {
+            continue;
+        }
         let Some(rest) = ["TODO", "SEQ_TODO", "TYP_TODO"]
             .iter()
             .find_map(|name| strip_file_keyword(trimmed, name))
@@ -749,6 +761,9 @@ pub fn todo_keywords_from_lines(lines: &[&str]) -> Vec<String> {
     let mut keywords: Vec<String> = TODO_KEYWORDS.iter().map(|s| (*s).to_string()).collect();
     for line in lines {
         let trimmed = line.trim();
+        if !trimmed.starts_with("#+") {
+            continue;
+        }
         let Some(rest) = strip_file_keyword(trimmed, "TODO") else {
             continue;
         };
@@ -766,6 +781,68 @@ pub fn todo_keywords_from_lines(lines: &[&str]) -> Vec<String> {
         }
     }
     keywords
+}
+
+/// Single-pass extraction of both `#+TODO:` keywords and the full
+/// [`TodoSequence`] from an iterator of lines, avoiding intermediate slice
+/// collection.
+pub(crate) fn todo_settings_from_iter<'a>(
+    lines: impl Iterator<Item = &'a str>,
+) -> (Vec<String>, TodoSequence) {
+    let mut keywords: Vec<String> = TODO_KEYWORDS.iter().map(|s| (*s).to_string()).collect();
+    let mut seq = TodoSequence::house();
+    for line in lines {
+        let trimmed = line.trim();
+        if !trimmed.starts_with("#+") {
+            continue;
+        }
+        if let Some(rest) = strip_file_keyword(trimmed, "TODO") {
+            let names: Vec<&str> = rest
+                .split_whitespace()
+                .map(|token| token.split('(').next().unwrap_or(token))
+                .filter(|name| !name.is_empty())
+                .collect();
+            let bar = names.iter().position(|n| *n == "|");
+            let done_from = bar.map_or(names.len().saturating_sub(1), |b| b + 1);
+            for (i, name) in names.iter().enumerate() {
+                if *name == "|" {
+                    continue;
+                }
+                if !keywords.iter().any(|k| k == name) {
+                    keywords.push((*name).to_string());
+                }
+                if !seq.knows(name) {
+                    if i >= done_from {
+                        seq.done.push((*name).to_string());
+                    } else {
+                        seq.open.push((*name).to_string());
+                    }
+                }
+            }
+        } else if let Some(rest) = ["SEQ_TODO", "TYP_TODO"]
+            .iter()
+            .find_map(|name| strip_file_keyword(trimmed, name))
+        {
+            let names: Vec<&str> = rest
+                .split_whitespace()
+                .map(|token| token.split('(').next().unwrap_or(token))
+                .filter(|name| !name.is_empty())
+                .collect();
+            let bar = names.iter().position(|n| *n == "|");
+            let done_from = bar.map_or(names.len().saturating_sub(1), |b| b + 1);
+            for (i, name) in names.iter().enumerate() {
+                if *name == "|" || seq.knows(name) {
+                    continue;
+                }
+                if i >= done_from {
+                    seq.done.push((*name).to_string());
+                } else {
+                    seq.open.push((*name).to_string());
+                }
+            }
+        }
+    }
+    (keywords, seq)
 }
 
 /// Tags from `#+FILETAGS:` (manual 6 / in-buffer settings).
@@ -1848,11 +1925,14 @@ pub fn take_timestamp(s: &str) -> Option<(&str, &str)> {
 /// body.
 pub fn parse_planning_line(line: &str) -> Vec<(String, String)> {
     let mut rest = line.trim();
+    if !matches!(rest.as_bytes().first(), Some(b'C' | b'S' | b'D')) {
+        return Vec::new();
+    }
     let mut found = Vec::new();
     while !rest.is_empty() {
         let Some(key) = PLANNING_KEYS
             .iter()
-            .find(|key| rest.starts_with(&format!("{key}:")))
+            .find(|key| rest.starts_with(**key) && rest.as_bytes().get(key.len()) == Some(&b':'))
         else {
             return Vec::new();
         };

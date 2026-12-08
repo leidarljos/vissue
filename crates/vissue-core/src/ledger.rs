@@ -26,6 +26,53 @@ pub fn is_ledger(path: &Path) -> bool {
     marker_path(path).is_file()
 }
 
+/// Enable append-only per-issue ledger mode for a fresh or existing project
+/// whose board is at `issues_org` by seeding `<project>/issues/.ledger` with
+/// the current `issues.org` digest.
+///
+/// # Errors
+///
+/// Returns an error if `issues_org` cannot be read or `.ledger` cannot be written.
+pub fn init_project_ledger(issues_org: &Path) -> Result<()> {
+    let dir = issues_dir(issues_org);
+    fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
+    let bytes = if issues_org.exists() {
+        fs::read(issues_org).with_context(|| format!("read {}", issues_org.display()))?
+    } else {
+        Vec::new()
+    };
+    let digest = board_digest(&bytes);
+    write_marker(issues_org, &digest)
+}
+
+pub(crate) fn refresh_marker_digest(issues_org: &Path) -> Result<()> {
+    if !is_ledger(issues_org) {
+        return Ok(());
+    }
+    let bytes = if issues_org.exists() {
+        fs::read(issues_org).with_context(|| format!("read {}", issues_org.display()))?
+    } else {
+        Vec::new()
+    };
+    write_marker(issues_org, &board_digest(&bytes))
+}
+
+pub(crate) fn ledger_file_path(issues_org: &Path, id: &str) -> PathBuf {
+    issues_dir(issues_org).join(file_name(id))
+}
+
+pub(crate) fn write_heading_file(doc: &IssueDoc, heading: &IssueHeading) -> Result<()> {
+    let rendered = heading.render();
+    let (start, end) = rendered_span(&doc.preamble, &rendered);
+    let bytes = header_bytes(&doc.preamble, start, end, &rendered);
+    let file = ledger_file_path(&doc.path, &heading.id);
+    if file.exists() {
+        crate::store::replace_file_atomically(&file, &bytes)
+    } else {
+        write_new(&file, bytes.as_bytes())
+    }
+}
+
 /// Split every project under `layout`.
 ///
 /// A project whose board still matches the digest stored at copy time is
@@ -154,6 +201,13 @@ pub fn load(project: &str, path: &Path) -> Result<IssueDoc> {
         .iter()
         .find_map(|item| copied_preamble(&item.source))
         .filter(|text| !text.is_empty())
+        .or_else(|| {
+            fs::read_to_string(path)
+                .ok()
+                .and_then(|raw| IssueDoc::parse(project, path.to_path_buf(), &raw).ok())
+                .map(|doc| doc.preamble)
+                .filter(|text| !text.is_empty())
+        })
         .unwrap_or_default();
     let mut shell = if preamble.is_empty() {
         IssueDoc::empty(project, path.to_path_buf())
@@ -162,13 +216,28 @@ pub fn load(project: &str, path: &Path) -> Result<IssueDoc> {
     };
     let mut ledger_files = BTreeMap::new();
     let mut headings = Vec::new();
+    let mut plaintext_ids = BTreeSet::new();
     for item in loaded {
+        plaintext_ids.insert(item.heading.id.clone());
         if item.tombstoned {
             continue;
         }
         ledger_files.insert(item.heading.id.clone(), item.file);
         headings.push(item.heading);
     }
+    let mut sealed_ids = BTreeSet::new();
+    let mut sealed_scopes = BTreeMap::new();
+    let mut locked_sealed_ids = BTreeSet::new();
+    load_sealed_headings(
+        project,
+        path,
+        &plaintext_ids,
+        &mut headings,
+        &mut ledger_files,
+        &mut sealed_ids,
+        &mut sealed_scopes,
+        &mut locked_sealed_ids,
+    )?;
     headings.sort_by(|a, b| {
         a.line_start
             .cmp(&b.line_start)
@@ -177,6 +246,9 @@ pub fn load(project: &str, path: &Path) -> Result<IssueDoc> {
     shell.after = vec![String::new(); headings.len()];
     shell.headings = headings;
     shell.ledger_files = ledger_files;
+    shell.sealed_ids = sealed_ids;
+    shell.sealed_scopes = sealed_scopes;
+    shell.locked_sealed_ids = locked_sealed_ids;
     shell.preamble = if preamble.is_empty() {
         shell.preamble
     } else {
@@ -186,6 +258,162 @@ pub fn load(project: &str, path: &Path) -> Result<IssueDoc> {
         shell.tag_settings = crate::org::tag_settings_from_preamble(&shell.preamble);
     }
     Ok(shell)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_sealed_headings(
+    project: &str,
+    issues_org: &Path,
+    plaintext_ids: &BTreeSet<String>,
+    headings: &mut Vec<IssueHeading>,
+    ledger_files: &mut BTreeMap<String, PathBuf>,
+    sealed_ids: &mut BTreeSet<String>,
+    sealed_scopes: &mut BTreeMap<String, String>,
+    locked_sealed_ids: &mut BTreeSet<String>,
+) -> Result<()> {
+    let ids = crate::sealed::list_sealed_ids(issues_org)?;
+    for id in ids {
+        if plaintext_ids.contains(&id) {
+            continue;
+        }
+        let Some(fold) = crate::sealed::load_sealed_ticket(issues_org, project, &id)? else {
+            continue;
+        };
+        if fold.decrypted {
+            if fold.tombstoned {
+                continue;
+            }
+            if let Some(heading) = fold.heading {
+                ledger_files.insert(id.clone(), fold.dir);
+                sealed_ids.insert(id.clone());
+                sealed_scopes.insert(id, fold.scope);
+                headings.push(heading);
+            }
+        } else {
+            let placeholder =
+                crate::sealed::locked_placeholder_heading(&id, &fold.scope, fold.record_count);
+            ledger_files.insert(id.clone(), fold.dir);
+            sealed_ids.insert(id.clone());
+            sealed_scopes.insert(id.clone(), fold.scope);
+            locked_sealed_ids.insert(id);
+            headings.push(placeholder);
+        }
+    }
+    Ok(())
+}
+
+/// Commit any changes on encrypted-only tickets (`doc.sealed_ids` or existing
+/// `.sealed/` ticket directories) as immutable `.srec` chunks.
+pub(crate) fn commit_sealed_tickets(
+    doc: &IssueDoc,
+    plaintext_ids: &BTreeSet<String>,
+) -> Result<()> {
+    let disk_sealed_ids = crate::sealed::list_sealed_ids(&doc.path)?;
+    if doc.sealed_ids.is_empty() && disk_sealed_ids.is_empty() {
+        return Ok(());
+    }
+    let layout = crate::sealed::layout_for_issues_org(&doc.path)?;
+    let default_scope = crate::config::VissueConfig::load(&layout)?
+        .encryption
+        .default_scope;
+
+    for heading in &doc.headings {
+        if !doc.sealed_ids.contains(&heading.id) {
+            continue;
+        }
+        let existing = crate::sealed::load_sealed_ticket(&doc.path, &doc.project, &heading.id)?;
+        let scope = doc
+            .sealed_scopes
+            .get(&heading.id)
+            .cloned()
+            .or_else(|| existing.as_ref().map(|f| f.scope.clone()))
+            .unwrap_or_else(|| default_scope.clone());
+        match existing {
+            Some(fold) if !fold.decrypted => {
+                let placeholder = crate::sealed::locked_placeholder_heading(
+                    &heading.id,
+                    &fold.scope,
+                    fold.record_count,
+                );
+                if *heading != placeholder {
+                    return Err(anyhow!(
+                        "{} is an encrypted ticket (scope={}) and no matching age identity is available; \
+                         configure VISSUE_AGE_IDENTITY or ~/.config/vissue/age.key",
+                        heading.id,
+                        fold.scope
+                    )
+                    .into());
+                }
+            }
+            Some(fold) if fold.tombstoned => {
+                crate::sealed::write_ticket_replace(
+                    &layout,
+                    &doc.path,
+                    &doc.project,
+                    heading,
+                    &scope,
+                    fold.tips,
+                )?;
+            }
+            Some(fold) if fold.heading.is_some() => {
+                let old = fold.heading.as_ref().expect("checked");
+                crate::sealed::write_ticket_diff(
+                    &layout,
+                    &doc.path,
+                    &doc.project,
+                    &scope,
+                    old,
+                    heading,
+                    fold.tips,
+                )?;
+            }
+            other => {
+                let parents = other
+                    .filter(|f| f.decrypted)
+                    .map(|f| f.tips)
+                    .unwrap_or_default();
+                crate::sealed::write_ticket_snapshot(
+                    &layout,
+                    &doc.path,
+                    &doc.project,
+                    heading,
+                    &doc.preamble,
+                    &scope,
+                    parents,
+                )?;
+            }
+        }
+    }
+
+    for id in disk_sealed_ids {
+        if plaintext_ids.contains(&id) {
+            continue;
+        }
+        if doc.headings.iter().any(|h| h.id == id) {
+            continue;
+        }
+        let Some(fold) = crate::sealed::load_sealed_ticket(&doc.path, &doc.project, &id)? else {
+            continue;
+        };
+        if !fold.decrypted {
+            return Err(anyhow!(
+                "cannot remove encrypted ticket {id} (scope={}) without a matching age identity",
+                fold.scope
+            )
+            .into());
+        }
+        if !fold.tombstoned && fold.heading.is_some() {
+            crate::sealed::write_ticket_tombstone(
+                &layout,
+                &doc.path,
+                &doc.project,
+                &id,
+                &fold.scope,
+                fold.tips,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Append the difference between the on-disk ledger and `doc`.
@@ -199,13 +427,19 @@ pub fn load(project: &str, path: &Path) -> Result<IssueDoc> {
 pub fn commit(doc: &IssueDoc) -> Result<()> {
     let disk = read_dir(&doc.path)?;
     let mut by_id: BTreeMap<String, Loaded> = BTreeMap::new();
+    let mut plaintext_ids: BTreeSet<String> = BTreeSet::new();
     for item in disk {
         let id = item.heading.id.clone();
+        plaintext_ids.insert(id.clone());
         if by_id.insert(id.clone(), item).is_some() {
             return Err(anyhow!("duplicate ledger file for {id}").into());
         }
     }
     for heading in &doc.headings {
+        if doc.sealed_ids.contains(&heading.id) {
+            continue;
+        }
+        plaintext_ids.insert(heading.id.clone());
         match by_id.get(&heading.id) {
             None => write_header(doc, heading)?,
             Some(existing) if existing.tombstoned => {
@@ -233,6 +467,7 @@ pub fn commit(doc: &IssueDoc) -> Result<()> {
         push_op(&mut buf, "tombstone", "");
         append_record(&existing.file, &buf)?;
     }
+    commit_sealed_tickets(doc, &plaintext_ids)?;
     Ok(())
 }
 
@@ -862,14 +1097,14 @@ fn log_start_line(text: &str, suffix: &str) -> usize {
 /// A record whose op this vissue does not know, as written. A later vissue
 /// may know it, so it is kept on disk and through a merge, and not folded.
 #[derive(Debug)]
-struct Opaque<'a> {
+pub(crate) struct Opaque<'a> {
     op: &'a str,
     record: &'a str,
 }
 
 /// Fold `log` into `heading`. Returns whether the issue ends tombstoned and
 /// the records this vissue could not fold.
-fn apply_records<'a>(
+pub(crate) fn apply_records<'a>(
     heading: &mut IssueHeading,
     log: &'a str,
     preamble: &str,
@@ -1049,7 +1284,21 @@ fn split_drawers(payload: &str) -> Vec<String> {
     drawers
 }
 
-fn push_diff(buf: &mut Vec<u8>, old: &IssueHeading, new: &IssueHeading) {
+/// Join drawers so each `:END:` stays on its own line. A drawer built
+/// without a trailing newline would otherwise glue onto the next name
+/// (`:END::MERGE_CONFLICT:`), and the folded heading would not match.
+fn join_drawers(drawers: &[String]) -> String {
+    let mut out = String::new();
+    for drawer in drawers {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(drawer);
+    }
+    out
+}
+
+pub(crate) fn push_diff(buf: &mut Vec<u8>, old: &IssueHeading, new: &IssueHeading) {
     if old.state != new.state {
         push_op(buf, "state", &new.state);
     }
@@ -1067,7 +1316,7 @@ fn push_diff(buf: &mut Vec<u8>, old: &IssueHeading, new: &IssueHeading) {
     }
     push_props(buf, &old.properties, &new.properties);
     if old.extra_drawers != new.extra_drawers {
-        push_op(buf, "drawers", &new.extra_drawers.concat());
+        push_op(buf, "drawers", &join_drawers(&new.extra_drawers));
     }
     if old.body != new.body {
         push_op(buf, "body", &new.body);
@@ -1110,7 +1359,7 @@ fn push_log_diff(buf: &mut Vec<u8>, old: &[LogEntry], new: &[LogEntry]) {
     push_op(buf, "log-set", &block);
 }
 
-fn push_op(buf: &mut Vec<u8>, op: &str, payload: &str) {
+pub(crate) fn push_op(buf: &mut Vec<u8>, op: &str, payload: &str) {
     let header = format!("%% {op} {}\n", payload.len());
     buf.extend_from_slice(header.as_bytes());
     buf.extend_from_slice(payload.as_bytes());
@@ -1151,7 +1400,7 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn issues_dir(issues_org: &Path) -> PathBuf {
+pub(crate) fn issues_dir(issues_org: &Path) -> PathBuf {
     issues_org
         .parent()
         .unwrap_or_else(|| Path::new("."))

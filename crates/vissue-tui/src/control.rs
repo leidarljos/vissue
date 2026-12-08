@@ -61,7 +61,7 @@ impl ControlBackend {
         agent: &str,
         client: &str,
     ) -> Result<Self, ControlAttachError> {
-        let mut client_conn = Client::connect(path).map_err(ControlAttachError::Rpc)?;
+        let mut client_conn = Client::connect_capnp(path).map_err(ControlAttachError::Rpc)?;
         let params = InitializeParams {
             protocol_version: PROTOCOL_VERSION,
             client: client.into(),
@@ -439,6 +439,8 @@ impl BoardBackend for ControlBackend {
             priority: req.priority.map(|c| c.to_string()),
             block: req.block,
             unblock: req.unblock,
+            weight: None,
+            edge: None,
             if_state: req.if_state,
             if_gen: req.if_gen,
             agent: None,
@@ -510,7 +512,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::thread;
     use vissue_control::frame::{read_message, write_message};
-    use vissue_control::rpc::JsonRpcRequest;
+    use vissue_control::rpc::JsonRpcResponse;
+    use vissue_control::wire::{decode_request_payload, encode_response_payload};
     use vissue_core::views::ListQuery;
 
     #[test]
@@ -527,7 +530,7 @@ mod tests {
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut writer = stream;
             while let Ok((payload, framing)) = read_message(&mut reader) {
-                let req: JsonRpcRequest = serde_json::from_slice(&payload).unwrap();
+                let req = decode_request_payload(&payload, framing).unwrap();
                 let body = if req.method == "initialize" {
                     json!({
                         "jsonrpc": "2.0",
@@ -562,7 +565,13 @@ mod tests {
                         }
                     })
                 };
-                write_message(&mut writer, &serde_json::to_vec(&body).unwrap(), framing).unwrap();
+                let resp: JsonRpcResponse = serde_json::from_value(body).unwrap();
+                write_message(
+                    &mut writer,
+                    &encode_response_payload(&resp, framing).unwrap(),
+                    framing,
+                )
+                .unwrap();
                 writer.flush().unwrap();
             }
         });
@@ -590,7 +599,7 @@ mod tests {
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut writer = stream;
             while let Ok((payload, framing)) = read_message(&mut reader) {
-                let req: JsonRpcRequest = serde_json::from_slice(&payload).unwrap();
+                let req = decode_request_payload(&payload, framing).unwrap();
                 let result = match req.method.as_str() {
                     "initialize" => json!({
                         "protocolVersion":1,"capabilities":[],"root":root,
@@ -623,8 +632,13 @@ mod tests {
                     }),
                     other => panic!("unexpected {other}"),
                 };
-                let body = json!({"jsonrpc":"2.0","id":req.id,"result":result});
-                write_message(&mut writer, &serde_json::to_vec(&body).unwrap(), framing).unwrap();
+                let resp = JsonRpcResponse::ok(req.id, result);
+                write_message(
+                    &mut writer,
+                    &encode_response_payload(&resp, framing).unwrap(),
+                    framing,
+                )
+                .unwrap();
                 writer.flush().unwrap();
             }
         });
@@ -675,7 +689,7 @@ mod tests {
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut writer = stream;
             while let Ok((payload, framing)) = read_message(&mut reader) {
-                let req: JsonRpcRequest = serde_json::from_slice(&payload).unwrap();
+                let req = decode_request_payload(&payload, framing).unwrap();
                 let result = match req.method.as_str() {
                     "initialize" => json!({
                         "protocolVersion":1,"capabilities":[],"root":root,
@@ -704,8 +718,13 @@ mod tests {
                     }),
                     other => panic!("unexpected {other}"),
                 };
-                let body = json!({"jsonrpc":"2.0","id":req.id,"result":result});
-                write_message(&mut writer, &serde_json::to_vec(&body).unwrap(), framing).unwrap();
+                let resp = JsonRpcResponse::ok(req.id, result);
+                write_message(
+                    &mut writer,
+                    &encode_response_payload(&resp, framing).unwrap(),
+                    framing,
+                )
+                .unwrap();
                 writer.flush().unwrap();
             }
         });
@@ -734,11 +753,10 @@ mod tests {
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut writer = stream;
             let (payload, framing) = read_message(&mut reader).unwrap();
-            let req: JsonRpcRequest = serde_json::from_slice(&payload).unwrap();
-            let body = json!({
-                "jsonrpc": "2.0",
-                "id": req.id,
-                "result": {
+            let req = decode_request_payload(&payload, framing).unwrap();
+            let resp = JsonRpcResponse::ok(
+                req.id,
+                json!({
                     "protocolVersion": 1,
                     "capabilities": [],
                     "root": "/other/vault",
@@ -746,9 +764,14 @@ mod tests {
                     "generation": 1,
                     "revision": 1,
                     "identity": "tui"
-                }
-            });
-            write_message(&mut writer, &serde_json::to_vec(&body).unwrap(), framing).unwrap();
+                }),
+            );
+            write_message(
+                &mut writer,
+                &encode_response_payload(&resp, framing).unwrap(),
+                framing,
+            )
+            .unwrap();
             writer.flush().unwrap();
         });
         let err = match ControlBackend::connect(&sock, &layout, "tui") {

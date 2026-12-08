@@ -5,7 +5,7 @@ use anyhow::{Context, anyhow};
 
 use crate::error::Result;
 use fs2::FileExt;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,7 +19,7 @@ use crate::org::{
     OrgScan, TagSettings, ensure_org_preamble, is_headline, is_issue_headline, is_planning_line,
     is_top_level_headline, opens_a_drawer, parse_headline_bits, parse_planning_line,
     property_key_and_append, split_statistics_cookies, tag_settings_from_preamble,
-    todo_keywords_from_lines,
+    todo_settings_from_iter,
 };
 
 /// Process-local mutex per path, so concurrent async handlers in one process
@@ -47,8 +47,17 @@ impl CrossProcessLock {
             .append(true)
             .open(&lock_path)
             .with_context(|| format!("open lock {}", lock_path.display()))?;
-        file.lock_exclusive()
-            .with_context(|| format!("lock {}", lock_path.display()))?;
+        loop {
+            match file.lock_exclusive() {
+                Ok(()) => break,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    return Err(err)
+                        .with_context(|| format!("lock {}", lock_path.display()))
+                        .map_err(crate::error::Error::from);
+                }
+            }
+        }
         Ok(Self { file })
     }
 }
@@ -228,6 +237,13 @@ pub struct IssueDoc {
     /// Per-issue file for each id when this document was folded from a
     /// ledger. Empty when the headings were parsed from `issues.org`.
     pub(crate) ledger_files: BTreeMap<String, PathBuf>,
+    /// Issue ids backed by encrypted `.sealed/` directories (never written to
+    /// plaintext `issues.org` or per-issue `.org` files).
+    pub(crate) sealed_ids: BTreeSet<String>,
+    /// Encryption scope name for each id in [`Self::sealed_ids`].
+    pub(crate) sealed_scopes: BTreeMap<String, String>,
+    /// Subset of [`Self::sealed_ids`] that could not be decrypted locally.
+    pub(crate) locked_sealed_ids: BTreeSet<String>,
 }
 
 impl IssueDoc {
@@ -243,7 +259,56 @@ impl IssueDoc {
             headings: Vec::new(),
             after: Vec::new(),
             ledger_files: BTreeMap::new(),
+            sealed_ids: BTreeSet::new(),
+            sealed_scopes: BTreeMap::new(),
+            locked_sealed_ids: BTreeSet::new(),
         }
+    }
+
+    /// True when `id` is stored as an encrypted ticket under `issues/<id>.sealed/`.
+    #[must_use]
+    pub fn is_sealed(&self, id: &str) -> bool {
+        self.sealed_ids.contains(id)
+    }
+
+    /// True when `id` is an encrypted ticket that could not be decrypted with
+    /// the local identities.
+    #[must_use]
+    pub fn is_locked_sealed(&self, id: &str) -> bool {
+        self.locked_sealed_ids.contains(id)
+    }
+
+    /// Configured encryption scope name for an encrypted ticket, if known.
+    #[must_use]
+    pub fn sealed_scope(&self, id: &str) -> Option<&str> {
+        self.sealed_scopes.get(id).map(String::as_str)
+    }
+
+    pub(crate) fn mark_sealed(&mut self, id: &str, scope: &str) {
+        self.sealed_ids.insert(id.to_string());
+        self.sealed_scopes.insert(id.to_string(), scope.to_string());
+        self.locked_sealed_ids.remove(id);
+    }
+
+    /// Refuse mutations to an encrypted ticket when no decryption key is loaded.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `id` is locked.
+    pub(crate) fn ensure_writable(&self, id: &str) -> Result<()> {
+        if self.locked_sealed_ids.contains(id) {
+            let scope = self
+                .sealed_scopes
+                .get(id)
+                .map(String::as_str)
+                .unwrap_or("default");
+            return Err(anyhow!(
+                "{id} is an encrypted ticket (scope={scope}) and no matching age identity is available; \
+                 set VISSUE_AGE_IDENTITY or install ~/.config/vissue/age.key"
+            )
+            .into());
+        }
+        Ok(())
     }
 
     /// File a reader should open for `id`.
@@ -267,12 +332,29 @@ impl IssueDoc {
         if crate::ledger::is_ledger(path) {
             return crate::ledger::load(project, path);
         }
-        if !path.exists() {
-            return Ok(Self::empty(project, path.to_path_buf()));
+        let mut doc = if !path.exists() {
+            Self::empty(project, path.to_path_buf())
+        } else {
+            let content =
+                fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+            Self::parse(project, path.to_path_buf(), &content)?
+        };
+        let plaintext_ids: BTreeSet<String> = doc.headings.iter().map(|h| h.id.clone()).collect();
+        let before = doc.headings.len();
+        crate::ledger::load_sealed_headings(
+            project,
+            path,
+            &plaintext_ids,
+            &mut doc.headings,
+            &mut doc.ledger_files,
+            &mut doc.sealed_ids,
+            &mut doc.sealed_scopes,
+            &mut doc.locked_sealed_ids,
+        )?;
+        if doc.headings.len() > before {
+            doc.after.resize(doc.headings.len(), String::new());
         }
-        let content =
-            fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-        Self::parse(project, path.to_path_buf(), &content)
+        Ok(doc)
     }
 
     /// Parse `content` as an `issues.org` for `project`.
@@ -302,28 +384,27 @@ impl IssueDoc {
             lines[..preamble_end].join("\n").trim_end().to_string()
         };
         let settings = crate::org::merge_setupfile_settings(&raw_preamble, path.parent());
-        // Chained, not concatenated. Building one string out of the settings
-        // and the whole file copied every byte of the tracker to look for the
-        // handful of `#+TODO:` lines in it, and the content is already split.
-        let keyword_lines: Vec<&str> = settings.lines().chain(lines.iter().copied()).collect();
-        let keywords = todo_keywords_from_lines(&keyword_lines);
-        let sequence = crate::org::todo_sequence_from_lines(&keyword_lines);
-        // Once for the file, then indexed: one pass answers for the first
-        // heading, the heading loop, and the scan between two headings.
-        let headline_at: Vec<bool> = (0..lines.len())
-            .map(|i| is_vissue_headline(&lines, i, &keywords))
-            .collect();
-        let mut nest = OrgScan::new();
-        let first_heading = lines
-            .iter()
-            .enumerate()
-            .position(|(i, line)| {
+        // Single pass over settings + file lines with no intermediate Vec copy.
+        let (keywords, sequence) =
+            todo_settings_from_iter(settings.lines().chain(lines.iter().copied()));
+        // Single OrgScan pass finds both `first_heading` and every valid
+        // top-level issue headline outside blocks and Babel results.
+        let mut headline_at = vec![false; lines.len()];
+        let mut first_heading = lines.len();
+        {
+            let mut nest = OrgScan::new();
+            for (i, line) in lines.iter().enumerate() {
                 if nest.observe(line) {
-                    return false;
+                    continue;
                 }
-                headline_at[i]
-            })
-            .unwrap_or(lines.len());
+                if is_vissue_headline(&lines, i, &keywords) {
+                    headline_at[i] = true;
+                    if first_heading == lines.len() {
+                        first_heading = i;
+                    }
+                }
+            }
+        }
         let preamble = if first_heading == 0 {
             default_preamble(project)
         } else {
@@ -371,6 +452,9 @@ impl IssueDoc {
             headings,
             after,
             ledger_files: BTreeMap::new(),
+            sealed_ids: BTreeSet::new(),
+            sealed_scopes: BTreeMap::new(),
+            locked_sealed_ids: BTreeSet::new(),
         })
     }
 
@@ -385,6 +469,9 @@ impl IssueDoc {
         out.push_str(preamble.trim_end());
         out.push_str("\n\n");
         for (i, h) in self.headings.iter().enumerate() {
+            if self.sealed_ids.contains(&h.id) {
+                continue;
+            }
             out.push_str(&h.render());
             out.push('\n');
             if let Some(extra) = self.after.get(i)
@@ -399,23 +486,26 @@ impl IssueDoc {
         out
     }
 
-    /// Fill every statistics cookie from what it counts, as Org does when a
-    /// child changes state (manual 5.5): by default the heading's children
-    /// (`:PARENT:` in this file), with `:COOKIE_DATA: checkbox` the boxes in
-    /// its body, with `recursive` every descendant. `[n/m]` and `[p%]` keep
-    /// their style; `[/]` and `[%]` are filled in.
-    pub fn refresh_statistics(&mut self) {
+    /// Compute statistics cookie updates in O(H) time via an adjacency map,
+    /// returning an empty vec without allocating when no heading carries a cookie.
+    fn compute_statistics_updates(&self) -> Vec<(usize, String)> {
+        if !self.headings.iter().any(|h| h.statistics.is_some()) {
+            return Vec::new();
+        }
         let done: Vec<bool> = self
             .headings
             .iter()
             .map(|h| self.keywords.is_done(&h.state))
             .collect();
-        let parents: Vec<Option<String>> = self
-            .headings
-            .iter()
-            .map(|h| h.parent().map(str::to_string))
-            .collect();
+        let mut children_by_parent: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (j, h) in self.headings.iter().enumerate() {
+            if let Some(p) = h.parent() {
+                children_by_parent.entry(p).or_default().push(j);
+            }
+        }
         let mut updates = Vec::new();
+        let mut seen = vec![0u32; self.headings.len()];
+        let mut epoch = 0u32;
         for (i, h) in self.headings.iter().enumerate() {
             let Some(cookie) = h.statistics.as_deref() else {
                 continue;
@@ -423,24 +513,44 @@ impl IssueDoc {
             let data = h
                 .properties
                 .get("COOKIE_DATA")
-                .map(|v| v.to_ascii_lowercase())
-                .unwrap_or_default();
-            let (total, finished) = if data.contains("checkbox") {
+                .map(String::as_str)
+                .unwrap_or("");
+            let is_checkbox = data
+                .as_bytes()
+                .windows(8)
+                .any(|w| w.eq_ignore_ascii_case(b"checkbox"));
+            let (total, finished) = if is_checkbox {
                 checkbox_counts(&h.body)
             } else {
-                let mut wanted: Vec<usize> = Vec::new();
-                let mut frontier = vec![h.id.clone()];
+                let is_recursive = data
+                    .as_bytes()
+                    .windows(9)
+                    .any(|w| w.eq_ignore_ascii_case(b"recursive"));
+                epoch = epoch.wrapping_add(1);
+                if epoch == 0 {
+                    seen.fill(0);
+                    epoch = 1;
+                }
+                let mut total = 0usize;
+                let mut finished = 0usize;
+                let mut frontier: Vec<&str> = vec![h.id.as_str()];
                 while let Some(id) = frontier.pop() {
-                    for (j, parent) in parents.iter().enumerate() {
-                        if parent.as_deref() == Some(id.as_str()) && !wanted.contains(&j) {
-                            wanted.push(j);
-                            if data.contains("recursive") {
-                                frontier.push(self.headings[j].id.clone());
+                    if let Some(kids) = children_by_parent.get(id) {
+                        for &j in kids {
+                            if seen[j] != epoch {
+                                seen[j] = epoch;
+                                total += 1;
+                                if done[j] {
+                                    finished += 1;
+                                }
+                                if is_recursive {
+                                    frontier.push(self.headings[j].id.as_str());
+                                }
                             }
                         }
                     }
                 }
-                (wanted.len(), wanted.iter().filter(|j| done[**j]).count())
+                (total, finished)
             };
             let filled = if cookie.contains('%') {
                 let pct = (finished * 100).checked_div(total).unwrap_or(0);
@@ -452,9 +562,58 @@ impl IssueDoc {
                 updates.push((i, filled));
             }
         }
-        for (i, filled) in updates {
+        updates
+    }
+
+    /// Fill every statistics cookie from what it counts, as Org does when a
+    /// child changes state (manual 5.5): by default the heading's children
+    /// (`:PARENT:` in this file), with `:COOKIE_DATA: checkbox` the boxes in
+    /// its body, with `recursive` every descendant. `[n/m]` and `[p%]` keep
+    /// their style; `[/]` and `[%]` are filled in.
+    pub fn refresh_statistics(&mut self) {
+        for (i, filled) in self.compute_statistics_updates() {
             self.headings[i].statistics = Some(filled);
         }
+    }
+
+    fn render_string_with_overrides(&self, updates: &[(usize, String)]) -> String {
+        if updates.is_empty() {
+            return self.render_string();
+        }
+        let mut overrides: HashMap<usize, &str> = HashMap::with_capacity(updates.len());
+        for (idx, val) in updates {
+            overrides.insert(*idx, val.as_str());
+        }
+        let mut out = String::new();
+        let preamble = if self.preamble.trim().is_empty() {
+            default_preamble(&self.project)
+        } else {
+            ensure_org_preamble(&self.preamble, &self.project)
+        };
+        out.push_str(preamble.trim_end());
+        out.push_str("\n\n");
+        for (i, h) in self.headings.iter().enumerate() {
+            if self.sealed_ids.contains(&h.id) {
+                continue;
+            }
+            if let Some(&stat) = overrides.get(&i) {
+                let mut cloned = h.clone();
+                cloned.statistics = Some(stat.to_string());
+                out.push_str(&cloned.render());
+            } else {
+                out.push_str(&h.render());
+            }
+            out.push('\n');
+            if let Some(extra) = self.after.get(i)
+                && !extra.is_empty()
+            {
+                out.push_str(extra);
+                if !extra.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+        }
+        out
     }
 
     /// Render and replace the file through a uniquely named temporary. Callers
@@ -473,9 +632,15 @@ impl IssueDoc {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut doc = self.clone();
-        doc.refresh_statistics();
-        let out = doc.render_string();
+        let plaintext_ids: BTreeSet<String> = self
+            .headings
+            .iter()
+            .filter(|h| !self.sealed_ids.contains(&h.id))
+            .map(|h| h.id.clone())
+            .collect();
+        crate::ledger::commit_sealed_tickets(self, &plaintext_ids)?;
+        let updates = self.compute_statistics_updates();
+        let out = self.render_string_with_overrides(&updates);
         // A shared temporary name races: a peer renames it out from under this
         // writer and the rename fails with ENOENT.
         let seq = WRITE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -574,6 +739,10 @@ impl IssueDoc {
     pub fn remove(&mut self, id: &str) -> Option<IssueHeading> {
         let idx = self.headings.iter().position(|h| h.id == id)?;
         let heading = self.headings.remove(idx);
+        self.sealed_ids.remove(id);
+        self.sealed_scopes.remove(id);
+        self.locked_sealed_ids.remove(id);
+        self.ledger_files.remove(id);
         let extra = if idx < self.after.len() {
             self.after.remove(idx)
         } else {
@@ -610,7 +779,10 @@ fn is_vissue_headline(lines: &[&str], i: usize, keywords: &[String]) -> bool {
 /// [`is_vissue_headline`] calls this once per line.
 fn peek_heading_id<'a>(lines: &[&'a str], start: usize) -> Option<&'a str> {
     let mut i = start + 1;
-    while i < lines.len() && !parse_planning_line(lines[i]).is_empty() {
+    while i < lines.len()
+        && is_planning_line(lines[i].trim_start())
+        && !parse_planning_line(lines[i]).is_empty()
+    {
         i += 1;
     }
     while i < lines.len() {
@@ -1071,17 +1243,22 @@ pub const ID_SEED_ENV: &str = "VISSUE_ID_SEED";
 /// # Errors
 ///
 /// Returns an error when every suffix of that length is taken, naming the config
-/// key that widens it.
+/// key that widens it, or when `project` contains a zero byte.
 pub fn generate_id(
     project: &str,
     subject: &str,
     existing: &[String],
     length: usize,
 ) -> Result<String> {
+    if project.as_bytes().contains(&0) {
+        return Err(anyhow!("a project contains a zero byte").into());
+    }
     let len = length.max(2);
     let taken: std::collections::HashSet<&str> = existing.iter().map(String::as_str).collect();
-    // Project and subject both, separated by a byte neither can contain, so the
-    // two fields cannot run together into the same material. The project is in
+    // Project, one zero, then the subject. The project cannot contain that
+    // zero, so the first zero is the split and a subject that holds one (a
+    // title may) does not collide with another project. The bytes are the
+    // same ones a project without a zero already hashed. The project is in
     // there so one pinned seed does not hand every project the same start; the
     // subject is what makes distinct issues start apart.
     let mut material = Vec::with_capacity(project.len() + subject.len() + 1);
@@ -1217,6 +1394,13 @@ pub fn find_org_ids(
             }
         }
     }
+    if found.len() < wanted.len() {
+        for id in crate::sealed::list_sealed_ids_under(&dir)? {
+            if wanted.contains(&id) {
+                found.insert(id);
+            }
+        }
+    }
     Ok(found)
 }
 
@@ -1252,6 +1436,7 @@ pub fn collect_org_ids(layout: &Layout) -> Result<std::collections::HashSet<Stri
             }
         }
     }
+    ids.extend(crate::sealed::list_sealed_ids_under(&dir)?);
     Ok(ids)
 }
 
@@ -1676,6 +1861,9 @@ mod tests {
             headings: vec![sample_heading()],
             after: vec![String::new()],
             ledger_files: BTreeMap::new(),
+            sealed_ids: BTreeSet::new(),
+            sealed_scopes: BTreeMap::new(),
+            locked_sealed_ids: BTreeSet::new(),
         }
         .write()
         .unwrap();
@@ -2411,5 +2599,26 @@ mod tests {
         let two = generate_id("proj", "subject", &[], 4).unwrap();
         crate::process_env::clear_override(ID_SEED_ENV);
         assert_ne!(one, two);
+    }
+
+    /// Project and subject are joined by a zero. A zero in the project is the
+    /// same bytes as a zero in the subject, so that project is refused. A
+    /// subject may still hold one: it is the title, and the minted id does not
+    /// copy it.
+    #[test]
+    fn a_zero_byte_in_the_project_does_not_share_a_minted_suffix() {
+        crate::process_env::override_var(ID_SEED_ENV, Some("1"));
+        let split = generate_id("a\0b", "c", &[], 4);
+        let other = generate_id("a", "b\0c", &[], 4);
+        crate::process_env::clear_override(ID_SEED_ENV);
+        match split {
+            Ok(id) => {
+                panic!("project with a zero byte minted {id:?}; other subject minted {other:?}")
+            }
+            Err(err) => assert_eq!(err.to_string(), "a project contains a zero byte"),
+        }
+        let other = other.expect("a subject may hold a zero byte");
+        assert_eq!(other, "a-q183");
+        assert!(!other.contains('\0'));
     }
 }

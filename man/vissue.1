@@ -1,10 +1,10 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH vissue 1  "vissue 0.25.1"
+.TH vissue 1  "vissue 0.26.0"
 .SH NAME
 vissue \- Plain\-text issue tracking over per\-project orgmode files
 .SH SYNOPSIS
-\fBvissue\fR [\fB\-\-root\fR] [\fB\-\-prefix\fR] [\fB\-\-no\-route\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+\fBvissue\fR [\fB\-\-root\fR] [\fB\-\-prefix\fR] [\fB\-\-no\-route\fR] [\fB\-\-in\-repo\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
 .SH DESCRIPTION
 Plain\-text issue tracking over per\-project orgmode files
 .SH OPTIONS
@@ -17,6 +17,9 @@ Directory under the root holding one subdirectory per project. Falls back to VIS
 .TP
 \fB\-\-no\-route\fR
 Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout
+.TP
+\fB\-\-in\-repo\fR
+Prefer the in\-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
@@ -58,6 +61,9 @@ Drop every claim stamp held by one identity, including one left on a closed head
 vissue\-vote(1)
 Cast this agent\*(Aqs vote on an issue, or show the tally with no `\-\-for`
 .TP
+vissue\-target(1)
+Read or write a target, a change\*(Aqs target list, a retarget, or land fields
+.TP
 vissue\-deed(1)
 Cite, drop, or list the deeds this issue\*(Aqs work produced
 .TP
@@ -96,6 +102,9 @@ Issues waiting on this one
 .TP
 vissue\-body\-excerpt(1)
 The first lines of an issue\*(Aqs file range
+.TP
+vissue\-find(1)
+Every match whose property equals a value, one id per line
 .TP
 vissue\-search(1)
 Substring search over ids, titles, properties, and bodies
@@ -196,7 +205,28 @@ Write the roff manual page to stdout
 vissue\-keys(1)
 Print the HUD key catalog, or check a keys.toml overlay
 .TP
+vissue\-bottlenecks(1)
+Graph bottlenecks over open blockers: CPM critical path, Brandes betweenness centrality, and Tarjan articulation points
+.TP
+vissue\-metrics(1)
+Kanban and Little\*(Aqs Law flow metrics: cycle/lead time quantiles, rolling throughput, and WIP aging
+.TP
+vissue\-query(1)
+Composable boolean query DSL over issues (AND/OR/NOT, parentheses, state:, priority:, tag:, project:, claimed:, blocked:, has:, age:)
+.TP
+vissue\-init(1)
+Initialize an in\-repo tracker under `.ljos/tickets` (or `\-\-dir`) with append\-only per\-issue ledger mode and optional age encryption recipients
+.TP
+vissue\-seal(1)
+Convert an existing plaintext issue into a selectively encrypted ticket
+.TP
+vissue\-unseal(1)
+Convert an encrypted ticket back into a plaintext org heading
+.TP
+vissue\-secret(1)
+Manage append\-only encrypted secrets and age encryption keys
+.TP
 vissue\-help(1)
 Print this message or the help of the given subcommand(s)
 .SH VERSION
-v0.25.1
+v0.26.0

@@ -34,7 +34,7 @@ missing_errors_doc = "warn"
 missing_panics_doc = "warn"
 
 [workspace.package]
-version = "0.25.1"
+version = "0.26.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
@@ -48,12 +48,13 @@ categories = ["command-line-utilities", "development-tools"]
 # The internal pins follow [workspace.package] version. Name a new one in the
 # cog line and run `cog -r @cogfiles.txt`; do not edit the generated lines.
 # [[[cog import versions; cog.out(versions.pins("vissue-core", "vissue-control", "vissue-serve", "vissue-tui")) ]]]
-vissue-core = { version = "0.25.1", path = "crates/vissue-core" }
-vissue-control = { version = "0.25.1", path = "crates/vissue-control" }
-vissue-serve = { version = "0.25.1", path = "crates/vissue-serve" }
-vissue-tui = { version = "0.25.1", path = "crates/vissue-tui" }
+vissue-core = { version = "0.26.0", path = "crates/vissue-core" }
+vissue-control = { version = "0.26.0", path = "crates/vissue-control" }
+vissue-serve = { version = "0.26.0", path = "crates/vissue-serve" }
+vissue-tui = { version = "0.26.0", path = "crates/vissue-tui" }
 # [[[end]]]
 anyhow = "1"
+capnp = "0.27"
 chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
@@ -71,6 +72,8 @@ walkdir = "2"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 # A satchel manifest is read by `sha256sum -c`, so it hashes the way that does.
 sha2 = "0.11"
+age = "0.11"
+base64 = "0.22"
 
 # cargo-dist builds with --profile=dist
 [profile.dist]

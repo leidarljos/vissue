@@ -1,11 +1,14 @@
-//! JSONL and LSP `Content-Length` framing on one stream.
+//! JSONL, LSP `Content-Length`, and binary Cap'n Proto framing on one stream.
 
 use std::io::{self, BufRead, Write};
 
-/// Hard cap on one JSON-RPC body.
+/// Hard cap on one framed control body.
 pub const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 /// Hard cap on LSP header lines.
 pub const MAX_HEADER_LINES: usize = 32;
+/// 4-byte leading magic for binary Cap'n Proto frames (`\0CPN` + LE u32 length + body).
+/// The leading NUL byte never begins a valid UTF-8 JSONL body or an ASCII HTTP/LSP header.
+pub const CAPNP_MAGIC: &[u8; 4] = b"\x00CPN";
 
 /// How the peer framed the last message. Replies use the same style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,6 +17,8 @@ pub enum Framing {
     Jsonl,
     /// LSP-style `Content-Length` headers, then the body bytes.
     Headers,
+    /// Binary Cap'n Proto frame: [`CAPNP_MAGIC`] + 4-byte little-endian length + body bytes.
+    Capnp,
 }
 
 /// A framing read that cannot produce a body.
@@ -27,6 +32,8 @@ pub enum FrameError {
     MissingContentLength,
     /// `Content-Length` is not a decimal usize.
     InvalidContentLength,
+    /// Binary Cap'n Proto frame header was malformed.
+    InvalidCapnpFrame,
     /// Body is larger than [`MAX_MESSAGE_BYTES`].
     MessageTooLarge,
     /// Stream ended before a complete frame.
@@ -40,6 +47,7 @@ impl std::fmt::Display for FrameError {
             FrameError::TooManyHeaders => write!(f, "too many framing headers"),
             FrameError::MissingContentLength => write!(f, "missing Content-Length"),
             FrameError::InvalidContentLength => write!(f, "invalid Content-Length"),
+            FrameError::InvalidCapnpFrame => write!(f, "invalid Cap'n Proto frame"),
             FrameError::MessageTooLarge => write!(f, "message exceeds size limit"),
             FrameError::Incomplete => write!(f, "incomplete frame"),
         }
@@ -117,6 +125,14 @@ pub fn write_message<W: Write>(writer: &mut W, payload: &[u8], framing: Framing)
             writer.write_all(header.as_bytes())?;
             writer.write_all(payload)?;
         }
+        Framing::Capnp => {
+            let len = u32::try_from(payload.len()).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "message exceeds size limit")
+            })?;
+            writer.write_all(CAPNP_MAGIC)?;
+            writer.write_all(&len.to_le_bytes())?;
+            writer.write_all(payload)?;
+        }
     }
     Ok(())
 }
@@ -129,9 +145,30 @@ pub fn write_message<W: Write>(writer: &mut W, payload: &[u8], framing: Framing)
 /// # Errors
 ///
 /// Returns an error when the stream ends mid-frame, the header block is too
-/// long or lacks a valid `Content-Length`, the body exceeds
-/// [`MAX_MESSAGE_BYTES`], or the reader fails.
+/// long or lacks a valid `Content-Length`, a binary Cap'n Proto frame has bad
+/// magic, the body exceeds [`MAX_MESSAGE_BYTES`], or the reader fails.
 pub fn read_message<R: BufRead>(reader: &mut R) -> Result<(Vec<u8>, Framing), FrameError> {
+    let first_byte = {
+        let avail = reader.fill_buf()?;
+        if avail.is_empty() {
+            return Err(FrameError::Incomplete);
+        }
+        avail[0]
+    };
+    if first_byte == CAPNP_MAGIC[0] {
+        let mut header = [0u8; 8];
+        reader.read_exact(&mut header)?;
+        if &header[..4] != CAPNP_MAGIC {
+            return Err(FrameError::InvalidCapnpFrame);
+        }
+        let len = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+        if len > MAX_MESSAGE_BYTES {
+            return Err(FrameError::MessageTooLarge);
+        }
+        let mut body = vec![0u8; len];
+        reader.read_exact(&mut body)?;
+        return Ok((body, Framing::Capnp));
+    }
     let first = read_line_limited(reader, MAX_MESSAGE_BYTES + 2)?;
     if is_header_line(&first) {
         let length = read_content_length(reader, first)?;
@@ -403,5 +440,27 @@ mod tests {
             FrameError::TooManyHeaders.to_string(),
             "too many framing headers"
         );
+        assert_eq!(
+            FrameError::InvalidCapnpFrame.to_string(),
+            "invalid Cap'n Proto frame"
+        );
+    }
+
+    #[test]
+    fn capnp_frame_roundtrips_and_rejects_bad_magic_or_oversize() {
+        let payload = b"\x00\x01\x02capnp-binary\xff";
+        let (got, framing) = encode_decode(payload, Framing::Capnp);
+        assert_eq!(framing, Framing::Capnp);
+        assert_eq!(got, payload);
+
+        let bad_magic = b"\x00BAD\x00\x00\x00\x00";
+        let err = read_message(&mut Cursor::new(&bad_magic[..])).unwrap_err();
+        assert!(matches!(err, FrameError::InvalidCapnpFrame));
+
+        let mut oversize = Vec::new();
+        oversize.extend_from_slice(CAPNP_MAGIC);
+        oversize.extend_from_slice(&((MAX_MESSAGE_BYTES as u32) + 1).to_le_bytes());
+        let err = read_message(&mut Cursor::new(oversize)).unwrap_err();
+        assert!(matches!(err, FrameError::MessageTooLarge));
     }
 }

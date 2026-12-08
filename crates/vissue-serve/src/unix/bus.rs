@@ -57,14 +57,36 @@ impl Bus {
     }
 
     pub fn broadcast(&self, note: &Notification) {
-        let req = JsonRpcRequest::notification(note.method(), note.to_params());
-        let Ok(bytes) = serde_json::to_vec(&req) else {
-            return;
-        };
         let sinks = self.sinks.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if sinks.is_empty() {
+            return;
+        }
+        let mut json_bytes: Option<Vec<u8>> = None;
+        let mut capnp_bytes: Option<Vec<u8>> = None;
         let mut dead = Vec::new();
         for sink in &sinks {
-            if !write_notify(&sink.writer, &bytes, sink.framing) {
+            let bytes = match sink.framing {
+                Framing::Capnp => {
+                    if capnp_bytes.is_none() {
+                        match vissue_control::wire::encode_notification_capnp(note) {
+                            Ok(b) => capnp_bytes = Some(b),
+                            Err(_) => continue,
+                        }
+                    }
+                    capnp_bytes.as_deref().unwrap_or(&[])
+                }
+                Framing::Jsonl | Framing::Headers => {
+                    if json_bytes.is_none() {
+                        let req = JsonRpcRequest::notification(note.method(), note.to_params());
+                        match serde_json::to_vec(&req) {
+                            Ok(b) => json_bytes = Some(b),
+                            Err(_) => continue,
+                        }
+                    }
+                    json_bytes.as_deref().unwrap_or(&[])
+                }
+            };
+            if !write_notify(&sink.writer, bytes, sink.framing) {
                 dead.push(sink.id);
             }
         }
@@ -116,6 +138,37 @@ mod tests {
         bus.broadcast(&Notification::VaultChanged(VaultChanged {
             generation: 9,
             revision: 3,
+            projects: vec!["atlas".into()],
+            ids: None,
+        }));
+        handle.join().unwrap();
+        bus.unregister(id);
+    }
+
+    #[test]
+    fn broadcast_reaches_a_capnp_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("n-capnp.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let handle = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            let (payload, framing) = read_message(&mut reader).unwrap();
+            assert_eq!(framing, Framing::Capnp);
+            match vissue_control::wire::decode_envelope_capnp(&payload).unwrap() {
+                vissue_control::wire::WireMessage::Notification(note) => {
+                    assert_eq!(note.method(), NOTIFY_VAULT_CHANGED);
+                    assert_eq!(note.to_params()["revision"], 7);
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        });
+        let stream = UnixStream::connect(&sock).unwrap();
+        let bus = Bus::new();
+        let id = bus.register(Arc::new(Mutex::new(stream)), Framing::Capnp);
+        bus.broadcast(&Notification::VaultChanged(VaultChanged {
+            generation: 12,
+            revision: 7,
             projects: vec!["atlas".into()],
             ids: None,
         }));

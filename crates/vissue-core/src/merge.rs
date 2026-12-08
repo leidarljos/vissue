@@ -9,7 +9,7 @@
 //! - a heading one side added is kept, theirs after ours where both added;
 //! - the logbook is the union of both sides' lines, newest first, less a
 //!   line one side removed;
-//! - ballots merge per voter;
+//! - ballots merge per voter and revision;
 //! - tags and properties merge per tag and per key.
 //!
 //! When both sides changed one field to different values, the merge keeps
@@ -292,6 +292,21 @@ fn merge_heading(
             }
             continue;
         }
+        // Same ids in two orders are one list. Both sides changed the order:
+        // write it once, so either side can merge first. A one-sided reorder
+        // keeps that side's text.
+        if k == crate::props::TARGETS
+            && let Some(value) = same_target_list(
+                o.properties.get(k).map(String::as_str),
+                a.properties.get(k).map(String::as_str),
+                b.properties.get(k).map(String::as_str),
+            )
+        {
+            if let Some(v) = value {
+                props.insert(k.clone(), v);
+            }
+            continue;
+        }
         let (v, clash) = pick(
             &o.properties.get(k).cloned(),
             &a.properties.get(k).cloned(),
@@ -351,7 +366,12 @@ fn merge_heading(
     }
 
     if !clashes.is_empty() {
-        let mut kept = format!(":{CONFLICT_DRAWER}:\n");
+        let mut entries = h
+            .extra_drawers
+            .iter()
+            .find(|drawer| drawer_name_is(drawer, CONFLICT_DRAWER))
+            .map(|drawer| conflict_entries(drawer))
+            .unwrap_or_default();
         for (field, theirs_value) in &clashes {
             conflict_note(
                 &mut h,
@@ -359,12 +379,17 @@ fn merge_heading(
                     "{field} changed on both sides; kept ours, theirs is in the {CONFLICT_DRAWER} drawer"
                 ),
             );
-            kept.push_str(&format!("{field}:\n{}\n", theirs_value.trim_end()));
+            let value = theirs_value.trim_end().to_string();
+            if !entries
+                .iter()
+                .any(|(have_field, have_value)| have_field == field && have_value == &value)
+            {
+                entries.push((field.clone(), value));
+            }
         }
-        kept.push_str(":END:");
         h.extra_drawers
-            .retain(|d| !drawer_name_is(d, CONFLICT_DRAWER));
-        h.extra_drawers.push(kept);
+            .retain(|drawer| !drawer_name_is(drawer, CONFLICT_DRAWER));
+        h.extra_drawers.push(render_conflict_drawer(&entries));
         *conflicts += clashes.len();
     }
     (h, tail)
@@ -372,6 +397,10 @@ fn merge_heading(
 
 /// Properties that hold a space-separated set: two sides that each added
 /// to one commute, so they merge by token rather than clash.
+///
+/// Land fields `TARGET`, `QUORUM`, and `LANDERS` stay off this list. A clash
+/// keeps ours in the property and theirs in the `:MERGE_CONFLICT:` drawer, and
+/// the note reports it. Folding them as tokens would drop the clash.
 const LIST_PROPERTIES: &[&str] = &[
     crate::props::DEEDS,
     crate::props::BLOCKED_BY,
@@ -479,84 +508,535 @@ fn merge_drawers(
             out.push(v);
         }
     }
-    // A clash drawer ours already carried stays until someone settles it.
-    if let Some(d) = find(ours, CONFLICT_DRAWER) {
-        out.push(d);
+    // Earlier clash values live only in this drawer. Keep both sides.
+    if let Some(drawer) = union_conflict_drawers(
+        find(ours, CONFLICT_DRAWER).as_deref(),
+        find(theirs, CONFLICT_DRAWER).as_deref(),
+    ) {
+        out.push(drawer);
     }
     out
 }
 
-/// The votes drawer merged per voter: a ballot one side changed takes that
-/// side's; both changed it, the later stamp wins and a same-day tie keeps
-/// ours and says so.
+struct Cast {
+    agent: String,
+    stamp: String,
+    line: String,
+}
+
+fn vote_rows(drawer: Option<&str>) -> Vec<(String, String)> {
+    let mut rows: Vec<(String, String)> = Vec::new();
+    for line in drawer.unwrap_or("").lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case(":END:")
+            || trimmed.eq_ignore_ascii_case(&format!(":{VOTES_DRAWER}:"))
+        {
+            continue;
+        }
+        let key = match parse_ballot(trimmed) {
+            Some(ballot) => match ballot.rev.as_deref() {
+                Some(rev) => format!("voter {} rev {rev}", ballot.agent),
+                None => format!("voter {}", ballot.agent),
+            },
+            None => format!("line {trimmed}"),
+        };
+        match rows.iter_mut().find(|(existing, _)| *existing == key) {
+            Some(slot) => slot.1 = trimmed.to_string(),
+            None => rows.push((key, trimmed.to_string())),
+        }
+    }
+    rows
+}
+
+fn cast_map(rows: &[(String, String)]) -> BTreeMap<String, Cast> {
+    let mut map = BTreeMap::new();
+    for (key, line) in rows {
+        if let Some(ballot) = parse_ballot(line) {
+            map.insert(
+                key.clone(),
+                Cast {
+                    agent: ballot.agent,
+                    stamp: ballot.stamp,
+                    line: line.clone(),
+                },
+            );
+        }
+    }
+    map
+}
+
+/// Stamp of a line this side wrote for `agent` that the base did not have.
+fn fresh_stamp(
+    base: &BTreeMap<String, Cast>,
+    side: &BTreeMap<String, Cast>,
+    agent: &str,
+) -> Option<String> {
+    let mut best: Option<String> = None;
+    for (key, cast) in side {
+        if cast.agent != agent || base.contains_key(key) {
+            continue;
+        }
+        if best.as_ref().is_none_or(|have| &cast.stamp > have) {
+            best = Some(cast.stamp.clone());
+        }
+    }
+    best
+}
+
+fn dropped_base_key(
+    base: &BTreeMap<String, Cast>,
+    side: &BTreeMap<String, Cast>,
+    agent: &str,
+) -> bool {
+    base.iter()
+        .any(|(key, cast)| cast.agent == agent && !side.contains_key(key))
+}
+
+/// Voters who dropped a revision and wrote a new line, each dated by that line.
+fn move_stamps(
+    base: &BTreeMap<String, Cast>,
+    side: &BTreeMap<String, Cast>,
+    agents: &BTreeSet<String>,
+) -> BTreeMap<String, String> {
+    let mut stamps = BTreeMap::new();
+    for agent in agents {
+        if dropped_base_key(base, side, agent)
+            && let Some(stamp) = fresh_stamp(base, side, agent)
+        {
+            stamps.insert(agent.clone(), stamp);
+        }
+    }
+    stamps
+}
+
+/// The line to keep when `holder` still has `key` and the other side moved it.
+///
+/// `Some` is the recast when it is later than the move or the same day, and
+/// absent when the move is later. `None` means this key is not that move.
+fn recast_against_move<'a>(
+    key: &str,
+    holder: &'a BTreeMap<String, Cast>,
+    other: &BTreeMap<String, Cast>,
+    base: &BTreeMap<String, Cast>,
+    moves: &BTreeMap<String, String>,
+) -> Option<Option<&'a str>> {
+    let cast = holder.get(key)?;
+    let stamp = moves.get(&cast.agent)?;
+    if other.contains_key(key) || !base.contains_key(key) {
+        return None;
+    }
+    if cast.stamp.as_str() >= stamp.as_str() {
+        Some(Some(cast.line.as_str()))
+    } else {
+        Some(None)
+    }
+}
+
+fn kept_ballot(
+    key: &str,
+    base: &BTreeMap<String, String>,
+    ours: &BTreeMap<String, String>,
+    theirs: &BTreeMap<String, String>,
+    clashes: &mut Vec<(String, String)>,
+) -> Option<String> {
+    let (line, clash) = pick(
+        &base.get(key).cloned(),
+        &ours.get(key).cloned(),
+        &theirs.get(key).cloned(),
+    );
+    if !clash {
+        return line;
+    }
+    let stamp = |side: &BTreeMap<String, String>| {
+        side.get(key)
+            .and_then(|text| parse_ballot(text))
+            .map(|ballot| ballot.stamp)
+    };
+    match (stamp(ours), stamp(theirs)) {
+        (Some(ours_stamp), Some(theirs_stamp)) if theirs_stamp > ours_stamp => {
+            theirs.get(key).cloned()
+        }
+        (Some(ours_stamp), Some(theirs_stamp)) if ours_stamp > theirs_stamp => {
+            ours.get(key).cloned()
+        }
+        _ => {
+            clashes.push((
+                format!("ballot of {}", key.trim_start_matches("voter ")),
+                theirs.get(key).cloned().unwrap_or_default(),
+            ));
+            ours.get(key).cloned()
+        }
+    }
+}
+
+/// Entries already in a `:MERGE_CONFLICT:` drawer, in file order.
+///
+/// A drawer this writer emits opens with [`CLASH_FORM`]. caff198a never
+/// writes that line: merge.rs:362 of that commit starts with `{field}:`,
+/// and the org reader keeps each following line until a trimmed `:END:`.
+/// A drawer without the marker is that form, even when every value line
+/// starts with `%`.
+fn conflict_entries(drawer: &str) -> Vec<(String, String)> {
+    if marked_clash_drawer(drawer) {
+        marked_clash_entries(drawer)
+    } else {
+        legacy_clash_entries(drawer)
+    }
+}
+
+fn is_clash_banner(line: &str) -> bool {
+    line.trim()
+        .eq_ignore_ascii_case(&format!(":{CONFLICT_DRAWER}:"))
+}
+
+fn is_drawer_end(line: &str) -> bool {
+    line.trim().eq_ignore_ascii_case(":END:")
+}
+
+/// True when the first content line is the marker this writer emits.
+fn marked_clash_drawer(drawer: &str) -> bool {
+    for line in drawer.lines() {
+        if is_clash_banner(line) {
+            continue;
+        }
+        return line == CLASH_FORM;
+    }
+    false
+}
+
+/// Group of a field header, in the order caff198a writes clashes.
+///
+/// Title and state are written before body, so a later `title:` stays in
+/// the body and the following `priority:` is still that field. Ballot and
+/// drawer clashes follow properties; which of those two comes first depends
+/// on the file, so they share a group and either may follow the other.
+fn clash_group(line: &str) -> Option<u8> {
+    if line.starts_with(':') || line.starts_with(CLASH_MARK) {
+        return None;
+    }
+    let name = line.strip_suffix(':')?;
+    if name.is_empty() {
+        return None;
+    }
+    match name {
+        "title" => Some(0),
+        "state" => Some(1),
+        "body" => Some(2),
+        "priority" => Some(3),
+        "statistics" => Some(4),
+        "the org after the heading" => Some(7),
+        _ if name.starts_with("property ") && name.len() > "property ".len() => Some(5),
+        _ if (name.starts_with("ballot of ") && name.len() > "ballot of ".len())
+            || (name.starts_with("drawer ") && name.len() > "drawer ".len()) =>
+        {
+            Some(6)
+        }
+        _ => None,
+    }
+}
+
+/// Inverse of the caff198a writer. The line under a field is the value,
+/// including `:END:`, `title:`, `property QUORUM:`, `lost:`, and a line
+/// that starts with `%`. A later line opens the next field only when that
+/// field is not from an earlier group.
+fn legacy_clash_entries(drawer: &str) -> Vec<(String, String)> {
+    let lines: Vec<&str> = drawer.lines().collect();
+    let mut entries = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        if is_clash_banner(line) {
+            i += 1;
+            continue;
+        }
+        if is_drawer_end(line) {
+            break;
+        }
+        let Some(group) = clash_group(line) else {
+            i += 1;
+            continue;
+        };
+        let name = line.strip_suffix(':').unwrap_or(line).to_string();
+        i += 1;
+        let (value, next) = legacy_value(&lines, i, group);
+        i = next;
+        entries.push((name, value));
+    }
+    entries
+}
+
+fn legacy_value(lines: &[&str], mut i: usize, group: u8) -> (String, usize) {
+    if i >= lines.len() {
+        return (String::new(), i);
+    }
+    if is_drawer_end(lines[i]) {
+        return (":END:".to_string(), i);
+    }
+    let mut vals = vec![lines[i].to_string()];
+    i += 1;
+    while i < lines.len() && !is_drawer_end(lines[i]) {
+        if clash_group(lines[i]).is_some_and(|next| next >= group) {
+            break;
+        }
+        vals.push(lines[i].to_string());
+        i += 1;
+    }
+    (vals.join("\n"), i)
+}
+
+/// Percent form: strip one `%` from each value line. Field lines stay bare.
+fn marked_clash_entries(drawer: &str) -> Vec<(String, String)> {
+    let mut entries = Vec::new();
+    let mut field: Option<String> = None;
+    let mut lines: Vec<String> = Vec::new();
+    let mut saw_form = false;
+    for line in drawer.lines() {
+        if is_clash_banner(line) {
+            continue;
+        }
+        if is_drawer_end(line) {
+            break;
+        }
+        if !saw_form {
+            saw_form = true;
+            if line == CLASH_FORM {
+                continue;
+            }
+        }
+        if let Some(text) = decode_clash_line(line) {
+            if field.is_some() {
+                lines.push(text);
+            }
+            continue;
+        }
+        if let Some(name) = marked_header(line) {
+            finish_clash(&mut entries, &mut field, &mut lines);
+            field = Some(name.to_string());
+            continue;
+        }
+        if field.is_some() {
+            lines.push(line.to_string());
+        }
+    }
+    finish_clash(&mut entries, &mut field, &mut lines);
+    entries
+}
+
+fn marked_header(line: &str) -> Option<&str> {
+    if line.starts_with(':') || line.starts_with(CLASH_MARK) {
+        return None;
+    }
+    let name = line.strip_suffix(':')?;
+    (!name.is_empty()).then_some(name)
+}
+
+fn finish_clash(
+    entries: &mut Vec<(String, String)>,
+    field: &mut Option<String>,
+    lines: &mut Vec<String>,
+) {
+    if let Some(have) = field.take() {
+        entries.push((have, std::mem::take(lines).join("\n")));
+    }
+}
+
+/// Quote mark for one stored line of a clash value.
+///
+/// A space is not enough: the org reader trims before it looks for `:END:`,
+/// so a padded `:END:` still closes the drawer. `%` is not whitespace, and
+/// every value line carries one, so the text cannot be a field line
+/// (`name:`), a drawer name (`:NAME:`), or `:END:`.
+const CLASH_MARK: char = '%';
+
+/// First content line of a drawer this writer emits.
+///
+/// caff198a's first content line is always `{field}:`. A drawer that does
+/// not open with this line is that form, percent signs and all.
+const CLASH_FORM: &str = "%%";
+
+/// Each line of `value` prefixed with [`CLASH_MARK`]. A trailing newline is
+/// its own quoted line, so the bytes come back unchanged.
+fn encode_clash_value(value: &str) -> String {
+    let mut out = String::new();
+    let mut rest = value;
+    if value.is_empty() {
+        return format!("{CLASH_MARK}\n");
+    }
+    loop {
+        match rest.split_once('\n') {
+            Some((line, "")) => {
+                out.push(CLASH_MARK);
+                out.push_str(line);
+                out.push('\n');
+                out.push(CLASH_MARK);
+                out.push('\n');
+                break;
+            }
+            Some((line, after)) => {
+                out.push(CLASH_MARK);
+                out.push_str(line);
+                out.push('\n');
+                rest = after;
+            }
+            None => {
+                out.push(CLASH_MARK);
+                out.push_str(rest);
+                out.push('\n');
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// The value text of one quoted line, or `None` when `line` is not one.
+fn decode_clash_line(line: &str) -> Option<String> {
+    line.strip_prefix(CLASH_MARK).map(str::to_string)
+}
+
+fn render_conflict_drawer(entries: &[(String, String)]) -> String {
+    let mut kept = format!(":{CONFLICT_DRAWER}:\n{CLASH_FORM}\n");
+    for (field, value) in entries {
+        kept.push_str(field);
+        kept.push_str(":\n");
+        kept.push_str(&encode_clash_value(value));
+    }
+    kept.push_str(":END:\n");
+    kept
+}
+
+/// `Some` when both sides name the same target ids.
+///
+/// The inner `Option` is the list to write. Both orders differ from base:
+/// lexicographic, so the merge does not depend on which side is ours. One
+/// side still holds base's text: the other side's order stands.
+fn same_target_list(
+    base: Option<&str>,
+    ours: Option<&str>,
+    theirs: Option<&str>,
+) -> Option<Option<String>> {
+    let ids = |raw: Option<&str>| -> BTreeSet<String> {
+        raw.unwrap_or("")
+            .split_whitespace()
+            .map(str::to_string)
+            .collect()
+    };
+    let (ours_ids, theirs_ids) = (ids(ours), ids(theirs));
+    if ours_ids != theirs_ids {
+        return None;
+    }
+    let (base, ours, theirs) = (base.unwrap_or(""), ours.unwrap_or(""), theirs.unwrap_or(""));
+    if ours == theirs {
+        return Some((!ours.is_empty()).then(|| ours.to_string()));
+    }
+    if ours == base {
+        return Some((!theirs.is_empty()).then(|| theirs.to_string()));
+    }
+    if theirs == base {
+        return Some((!ours.is_empty()).then(|| ours.to_string()));
+    }
+    let list: Vec<String> = ours_ids.into_iter().collect();
+    Some((!list.is_empty()).then(|| list.join(" ")))
+}
+
+/// Ours' and theirs' clash entries, deduplicated, in a stable order.
+fn union_conflict_drawers(ours: Option<&str>, theirs: Option<&str>) -> Option<String> {
+    let mut entries = Vec::new();
+    for drawer in [ours, theirs].into_iter().flatten() {
+        for entry in conflict_entries(drawer) {
+            if !entries.contains(&entry) {
+                entries.push(entry);
+            }
+        }
+    }
+    if entries.is_empty() {
+        None
+    } else {
+        entries.sort();
+        Some(render_conflict_drawer(&entries))
+    }
+}
+
+/// The votes drawer, merged by voter and then by revision.
+///
+/// A ballot one side changed takes that side's. Both sides still holding one
+/// revision: the later stamp wins, and a same-day tie keeps ours and says so.
+/// A side that drops a revision and writes a new line has moved, dated by
+/// that new line. The other side's recast of the old key stays when its
+/// stamp is later or the same day, and goes when it is earlier. The votes
+/// text is the same whichever side is ours when a move is in the merge.
 fn merge_votes(
     base: Option<&str>,
     ours: Option<&str>,
     theirs: Option<&str>,
     clashes: &mut Vec<(String, String)>,
 ) -> Option<String> {
-    let lines = |d: Option<&str>| -> Vec<(String, String)> {
-        let mut m: Vec<(String, String)> = Vec::new();
-        for l in d.unwrap_or("").lines() {
-            let t = l.trim();
-            if t.is_empty()
-                || t.eq_ignore_ascii_case(":END:")
-                || t.eq_ignore_ascii_case(&format!(":{VOTES_DRAWER}:"))
-            {
-                continue;
-            }
-            let key = parse_ballot(t)
-                .map_or_else(|| format!("line {t}"), |b| format!("voter {}", b.agent));
-            match m.iter_mut().find(|(k, _)| *k == key) {
-                Some(slot) => slot.1 = t.to_string(),
-                None => m.push((key, t.to_string())),
-            }
-        }
-        m
-    };
-    let as_map =
-        |v: &[(String, String)]| -> BTreeMap<String, String> { v.iter().cloned().collect() };
-    let (ov, av, bv) = (lines(base), lines(ours), lines(theirs));
-    let (o, a, b) = (as_map(&ov), as_map(&av), as_map(&bv));
-    // Ours' order, then theirs' new voters, then any the base alone held.
+    let (base_rows, ours_rows, theirs_rows) = (vote_rows(base), vote_rows(ours), vote_rows(theirs));
+    let (base_lines, ours_lines, theirs_lines) = (
+        base_rows.iter().cloned().collect::<BTreeMap<_, _>>(),
+        ours_rows.iter().cloned().collect::<BTreeMap<_, _>>(),
+        theirs_rows.iter().cloned().collect::<BTreeMap<_, _>>(),
+    );
+    let (base_casts, ours_casts, theirs_casts) = (
+        cast_map(&base_rows),
+        cast_map(&ours_rows),
+        cast_map(&theirs_rows),
+    );
+    let mut agents = BTreeSet::new();
+    for cast in base_casts
+        .values()
+        .chain(ours_casts.values())
+        .chain(theirs_casts.values())
+    {
+        agents.insert(cast.agent.clone());
+    }
+    let ours_moves = move_stamps(&base_casts, &ours_casts, &agents);
+    let theirs_moves = move_stamps(&base_casts, &theirs_casts, &agents);
+    let moved = !ours_moves.is_empty() || !theirs_moves.is_empty();
+
+    // Ours' order, then theirs' new ballots, then any the base alone held.
     let mut keys: Vec<&String> = Vec::new();
-    for (k, _) in av.iter().chain(&bv).chain(&ov) {
-        if !keys.contains(&k) {
-            keys.push(k);
+    for (key, _) in ours_rows.iter().chain(&theirs_rows).chain(&base_rows) {
+        if !keys.contains(&key) {
+            keys.push(key);
         }
     }
     let mut kept = Vec::new();
-    for k in keys {
-        let (v, clash) = pick(&o.get(k).cloned(), &a.get(k).cloned(), &b.get(k).cloned());
-        let v = if clash {
-            let stamp = |s: &Option<String>| s.as_deref().and_then(parse_ballot).map(|x| x.stamp);
-            match (stamp(&a.get(k).cloned()), stamp(&b.get(k).cloned())) {
-                (Some(sa), Some(sb)) if sb > sa => b.get(k).cloned(),
-                (Some(sa), Some(sb)) if sa > sb => a.get(k).cloned(),
-                _ => {
-                    clashes.push((
-                        format!("ballot of {}", k.trim_start_matches("voter ")),
-                        b.get(k).cloned().unwrap_or_default(),
-                    ));
-                    a.get(k).cloned()
-                }
+    for key in keys {
+        if let Some(line) =
+            recast_against_move(key, &ours_casts, &theirs_casts, &base_casts, &theirs_moves)
+        {
+            if let Some(line) = line {
+                kept.push(line.to_string());
             }
-        } else {
-            v
-        };
-        if let Some(v) = v {
-            kept.push(v);
+            continue;
         }
+        if let Some(line) =
+            recast_against_move(key, &theirs_casts, &ours_casts, &base_casts, &ours_moves)
+        {
+            if let Some(line) = line {
+                kept.push(line.to_string());
+            }
+            continue;
+        }
+        if let Some(line) = kept_ballot(key, &base_lines, &ours_lines, &theirs_lines, clashes) {
+            kept.push(line);
+        }
+    }
+    if moved {
+        kept.sort();
     }
     if kept.is_empty() {
         return None;
     }
-    Some(format!(":{VOTES_DRAWER}:\n{}\n:END:", kept.join("\n")))
+    Some(format!(":{VOTES_DRAWER}:\n{}\n:END:\n", kept.join("\n")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ops::Ballot;
 
     const HEAD: &str = "#+VISSUE: 1\n#+TODO: TODO STARTED BLOCKED | DONE CANCELLED\n\n";
 
@@ -652,6 +1132,42 @@ mod tests {
         let doc = IssueDoc::parse("acme", PathBuf::from("issues.org"), &m.text).unwrap();
         let ids: Vec<&str> = doc.headings.iter().map(|h| h.id.as_str()).collect();
         assert_eq!(ids, ["acme-1a2b", "acme-3c4d", "acme-5e6f"]);
+    }
+
+    /// Two writers, two revisions, one ballot each: the merge keeps both lines
+    /// and each voter's revision.
+    #[test]
+    fn two_voters_keep_their_own_rev_when_the_ballots_merge() {
+        let votes = |lines: &[&str]| format!(":VOTES:\n{}\n:END:\n", lines.join("\n"));
+        let base = file(&[issue("acme-1a2b", "TODO", &[], "")]);
+        let ours = file(&[issue(
+            "acme-1a2b",
+            "TODO",
+            &[],
+            &votes(&["[rev=r1] [2026-09-27 Sun] alice: ship"]),
+        )]);
+        let theirs = file(&[issue(
+            "acme-1a2b",
+            "TODO",
+            &[],
+            &votes(&["[rev=r2] [2026-09-28 Mon] bob: hold"]),
+        )]);
+        let m = merge_tracker("acme", &base, &ours, &theirs).unwrap();
+        assert_eq!(m.conflicts, 0);
+        let h = heading(&m.text, "acme-1a2b");
+        let drawer = h
+            .extra_drawers
+            .iter()
+            .find(|d| drawer_name_is(d, VOTES_DRAWER))
+            .unwrap();
+        let parsed: Vec<Ballot> = drawer.lines().filter_map(parse_ballot).collect();
+        assert_eq!(parsed.len(), 2, "{drawer}");
+        let alice = parsed.iter().find(|b| b.agent == "alice").unwrap();
+        let bob = parsed.iter().find(|b| b.agent == "bob").unwrap();
+        assert_eq!(alice.choice, "ship");
+        assert_eq!(alice.rev.as_deref(), Some("r1"));
+        assert_eq!(bob.choice, "hold");
+        assert_eq!(bob.rev.as_deref(), Some("r2"));
     }
 
     #[test]
@@ -781,5 +1297,141 @@ mod tests {
         let base = file(&[issue("acme-1a2b", "TODO", &[], "")]);
         let broken = format!("{HEAD}* TODO [#A] no id here\n");
         assert!(merge_tracker("acme", &base, &broken, &base).is_err());
+    }
+
+    fn votes(lines: &[&str]) -> String {
+        format!(":VOTES:\n{}\n:END:\n", lines.join("\n"))
+    }
+
+    fn board(lines: &[&str]) -> String {
+        file(&[issue("acme-1a2b", "TODO", &[], &votes(lines))])
+    }
+
+    fn ledger_text(lines: &[&str]) -> String {
+        let body = issue("acme-1a2b", "TODO", &[], &votes(lines));
+        format!(
+            "#+TODO: TODO STARTED BLOCKED | DONE CANCELLED\n\n#+VISSUE_LEDGER:\n#+VISSUE_LINES: 4 24\n{body}#+VISSUE_LEDGER_LOG:\n"
+        )
+    }
+
+    fn board_votes(text: &str) -> String {
+        heading(text, "acme-1a2b")
+            .extra_drawers
+            .into_iter()
+            .find(|drawer| drawer_name_is(drawer, VOTES_DRAWER))
+            .unwrap_or_default()
+    }
+
+    fn ledger_votes(text: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let issues = dir.path().join("issues");
+        std::fs::create_dir_all(&issues).unwrap();
+        std::fs::write(issues.join("acme-1a2b.org"), text).unwrap();
+        let doc = crate::ledger::load("acme", &dir.path().join("issues.org")).unwrap();
+        let heading = doc
+            .headings
+            .iter()
+            .find(|heading| heading.id == "acme-1a2b")
+            .unwrap();
+        assert!(
+            heading
+                .extra_drawers
+                .iter()
+                .all(|drawer| !drawer_name_is(drawer, CONFLICT_DRAWER)),
+            "a move left a ballot in the conflict drawer: {text}"
+        );
+        heading
+            .extra_drawers
+            .iter()
+            .find(|drawer| drawer_name_is(drawer, VOTES_DRAWER))
+            .unwrap()
+            .clone()
+    }
+
+    /// Both directions write the same votes drawer, on a board and a ledger.
+    fn assert_rev_move(base: &[&str], left: &[&str], right: &[&str], expect: &[&str]) {
+        let want = votes(expect);
+        let base_board = board(base);
+        let left_board = board(left);
+        let right_board = board(right);
+        let forward = merge_tracker("acme", &base_board, &left_board, &right_board).unwrap();
+        let reverse = merge_tracker("acme", &base_board, &right_board, &left_board).unwrap();
+        let forward_votes = board_votes(&forward.text);
+        let reverse_votes = board_votes(&reverse.text);
+        assert_eq!(forward_votes, want, "tracker forward\n{}", forward.text);
+        assert_eq!(reverse_votes, want, "tracker reverse\n{}", reverse.text);
+        assert_eq!(forward.conflicts, 0);
+        assert_eq!(reverse.conflicts, 0);
+        assert!(!forward.text.contains("<<<<<<<"));
+        assert!(!reverse.text.contains("<<<<<<<"));
+        assert!(!forward.text.contains(":END::"));
+        assert!(!reverse.text.contains(":END::"));
+
+        let forward_ledger =
+            crate::ledger::merge_file(&ledger_text(base), &ledger_text(left), &ledger_text(right))
+                .unwrap();
+        let reverse_ledger =
+            crate::ledger::merge_file(&ledger_text(base), &ledger_text(right), &ledger_text(left))
+                .unwrap();
+        assert_eq!(
+            ledger_votes(&forward_ledger.text),
+            want,
+            "{}",
+            forward_ledger.text
+        );
+        assert_eq!(
+            ledger_votes(&reverse_ledger.text),
+            want,
+            "{}",
+            reverse_ledger.text
+        );
+        assert_eq!(forward_ledger.conflicts, 0);
+        assert_eq!(reverse_ledger.conflicts, 0);
+        assert!(!forward_ledger.text.contains("<<<<<<<"));
+        assert!(!reverse_ledger.text.contains("<<<<<<<"));
+        assert!(!forward_ledger.text.contains(":END::MERGE_CONFLICT:"));
+        assert!(!reverse_ledger.text.contains(":END::MERGE_CONFLICT:"));
+    }
+
+    /// Base has no revision. One side adds `--rev r1`, the other recasts the
+    /// no-rev line the same day. Both ballots stay, either way around.
+    #[test]
+    fn revmove_same_day_keeps_both_either_way() {
+        assert_rev_move(
+            &["[2026-09-27 Sun] alice: ship"],
+            &["[rev=r1] [2026-09-27 Sun] alice: hold"],
+            &["[2026-09-27 Sun] alice: later"],
+            &[
+                "[2026-09-27 Sun] alice: later",
+                "[rev=r1] [2026-09-27 Sun] alice: hold",
+            ],
+        );
+    }
+
+    /// One side moves r1 to r2. The other recasts r1 a day later. That later
+    /// r1 line stays live, so a `--rev r1` read counts it, either way around.
+    #[test]
+    fn revmove_later_recast_stays_either_way() {
+        assert_rev_move(
+            &["[rev=r1] [2026-09-01 Thu] alice: ship"],
+            &["[rev=r2] [2026-09-27 Sun] alice: hold"],
+            &["[rev=r1] [2026-09-28 Mon] alice: wait"],
+            &[
+                "[rev=r1] [2026-09-28 Mon] alice: wait",
+                "[rev=r2] [2026-09-27 Sun] alice: hold",
+            ],
+        );
+    }
+
+    /// The r1 recast is 20 Nov and the move to r2 is 1 Dec. The later move
+    /// wins, so only the r2 line remains, either way around.
+    #[test]
+    fn revmove_later_move_drops_the_earlier_recast() {
+        assert_rev_move(
+            &["[rev=r1] [2026-11-01 Sun] alice: ship"],
+            &["[rev=r1] [2026-11-20 Fri] alice: nope"],
+            &["[rev=r2] [2026-12-01 Tue] alice: hold"],
+            &["[rev=r2] [2026-12-01 Tue] alice: hold"],
+        );
     }
 }

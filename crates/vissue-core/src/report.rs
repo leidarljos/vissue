@@ -184,11 +184,67 @@ pub fn ready_in(recs: &[IssueRec], project_filter: Option<&str>) -> Result<Strin
 ///
 /// Returns an error if the corpus cannot be read, or `id` is not in it.
 pub fn show(layout: &Layout, id: &str) -> Result<String> {
+    show_with_secrets(layout, id, false)
+}
+
+/// One issue's metadata, file range, body text, and optionally decrypted
+/// attached secrets when `include_secrets` is true.
+///
+/// # Errors
+///
+/// Returns an error if the corpus cannot be read, `id` is not in it, or
+/// `include_secrets` is requested when no matching age identity is available.
+pub fn show_with_secrets(layout: &Layout, id: &str, include_secrets: bool) -> Result<String> {
     let (h, board, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
     let doc = IssueDoc::parse_file(&project, &board)?;
     let file = doc.heading_path(&h.id);
-    format_show(&doc.preamble, file, &project, &h)
+    let summary = crate::sealed::summary_for_issue(&board, &project, &h.id, !doc.is_sealed(&h.id))?;
+    let mut out = format_show(&doc.preamble, file, &project, &h, summary.as_ref())?;
+    if include_secrets && let Some(ref s) = summary {
+        if s.locked {
+            return Err(anyhow!(
+                "cannot decrypt secrets for {id} (scope={}): no matching age identity available",
+                s.scope
+            )
+            .into());
+        }
+        if let Some(fold) = crate::sealed::load_sealed_ticket(&board, &project, &h.id)? {
+            let active: Vec<&crate::sealed::FoldedSecret> =
+                fold.secrets.iter().filter(|sec| !sec.revoked).collect();
+            writeln!(out)?;
+            if active.is_empty() {
+                writeln!(out, "Secrets (decrypted): (none active)")?;
+            } else {
+                writeln!(out, "Secrets (decrypted):")?;
+                for sec in active {
+                    writeln!(
+                        out,
+                        "  [{}] ({}, {} bytes, sha256={})",
+                        sec.label, sec.content_type, sec.bytes, sec.sha256
+                    )?;
+                    match std::str::from_utf8(&sec.value) {
+                        Ok(text) => {
+                            for line in text.lines() {
+                                writeln!(out, "    {line}")?;
+                            }
+                            if text.is_empty() {
+                                writeln!(out, "    (empty)")?;
+                            }
+                        }
+                        Err(_) => {
+                            writeln!(
+                                out,
+                                "    <binary: {} bytes; extract with `vissue secret get {} {}`>",
+                                sec.bytes, h.id, sec.label
+                            )?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// `show` for every issue, one project file at a time.
@@ -203,7 +259,19 @@ pub fn show_all(layout: &Layout) -> Result<String> {
         let doc = IssueDoc::parse_file(&project, &board)?;
         for heading in &doc.headings {
             let file = doc.heading_path(&heading.id);
-            out.push_str(&format_show(&doc.preamble, file, &project, heading)?);
+            let summary = crate::sealed::summary_for_issue(
+                &board,
+                &project,
+                &heading.id,
+                !doc.is_sealed(&heading.id),
+            )?;
+            out.push_str(&format_show(
+                &doc.preamble,
+                file,
+                &project,
+                heading,
+                summary.as_ref(),
+            )?);
         }
     }
     Ok(out)
@@ -245,6 +313,7 @@ fn format_show(
     path: &std::path::Path,
     project: &str,
     h: &crate::model::IssueHeading,
+    sealed: Option<&crate::sealed::SealedSummary>,
 ) -> Result<String> {
     let mut out = String::new();
     writeln!(out, "ID:       {}", h.id)?;
@@ -278,6 +347,31 @@ fn format_show(
     }
     if let Some(weights) = weight_line(h) {
         writeln!(out, "Weights:  {weights}")?;
+    }
+    if let Some(s) = sealed {
+        let kind = match (s.encrypted_ticket, s.locked) {
+            (true, true) => "encrypted ticket [LOCKED]",
+            (true, false) => "encrypted ticket [unlocked]",
+            (false, true) => "attached secrets [LOCKED]",
+            (false, false) => "attached secrets [unlocked]",
+        };
+        writeln!(
+            out,
+            "Sealed:   {kind} (scope={}, {} chunk(s))",
+            s.scope, s.record_count
+        )?;
+        if !s.locked && (s.active_secrets > 0 || s.revoked_secrets > 0) {
+            let labels = if s.secret_labels.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", s.secret_labels.join(", "))
+            };
+            writeln!(
+                out,
+                "Secrets:  {} active{labels}, {} revoked (pass `--secrets` or `vissue secret list {}`)",
+                s.active_secrets, s.revoked_secrets, h.id
+            )?;
+        }
     }
     writeln!(
         out,
@@ -1815,6 +1909,13 @@ fn check_project(project: &str, layout: &Layout, f: &mut Findings) -> Result<()>
             "{project}: {gcal_ids} heading(s) use an org-gcal event id as :ID:"
         ));
     }
+    let sealed_report = crate::sealed::verify_project(layout, project)?;
+    for err in sealed_report.errors {
+        f.err(format_args!("sealed ({project}): {err}"));
+    }
+    for warn in sealed_report.warnings {
+        f.warn(format_args!("sealed ({project}): {warn}"));
+    }
     check_headings(project, &doc, f);
     Ok(())
 }
@@ -1877,6 +1978,16 @@ fn check_preamble(project: &str, doc: &IssueDoc, path: &std::path::Path, f: &mut
     }
 }
 
+fn has_exclusive_tag_clash(doc: &IssueDoc, h: &IssueHeading) -> bool {
+    doc.tag_settings.exclusive.iter().any(|group| {
+        group
+            .iter()
+            .filter(|name| h.org_tags.iter().any(|t| t == *name))
+            .count()
+            > 1
+    })
+}
+
 /// What the tracker needs from each heading in the file.
 ///
 /// Counted rather than named one by one, because a file with forty headings that all
@@ -1893,7 +2004,7 @@ fn check_headings(project: &str, doc: &IssueDoc, f: &mut Findings) {
     let mut blocker_as_ids = 0usize;
     let mut computed_specials = 0usize;
     let mut bad_effort = 0usize;
-    for h in &doc.headings {
+    for h in doc.headings.iter().filter(|h| !doc.is_locked_sealed(&h.id)) {
         if let Some(kind) = crate::props::get(&h.properties, crate::props::TYPE) {
             let kind = kind.trim();
             if !kind.is_empty()
@@ -1903,15 +2014,8 @@ fn check_headings(project: &str, doc: &IssueDoc, f: &mut Findings) {
                 type_not_tagged += 1;
             }
         }
-        for group in &doc.tag_settings.exclusive {
-            let hits = group
-                .iter()
-                .filter(|name| h.org_tags.iter().any(|t| t == *name))
-                .count();
-            if hits > 1 {
-                exclusive_clash += 1;
-                break;
-            }
+        if has_exclusive_tag_clash(doc, h) {
+            exclusive_clash += 1;
         }
         if !spec.contains(h.priority) {
             priority_out_of_range += 1;
@@ -2009,6 +2113,9 @@ fn check_issue<'a>(
     by_id: &HashMap<String, (String, &'a IssueHeading)>,
     f: &mut Findings,
 ) {
+    if crate::sealed::is_locked_placeholder(h) {
+        return;
+    }
     if let Some(parent) = h.parent()
         && !resolves(parent)
     {

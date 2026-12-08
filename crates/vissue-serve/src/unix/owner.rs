@@ -25,10 +25,14 @@ use super::catalog::Catalog;
 use super::dispatch::dispatch_ex;
 use crate::ServeConfig;
 
+/// Hard upper bound on concurrent client handler threads per serve owner.
+const MAX_CLIENTS: usize = 128;
+
 pub(super) struct OwnerState {
     pub layout: vissue_core::config::Layout,
     pub clients: AtomicUsize,
-    pub catalog: RwLock<Catalog>,
+    pub client_sem: Arc<Semaphore>,
+    pub catalog: RwLock<Arc<Catalog>>,
     pub selection: Mutex<Option<(String, String)>>,
     pub bus: Bus,
     pub reload_sem: Semaphore,
@@ -40,11 +44,16 @@ impl OwnerState {
         Ok(Self {
             layout,
             clients: AtomicUsize::new(0),
-            catalog: RwLock::new(catalog),
+            client_sem: Arc::new(Semaphore::new(MAX_CLIENTS)),
+            catalog: RwLock::new(Arc::new(catalog)),
             selection: Mutex::new(None),
             bus: Bus::new(),
             reload_sem: Semaphore::new(2),
         })
+    }
+
+    pub(super) fn snapshot(&self) -> Arc<Catalog> {
+        Arc::clone(&self.catalog.read().unwrap_or_else(|p| p.into_inner()))
     }
 }
 
@@ -216,6 +225,9 @@ impl Owner {
 
     async fn accept_loop(&self) -> Result<()> {
         loop {
+            let Ok(permit) = Arc::clone(&self.state.client_sem).acquire_owned().await else {
+                return Ok(());
+            };
             let (stream, _) = self.listener.accept().await.context("accept")?;
             if let Some(label) = peer_label(vissue_control::peercred::peer_uid(&stream)) {
                 eprintln!("{label}");
@@ -233,6 +245,7 @@ impl Owner {
             }
             let state = Arc::clone(&self.state);
             std::thread::spawn(move || {
+                let _permit = permit;
                 state.clients.fetch_add(1, Ordering::Relaxed);
                 handle_client(std_stream, &state);
                 state.clients.fetch_sub(1, Ordering::Relaxed);
@@ -431,29 +444,64 @@ fn handle_client(stream: StdUnixStream, state: &OwnerState) {
         if sink_id.is_none() {
             sink_id = Some(state.bus.register(Arc::clone(&writer), framing));
         }
-        if payload.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        let value: Value = match serde_json::from_slice(&payload) {
-            Ok(v) => v,
-            Err(_) => {
-                let _ = write_locked(
-                    &writer,
-                    &JsonRpcResponse::err(Some(vissue_control::JsonRpcId::Null), parse_error()),
-                    framing,
-                );
-                continue;
-            }
-        };
-        let req: vissue_control::JsonRpcRequest = match serde_json::from_value(value) {
-            Ok(r) => r,
-            Err(_) => {
-                let _ = write_locked(
-                    &writer,
-                    &JsonRpcResponse::err(Some(vissue_control::JsonRpcId::Null), invalid_request()),
-                    framing,
-                );
-                continue;
+        let req: vissue_control::JsonRpcRequest = match framing {
+            Framing::Capnp => match vissue_control::wire::decode_envelope_capnp(&payload) {
+                Ok(vissue_control::wire::WireMessage::Request(r)) => r,
+                Ok(vissue_control::wire::WireMessage::Notification(n)) => {
+                    vissue_control::JsonRpcRequest::notification(n.method(), n.to_params())
+                }
+                Ok(vissue_control::wire::WireMessage::Response(_)) => {
+                    let _ = write_locked(
+                        &writer,
+                        &JsonRpcResponse::err(
+                            Some(vissue_control::JsonRpcId::Null),
+                            invalid_request(),
+                        ),
+                        framing,
+                    );
+                    continue;
+                }
+                Err(_) => {
+                    let _ = write_locked(
+                        &writer,
+                        &JsonRpcResponse::err(Some(vissue_control::JsonRpcId::Null), parse_error()),
+                        framing,
+                    );
+                    continue;
+                }
+            },
+            Framing::Jsonl | Framing::Headers => {
+                if payload.iter().all(u8::is_ascii_whitespace) {
+                    continue;
+                }
+                let value: Value = match serde_json::from_slice(&payload) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        let _ = write_locked(
+                            &writer,
+                            &JsonRpcResponse::err(
+                                Some(vissue_control::JsonRpcId::Null),
+                                parse_error(),
+                            ),
+                            framing,
+                        );
+                        continue;
+                    }
+                };
+                match serde_json::from_value(value) {
+                    Ok(r) => r,
+                    Err(_) => {
+                        let _ = write_locked(
+                            &writer,
+                            &JsonRpcResponse::err(
+                                Some(vissue_control::JsonRpcId::Null),
+                                invalid_request(),
+                            ),
+                            framing,
+                        );
+                        continue;
+                    }
+                }
             }
         };
         let out = dispatch_ex(state, &mut session, &req);
@@ -474,7 +522,8 @@ fn write_locked(
     resp: &JsonRpcResponse,
     framing: Framing,
 ) -> io::Result<()> {
-    let bytes = serde_json::to_vec(resp)?;
+    let bytes =
+        vissue_control::wire::encode_response_payload(resp, framing).map_err(io::Error::other)?;
     let mut guard = writer.lock().unwrap_or_else(|p| p.into_inner());
     write_message(&mut *guard, &bytes, framing)?;
     guard.flush()
@@ -804,6 +853,45 @@ mod tests {
             .request("initialize", json!({"protocolVersion": 1, "agent": "hdr"}))
             .unwrap();
         assert_eq!(init["identity"], "hdr");
+    }
+
+    #[test]
+    fn capnp_framing_and_weighted_update_roundtrip_on_the_owner() {
+        use vissue_control::client::Client;
+
+        let dir = tempfile::tempdir().unwrap();
+        let owner = start_test_owner(dir.path());
+        let mut client = Client::connect_capnp(&owner.socket).unwrap();
+        let init = client
+            .request(
+                "initialize",
+                json!({"protocolVersion": 1, "agent": "capnp-agent"}),
+            )
+            .unwrap();
+        assert_eq!(init["identity"], "capnp-agent");
+
+        let a = client
+            .request(
+                "issue/create",
+                json!({"project": "atlas", "title": "Blocker"}),
+            )
+            .unwrap();
+        let b = client
+            .request(
+                "issue/create",
+                json!({"project": "atlas", "title": "Blocked"}),
+            )
+            .unwrap();
+        let id_a = a["issue"]["id"].as_str().unwrap().to_string();
+        let id_b = b["issue"]["id"].as_str().unwrap().to_string();
+
+        let updated = client
+            .request(
+                "issue/update",
+                json!({"id": id_b, "block": id_a, "weight": 0.75}),
+            )
+            .unwrap();
+        assert_eq!(updated["ok"], true);
     }
 
     /// By the time the socket accepts, the pid file names the new owner.

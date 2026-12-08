@@ -20,6 +20,7 @@ use vissue_core::ops::{self, CreateOpts, RejectOpts, UpdatePred};
 use vissue_core::projection;
 use vissue_core::router::Router;
 use vissue_core::satchel;
+use vissue_core::sealed;
 use vissue_core::store;
 use vissue_core::{agent, events, report};
 
@@ -75,6 +76,11 @@ struct Cli {
     #[arg(long, global = true)]
     no_route: bool,
 
+    /// Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered
+    /// walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`.
+    #[arg(long, global = true)]
+    in_repo: bool,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -123,6 +129,12 @@ enum Command {
         /// Read the body from a file; `-` reads stdin
         #[arg(long)]
         body_file: Option<String>,
+        /// Store the issue encrypted under `issues/<id>.sealed/` instead of plaintext org
+        #[arg(long)]
+        encrypt: bool,
+        /// Encryption scope name when `--encrypt` is set
+        #[arg(long, requires = "encrypt")]
+        scope: Option<String>,
     },
     /// Quick capture: create and print only the id.
     Q {
@@ -141,6 +153,12 @@ enum Command {
         /// Parent id, which must already exist
         #[arg(long)]
         parent: Option<String>,
+        /// Store the issue encrypted under `issues/<id>.sealed/` instead of plaintext org
+        #[arg(long)]
+        encrypt: bool,
+        /// Encryption scope name when `--encrypt` is set
+        #[arg(long, requires = "encrypt")]
+        scope: Option<String>,
     },
     /// List issues, sorted by priority then state then id.
     List {
@@ -162,15 +180,18 @@ enum Command {
         #[arg(required_unless_present = "all")]
         id: Option<String>,
         /// Print `show` for every id, loading each project once.
-        #[arg(long, conflicts_with_all = ["json", "org"])]
+        #[arg(long, conflicts_with_all = ["json", "org", "secrets"])]
         all: bool,
         /// Emit a JSON object instead of text
         #[arg(long)]
         json: bool,
         /// Emit the heading's org text in full, nothing else. Use this to
         /// write the issue out as the specification someone works from.
-        #[arg(long, conflicts_with = "json")]
+        #[arg(long, conflicts_with_all = ["json", "secrets"])]
         org: bool,
+        /// Decrypt and print active attached secrets (requires a matching age identity)
+        #[arg(long)]
+        secrets: bool,
     },
     /// Update an issue; close it with `--state DONE`.
     Update {
@@ -276,14 +297,15 @@ enum Command {
     },
     /// Cast this agent's vote on an issue, or show the tally with no `--for`.
     ///
-    /// One ballot per identity and a recast replaces it, so several agents can
-    /// disagree on the record and a reader sees whether they agree.
+    /// One ballot per identity per revision, and a recast for the same revision replaces it, so several agents can
+    /// disagree on the record and a reader sees whether they agree. `--rev`
+    /// binds the ballot to a revision; on a tally it counts only that revision.
     Vote {
         id: String,
         /// What to vote for. Omit to read the tally without casting.
         #[arg(long = "for", value_name = "CHOICE")]
         choice: Option<String>,
-        /// The ballots as JSON rows of `agent`, `choice`, `stamp`; reads only.
+        /// JSON rows of `agent`, `choice`, `stamp`, `used`, `confidence`, and `rev`; without `--rev`, every ballot; reads only.
         #[arg(long, conflicts_with = "choice")]
         json: bool,
         /// Deed accessions this ballot used, or `none`.
@@ -292,9 +314,71 @@ enum Command {
         /// Probability in (0, 1] that the choice is the outcome.
         #[arg(long, requires = "choice")]
         confidence: Option<f64>,
+        /// Revision this ballot judged. On a tally, count only ballots for it.
+        #[arg(long, value_name = "REV", conflicts_with = "withdraw")]
+        rev: Option<String>,
         /// Take back this identity's ballot; the logbook keeps what it was.
         #[arg(long, conflicts_with_all = ["choice", "json"])]
         withdraw: bool,
+    },
+    /// Read or write a target, a change's target list, a retarget, or land fields.
+    ///
+    /// A target is one repo and one branch. Its id is the sha256 of those two.
+    /// `--lease lease-rewrite` is refused on a main ref. `--org` prints the
+    /// stored org and writes nothing. On an issue, `--add` and `--remove` edit
+    /// the target list, `--from` and `--to` record a retarget, and `--quorum`,
+    /// `--landers`, and `--land-target` set the land fields.
+    Target {
+        /// Issue id. Omit when naming a target by repo and branch.
+        id: Option<String>,
+        /// Canonical repo id, such as `github:owner/name`.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Branch, or a ref such as `refs/heads/develop`.
+        #[arg(long)]
+        branch: Option<String>,
+        /// `ff-only`, `rebuild-ff`, `merge`, `squash-forge`, `pr`, or `mail`.
+        #[arg(long)]
+        mode: Option<String>,
+        /// `strict-base` (the default) or `lease-rewrite`.
+        #[arg(long)]
+        lease: Option<String>,
+        /// Quorum text, on the target or on the issue.
+        #[arg(long)]
+        quorum: Option<String>,
+        /// Who may land, on the target or on the issue.
+        #[arg(long)]
+        landers: Option<String>,
+        /// A check that gates the land. Repeat for several.
+        #[arg(long = "check")]
+        checks: Vec<String>,
+        /// `yes` or `upstream`.
+        #[arg(long)]
+        owned: Option<String>,
+        /// Fork the pull-request head is pushed to.
+        #[arg(long)]
+        fork: Option<String>,
+        /// A mirror updated after the land. Repeat for several.
+        #[arg(long = "mirror")]
+        mirrors: Vec<String>,
+        /// A target id to add to this issue. Repeat for several.
+        #[arg(long = "add")]
+        add: Vec<String>,
+        /// A target id to drop from this issue. Repeat for several.
+        #[arg(long = "remove")]
+        remove: Vec<String>,
+        /// Target id this issue leaves. Requires `--to`.
+        #[arg(long)]
+        from: Option<String>,
+        /// Target id this issue moves to. Requires `--from`.
+        #[arg(long)]
+        to: Option<String>,
+        /// Land-field target id on this issue.
+        #[arg(long)]
+        land_target: Option<String>,
+        /// Print the stored org and write nothing.
+        #[arg(long)]
+        org: bool,
     },
     /// Cite, drop, or list the deeds this issue's work produced.
     ///
@@ -463,6 +547,15 @@ enum Command {
         /// Emit a JSON object instead of text
         #[arg(long)]
         json: bool,
+    },
+    /// Every match whose property equals a value, one id per line.
+    ///
+    /// `list` and `search` do not answer an exact property match. The argument
+    /// is the key, an equals sign, and the value.
+    Find {
+        /// Property match: the key, an equals sign, and the value.
+        #[arg(long, value_name = "PROP")]
+        prop: String,
     },
     /// Substring search over ids, titles, properties, and bodies.
     Search {
@@ -809,6 +902,225 @@ enum Command {
         #[arg(long)]
         occupancy: bool,
     },
+    /// Graph bottlenecks over open blockers: CPM critical path, Brandes
+    /// betweenness centrality, and Tarjan articulation points.
+    Bottlenecks {
+        /// Only this project; every visible project when omitted
+        #[arg(short = 'p', short_alias = 'P', long)]
+        project: Option<String>,
+        /// Machine-readable JSON report
+        #[arg(long)]
+        json: bool,
+    },
+    /// Kanban and Little's Law flow metrics: cycle/lead time quantiles,
+    /// rolling throughput, and WIP aging.
+    Metrics {
+        /// Only this project; every visible project when omitted
+        #[arg(short = 'p', short_alias = 'P', long)]
+        project: Option<String>,
+        /// Lookback window in days for throughput and completion quantiles
+        #[arg(long, default_value_t = 30)]
+        window: u32,
+        /// Machine-readable JSON report
+        #[arg(long)]
+        json: bool,
+    },
+    /// Composable boolean query DSL over issues (AND/OR/NOT, parentheses,
+    /// state:, priority:, tag:, project:, claimed:, blocked:, has:, age:).
+    Query {
+        /// Boolean query expression
+        expr: String,
+        /// Narrow to one project before evaluating
+        #[arg(short = 'p', short_alias = 'P', long)]
+        project: Option<String>,
+        /// Cap the number of matching rows
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Machine-readable JSON array of matching issue rows
+        #[arg(long)]
+        json: bool,
+    },
+    /// Initialize an in-repo tracker under `.ljos/tickets` (or `--dir`) with
+    /// append-only per-issue ledger mode and optional age encryption recipients.
+    Init {
+        /// Project name inside the tracker (defaults to git repo or directory name)
+        #[arg(short = 'p', short_alias = 'P', long)]
+        project: Option<String>,
+        /// Explicit tracker directory path (defaults to `<repo>/.ljos/tickets`)
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Enroll an `age1...` public recipient (repeatable)
+        #[arg(long = "recipient", value_name = "AGE_PUBKEY")]
+        recipients: Vec<String>,
+        /// Default encryption scope name (defaults to `default`)
+        #[arg(long)]
+        scope: Option<String>,
+        /// Register a named route in `$VISSUE_CONFIG` / `~/.config/vissue/config.toml`
+        #[arg(long)]
+        register: bool,
+        /// Do not auto-generate a local age identity key when none exists
+        #[arg(long)]
+        no_keygen: bool,
+        /// Overwrite an existing `vissue.toml`
+        #[arg(long)]
+        force: bool,
+        /// Machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Convert an existing plaintext issue into a selectively encrypted ticket.
+    Seal {
+        /// Issue id to encrypt
+        id: String,
+        /// Encryption scope name (defaults to `[encryption].default_scope`)
+        #[arg(long)]
+        scope: Option<String>,
+    },
+    /// Convert an encrypted ticket back into a plaintext org heading.
+    Unseal {
+        /// Issue id to decrypt into plaintext
+        id: String,
+        /// Also remove any attached encrypted secrets (by default secrets stay encrypted)
+        #[arg(long)]
+        drop_secrets: bool,
+    },
+    /// Manage append-only encrypted secrets and age encryption keys.
+    Secret(SecretArgs),
+}
+
+/// Flags and verbs under `vissue secret`.
+#[derive(Args)]
+struct SecretArgs {
+    #[command(subcommand)]
+    action: SecretAction,
+}
+
+#[derive(Subcommand)]
+enum SecretAction {
+    /// Generate a local X25519 age identity (mode 0600) and optionally enroll it.
+    Keygen {
+        /// Destination key file (defaults to `~/.config/vissue/age.key`)
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Overwrite an existing key file
+        #[arg(long)]
+        force: bool,
+        /// Enroll the generated public key in the active tracker's scope
+        #[arg(long)]
+        enroll: bool,
+        /// Encryption scope name when `--enroll` is set
+        #[arg(long, default_value = "default")]
+        scope: String,
+        /// Machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Append an immutable encrypted secret chunk to an issue (public-key only).
+    Add {
+        /// Issue id (plaintext or encrypted)
+        id: String,
+        /// Logical secret label (e.g. `api-token`, `db-url`, `tls-cert`)
+        label: String,
+        /// Inline secret string
+        #[arg(long, conflicts_with_all = ["file", "stdin"])]
+        value: Option<String>,
+        /// Read secret bytes from a file (`-` reads stdin)
+        #[arg(long, conflicts_with_all = ["value", "stdin"])]
+        file: Option<String>,
+        /// Read secret bytes from standard input
+        #[arg(long, conflicts_with_all = ["value", "file"])]
+        stdin: bool,
+        /// Encryption scope name (defaults to `[encryption].default_scope`)
+        #[arg(long)]
+        scope: Option<String>,
+        /// MIME content type
+        #[arg(long)]
+        content_type: Option<String>,
+        /// Machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// List secret metadata attached to an issue (never prints secret values).
+    List {
+        /// Issue id
+        id: String,
+        /// Include superseded and revoked historical entries
+        #[arg(long)]
+        all: bool,
+        /// Machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Decrypt and output one attached secret by label.
+    Get {
+        /// Issue id
+        id: String,
+        /// Secret label
+        label: String,
+        /// Write raw decrypted bytes to a file (mode 0600 on Unix) instead of stdout
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Emit raw bytes without a trailing newline
+        #[arg(long)]
+        raw: bool,
+    },
+    /// Append a signed revocation record for a secret label or record id.
+    Revoke {
+        /// Issue id
+        id: String,
+        /// Secret label or logical record id to revoke
+        target: String,
+        /// Optional revocation reason
+        #[arg(long)]
+        reason: Option<String>,
+        /// Machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Re-encrypt sealed chunks to the current recipient set (after key rotation).
+    Rekey {
+        /// Issue id to rekey (omit with `--all`)
+        #[arg(required_unless_present = "all")]
+        id: Option<String>,
+        /// Rekey every sealed issue across all projects
+        #[arg(long)]
+        all: bool,
+        /// Target encryption scope (defaults to each issue's existing scope)
+        #[arg(long)]
+        scope: Option<String>,
+        /// Report what would be rekeyed without modifying files
+        #[arg(long)]
+        dry_run: bool,
+        /// Machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compact an issue's sealed history into minimal live chunks (explicit GC).
+    Compact {
+        /// Issue id to compact
+        id: String,
+        /// Drop revoked and superseded secret versions during compaction
+        #[arg(long)]
+        drop_revoked: bool,
+        /// Machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify envelope structure, chunk size bounds, domain binding, and SHA-256 integrity.
+    Verify {
+        /// Issue id to verify (omit with `--all` or `--project`)
+        #[arg(required_unless_present_any = ["all", "project"])]
+        id: Option<String>,
+        /// Verify every sealed issue in this project
+        #[arg(short = 'p', short_alias = 'P', long, conflicts_with = "all")]
+        project: Option<String>,
+        /// Verify every sealed issue across all projects
+        #[arg(long)]
+        all: bool,
+        /// Machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Flags and verbs under `vissue serve`.
@@ -954,13 +1266,20 @@ fn merge_driver(
         .unwrap_or("issues")
         .to_string();
     let ours_text = read(ours)?;
-    let merged = if vissue_core::ledger::is_ledger_text(&ours_text) {
+    let ledger = vissue_core::ledger::is_ledger_text(&ours_text);
+    let merged = if ledger {
         vissue_core::ledger::merge_file(&read(base)?, &ours_text, &read(theirs)?)
     } else {
         vissue_core::merge::merge_tracker(&project, &read(base)?, &ours_text, &read(theirs)?)
     };
     match merged {
         Ok(m) => {
+            if ledger && ledger_glued_or_marked(&m.text) {
+                eprintln!(
+                    "vissue merge: refusing a ledger that glues a drawer or carries conflict markers"
+                );
+                std::process::exit(1);
+            }
             std::fs::write(ours, &m.text).with_context(|| format!("write {}", ours.display()))?;
             if m.conflicts > 0 {
                 eprintln!(
@@ -972,10 +1291,12 @@ fn merge_driver(
             Ok(())
         }
         Err(e) => {
-            eprintln!(
-                "vissue merge: {}; leaving git's text conflict",
-                vissue_core::error::chain_line(&anyhow::Error::from(e))
-            );
+            let line = vissue_core::error::chain_line(&anyhow::Error::from(e));
+            if ledger {
+                eprintln!("vissue merge: {line}");
+                std::process::exit(1);
+            }
+            eprintln!("vissue merge: {line}; leaving git's text conflict");
             let _ = std::process::Command::new("git")
                 .args(["merge-file", "-L", "ours", "-L", "base", "-L", "theirs"])
                 .arg(ours)
@@ -985,6 +1306,19 @@ fn merge_driver(
             std::process::exit(1);
         }
     }
+}
+
+/// A per-issue ledger must not leave the merge with a drawer closer glued to
+/// the next drawer name, or with git conflict markers. Either form fails to
+/// fold, and `vote --json` then reads no ballots.
+fn ledger_glued_or_marked(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim_end();
+        line.contains(":END::")
+            || line.starts_with("<<<<<<< ")
+            || line.starts_with(">>>>>>> ")
+            || line == "======="
+    })
 }
 
 /// Append each missing line to a git control file such as `.gitattributes`.
@@ -1008,8 +1342,10 @@ fn add_lines(path: &std::path::Path, lines: &[&str]) -> Result<()> {
 }
 
 fn build_router(cli: &Cli) -> Result<Router> {
-    let default = Layout::resolve(cli.root.as_deref(), cli.prefix.as_deref())?;
-    let routed = if cli.no_route {
+    let in_repo = cli.in_repo || vissue_core::config::env_in_repo();
+    let default =
+        Layout::resolve_with_in_repo(cli.root.as_deref(), cli.prefix.as_deref(), in_repo)?;
+    let routed = if cli.no_route || in_repo {
         Router::unrouted(default.clone())
     } else {
         Router::load(default.clone())?
@@ -1130,6 +1466,28 @@ fn with_catalog<T>(
 
 fn layout_for_id(router: &Router, id: &str) -> Result<Layout> {
     Ok(router.find_by_id(id)?.layout)
+}
+
+/// The layout that holds `id`, or the default when the id is unknown.
+///
+/// An unknown id still goes through `target::apply`, so a bad field is
+/// reported before not-found, as on the socket.
+fn layout_for_target(router: &Router, layout: Layout, id: Option<&str>) -> Result<Layout> {
+    let Some(id) = id else {
+        return Ok(layout);
+    };
+    match layout_for_id(router, id) {
+        Ok(found) => Ok(found),
+        Err(err)
+            if matches!(
+                err.downcast_ref::<Error>(),
+                Some(Error::IssueNotFound { .. })
+            ) =>
+        {
+            Ok(layout)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// Where a `reject` should put its successor.
@@ -1346,7 +1704,7 @@ fn run_digest(layout: &Layout, projects: &[String], json: bool, quiet: bool) -> 
 ///
 /// Three shapes rather than the usual two, because the org form is the file's own text
 /// and is what a person pastes back into a vault.
-fn run_show(router: &Router, id: &str, json: bool, org: bool) -> Result<()> {
+fn run_show(router: &Router, id: &str, json: bool, org: bool, secrets: bool) -> Result<()> {
     let found = match layout_for_id(router, id) {
         Ok(found) => found,
         Err(err) => {
@@ -1386,14 +1744,50 @@ fn run_show(router: &Router, id: &str, json: bool, org: bool) -> Result<()> {
         }
     };
     if json {
-        emitln!(
-            "{}",
-            serde_json::to_string_pretty(&agent::show_json(&found, id)?)?
-        );
+        let mut val = serde_json::to_value(agent::show_json(&found, id)?)?;
+        if secrets {
+            let (_h, board, project) = store::find_by_id(&found, id)?
+                .ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
+            let mut rows = Vec::new();
+            if let Some(fold) = sealed::load_sealed_ticket(&board, &project, id)? {
+                if !fold.decrypted {
+                    bail!(
+                        "cannot decrypt secrets for {id} (scope={}): no matching age identity available",
+                        fold.scope
+                    );
+                }
+                for sec in fold.secrets.into_iter().filter(|s| !s.revoked) {
+                    let mut entry = serde_json::json!({
+                        "label": sec.label,
+                        "record_id": sec.record_id,
+                        "ts_ms": sec.ts_ms,
+                        "author": sec.author,
+                        "scope": sec.scope,
+                        "content_type": sec.content_type,
+                        "bytes": sec.bytes,
+                        "sha256": sec.sha256,
+                    });
+                    match String::from_utf8(sec.value) {
+                        Ok(text) => entry["text"] = serde_json::Value::String(text),
+                        Err(e) => {
+                            use base64::Engine as _;
+                            entry["data_base64"] = serde_json::Value::String(
+                                base64::engine::general_purpose::STANDARD.encode(e.into_bytes()),
+                            );
+                        }
+                    }
+                    rows.push(entry);
+                }
+            }
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("secrets".into(), serde_json::Value::Array(rows));
+            }
+        }
+        emitln!("{}", serde_json::to_string_pretty(&val)?);
     } else if org {
         emit!("{}", agent::org_text(&found, id)?);
     } else {
-        emit!("{}", report::show(&found, id)?);
+        emit!("{}", report::show_with_secrets(&found, id, secrets)?);
     }
     Ok(())
 }
@@ -1487,7 +1881,13 @@ fn run_keys(check: bool, occupancy: bool) -> Result<()> {
 /// from anywhere.
 fn reads_the_corpus(command: &Command) -> bool {
     match command {
-        Command::Completions { .. } | Command::Man | Command::MergeDriver { .. } => false,
+        Command::Completions { .. }
+        | Command::Man
+        | Command::MergeDriver { .. }
+        | Command::Init { .. } => false,
+        Command::Secret(SecretArgs {
+            action: SecretAction::Keygen { enroll: false, .. },
+        }) => false,
         // Sealing and checking a satchel read a directory somebody was handed.
         // The whole point of a satchel is that it opens where there is no
         // tracker, so requiring one to check it would refuse the receiver.
@@ -1575,6 +1975,55 @@ fn run() -> Result<()> {
             *install,
         );
     }
+    if let Command::Init {
+        project,
+        dir,
+        recipients,
+        scope,
+        register,
+        no_keygen,
+        force,
+        json,
+    } = &cli.command
+    {
+        return run_init(
+            project.as_deref(),
+            dir.as_deref(),
+            recipients,
+            scope.as_deref(),
+            *register,
+            *no_keygen,
+            *force,
+            *json,
+        );
+    }
+    if let Command::Secret(SecretArgs {
+        action:
+            SecretAction::Keygen {
+                out,
+                force,
+                enroll: false,
+                scope: _,
+                json,
+            },
+    }) = &cli.command
+    {
+        let (path, pubkey) = sealed::generate_identity(out.as_deref(), *force)?;
+        if *json {
+            emitln!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "identity_path": path,
+                    "public_key": pubkey,
+                    "enrolled": false,
+                }))?
+            );
+        } else {
+            emitln!("identity: {}", path.display());
+            emitln!("recipient: {pubkey}");
+        }
+        return Ok(());
+    }
     let router = build_router(&cli)?;
     // With no routed layouts the guessed default must be a tracker: "none"
     // from a directory that holds none is a wrong answer.
@@ -1597,6 +2046,8 @@ fn run() -> Result<()> {
             quiet,
             body,
             body_file,
+            encrypt,
+            scope,
         } => {
             layout.require_tracker_to_create()?;
             let project = router.choose_project(project.as_deref())?;
@@ -1619,6 +2070,8 @@ fn run() -> Result<()> {
                     quiet,
                     body: body_text.as_deref(),
                     id: id.as_deref(),
+                    encrypt,
+                    scope: scope.as_deref(),
                     ..Default::default()
                 },
             )?;
@@ -1637,6 +2090,8 @@ fn run() -> Result<()> {
             project,
             issue_type,
             parent,
+            encrypt,
+            scope,
         } => {
             layout.require_tracker_to_create()?;
             let project = router.choose_project(project.as_deref())?;
@@ -1648,6 +2103,8 @@ fn run() -> Result<()> {
                     issue_type: issue_type.as_deref(),
                     parent: parent.as_deref(),
                     quiet: true,
+                    encrypt,
+                    scope: scope.as_deref(),
                     ..Default::default()
                 },
             )?;
@@ -1669,14 +2126,20 @@ fn run() -> Result<()> {
                 json,
             )?;
         }
-        Command::Show { id, all, json, org } => {
+        Command::Show {
+            id,
+            all,
+            json,
+            org,
+            secrets,
+        } => {
             if all {
                 for one in router.unique_layouts() {
                     emit!("{}", report::show_all(one)?);
                 }
             } else {
                 let id = id.ok_or_else(|| anyhow::anyhow!("show needs an id or --all"))?;
-                run_show(&router, &id, json, org)?;
+                run_show(&router, &id, json, org, secrets)?;
             }
         }
         Command::Update {
@@ -1791,6 +2254,52 @@ fn run() -> Result<()> {
             let found = layout_for_id(&router, &id)?;
             emit!("{}", ops::deed(&found, &id, &add, &remove)?)
         }
+        Command::Target {
+            id,
+            repo,
+            branch,
+            mode,
+            lease,
+            quorum,
+            landers,
+            checks,
+            owned,
+            fork,
+            mirrors,
+            add,
+            remove,
+            from,
+            to,
+            land_target,
+            org,
+        } => {
+            let found = layout_for_target(&router, layout, id.as_deref())?;
+            emit!(
+                "{}",
+                vissue_core::target::apply(
+                    &found,
+                    &vissue_core::target::TargetEdit {
+                        issue: id,
+                        repo,
+                        branch,
+                        mode,
+                        lease,
+                        quorum,
+                        landers,
+                        checks,
+                        owned,
+                        fork,
+                        mirrors,
+                        add,
+                        remove,
+                        from,
+                        to,
+                        land_target,
+                        org,
+                    },
+                )?
+            );
+        }
         Command::Recall {
             id,
             depth,
@@ -1873,6 +2382,7 @@ fn run() -> Result<()> {
             json,
             used,
             confidence,
+            rev,
             withdraw,
         } => {
             let found = layout_for_id(&router, &id)?;
@@ -1880,8 +2390,15 @@ fn run() -> Result<()> {
                 let who = vissue_core::config::identity(&found);
                 emit!("{}", ops::withdraw(&found, &id, &who)?)
             } else if json {
+                // Same trim and refusal as a cast: padding is not a different
+                // revision, and a blank or a control character is an error.
+                let want = ops::clean_rev(rev.as_deref())?;
                 let rows: Vec<serde_json::Value> = ops::ballots(&found, &id)?
                     .iter()
+                    .filter(|b| {
+                        want.as_deref()
+                            .is_none_or(|want| b.rev.as_deref() == Some(want))
+                    })
                     .map(|b| {
                         serde_json::json!({
                             "agent": b.agent,
@@ -1889,6 +2406,7 @@ fn run() -> Result<()> {
                             "stamp": b.stamp,
                             "used": b.used,
                             "confidence": b.confidence,
+                            "rev": b.rev,
                         })
                     })
                     .collect();
@@ -1905,6 +2423,7 @@ fn run() -> Result<()> {
                         &who,
                         used.as_deref(),
                         confidence.as_deref(),
+                        rev.as_deref(),
                     )?
                 )
             }
@@ -1979,6 +2498,9 @@ fn run() -> Result<()> {
                 || with_catalog(&found, |svc| svc.excerpt(&id)),
                 || agent::body_excerpt(&found, &id),
             )?;
+        }
+        Command::Find { prop } => {
+            emit!("{}", find_routed(&router, &prop)?);
         }
         Command::Search {
             query,
@@ -2215,6 +2737,37 @@ fn run() -> Result<()> {
         }
         Command::Keys { check, occupancy } => {
             run_keys(check, occupancy)?;
+        }
+        Command::Bottlenecks { project, json } => {
+            run_bottlenecks(&router, project.as_deref(), json)?;
+        }
+        Command::Metrics {
+            project,
+            window,
+            json,
+        } => {
+            run_metrics(&router, project.as_deref(), window, json)?;
+        }
+        Command::Query {
+            expr,
+            project,
+            limit,
+            json,
+        } => {
+            run_query(&router, &expr, project.as_deref(), limit, json)?;
+        }
+        // Answered before the router is built.
+        Command::Init { .. } => {}
+        Command::Seal { id, scope } => {
+            let found = layout_for_id(&router, &id)?;
+            emit!("{}", sealed::seal_issue(&found, &id, scope.as_deref())?);
+        }
+        Command::Unseal { id, drop_secrets } => {
+            let found = layout_for_id(&router, &id)?;
+            emit!("{}", sealed::unseal_issue(&found, &id, drop_secrets)?);
+        }
+        Command::Secret(args) => {
+            run_secret(&router, &layout, args.action)?;
         }
         // Answered before the router is built; git runs it anywhere.
         Command::MergeDriver { .. } => {}
@@ -2614,6 +3167,90 @@ fn list_routed(
     Ok(out)
 }
 
+/// Load all visible issue records across routed projects (or one routed project).
+fn collect_visible_recs(
+    router: &Router,
+    project: Option<&str>,
+) -> Result<Vec<vissue_core::views::IssueRec>> {
+    if let Some(p) = project {
+        let pref = router.route(p);
+        let recs = vissue_core::catalog::load_recs(&pref.layout)?;
+        return Ok(recs
+            .into_iter()
+            .filter(|rec| rec.project.eq_ignore_ascii_case(&pref.dir))
+            .collect());
+    }
+    let mut out = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    for_each_visible_in(router, |recs, dir| {
+        for rec in recs {
+            if rec.project.eq_ignore_ascii_case(dir) && seen_ids.insert(rec.heading.id.clone()) {
+                out.push(rec.clone());
+            }
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+fn run_bottlenecks(router: &Router, project: Option<&str>, json: bool) -> Result<()> {
+    let recs = collect_visible_recs(router, project)?;
+    let rep = vissue_core::analytics::analyze_bottlenecks(&recs, project);
+    if json {
+        emitln!("{}", serde_json::to_string_pretty(&rep)?);
+    } else {
+        emit!("{}", vissue_core::analytics::render_bottlenecks(&rep));
+    }
+    Ok(())
+}
+
+fn run_metrics(router: &Router, project: Option<&str>, window: u32, json: bool) -> Result<()> {
+    let recs = collect_visible_recs(router, project)?;
+    let rep = vissue_core::analytics::analyze_flow_now(&recs, project, window);
+    if json {
+        emitln!("{}", serde_json::to_string_pretty(&rep)?);
+    } else {
+        emit!("{}", vissue_core::analytics::render_flow(&rep));
+    }
+    Ok(())
+}
+
+fn run_query(
+    router: &Router,
+    expr: &str,
+    project: Option<&str>,
+    limit: Option<usize>,
+    json: bool,
+) -> Result<()> {
+    let parsed = vissue_core::query::parse_query(expr)?;
+    let recs = collect_visible_recs(router, project)?;
+    let mut hits = vissue_core::query::filter_records_today(&parsed, &recs);
+    if let Some(n) = limit {
+        hits.truncate(n);
+    }
+    let rows: Vec<vissue_core::views::IssueRow> = hits
+        .iter()
+        .map(|rec| vissue_core::views::IssueRow {
+            id: rec.heading.id.clone(),
+            state: rec.heading.state.clone(),
+            priority: rec.heading.priority.to_string(),
+            title: rec.heading.title.clone(),
+            project: rec.project.clone(),
+            blocked_by: rec.heading.blocked_by(),
+            claimed_by: rec.heading.claimed_by().map(str::to_string),
+            claimed_at: rec.heading.claimed_at().map(str::to_string),
+            parent: rec.heading.parent().map(str::to_string),
+            edge_weights: std::collections::BTreeMap::new(),
+        })
+        .collect();
+    if json {
+        emitln!("{}", serde_json::to_string_pretty(&rows)?);
+    } else {
+        emit!("{}", report::format_rows(&recs, &rows));
+    }
+    Ok(())
+}
+
 /// Every visible project, with each distinct layout loaded once and handed
 /// to the caller per project in visible order.
 fn for_each_visible_in(
@@ -2833,6 +3470,39 @@ fn concat_project_reports_with(
     Ok(out)
 }
 
+/// Issues whose property equals a value, one id per line.
+///
+/// # Errors
+///
+/// Returns an error when `spec` is not `KEY=VALUE`, or a project file cannot
+/// be read.
+fn find_routed(router: &Router, spec: &str) -> Result<String> {
+    let Some((key, value)) = spec.split_once('=') else {
+        bail!("--prop is KEY=VALUE");
+    };
+    let key = key.trim();
+    if key.is_empty() {
+        bail!("--prop is KEY=VALUE");
+    }
+    let value = value.trim();
+    let mut out = String::new();
+    for_each_visible_in(router, |recs, dir| {
+        for rec in recs.iter().filter(|rec| rec.project == dir) {
+            let hit = rec
+                .heading
+                .properties
+                .iter()
+                .any(|(k, v)| k == key && v == value);
+            if hit {
+                out.push_str(&rec.heading.id);
+                out.push('\n');
+            }
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}
+
 fn search_routed(router: &Router, query: &str, limit: usize) -> Result<String> {
     let mut out = String::new();
     for layout in router.unique_layouts() {
@@ -2958,4 +3628,399 @@ fn read_body_file(path: &str) -> Result<String> {
         return Ok(buf);
     }
     std::fs::read_to_string(path).with_context(|| format!("read body file {path}"))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_init(
+    project: Option<&str>,
+    dir: Option<&std::path::Path>,
+    recipients: &[String],
+    scope: Option<&str>,
+    register: bool,
+    no_keygen: bool,
+    force: bool,
+    json: bool,
+) -> Result<()> {
+    let outcome = sealed::init_in_repo(sealed::InitInRepoOpts {
+        cwd: None,
+        dir,
+        project,
+        recipients,
+        scope,
+        register,
+        no_keygen,
+        force,
+    })?;
+    if json {
+        emitln!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "tracker_root": outcome.tracker_root,
+                "project": outcome.project,
+                "scope": outcome.scope,
+                "recipients": outcome.recipients,
+                "identity_path": outcome.identity_path,
+                "generated_key": outcome.generated_key,
+                "registered_config": outcome.registered_config,
+                "already_initialized": outcome.already_initialized,
+            }))?
+        );
+    } else {
+        let status = if outcome.already_initialized {
+            "already initialized"
+        } else {
+            "initialized"
+        };
+        emitln!("{status}: {}", outcome.tracker_root.display());
+        emitln!("project: {}", outcome.project);
+        emitln!("scope: {}", outcome.scope);
+        if !outcome.recipients.is_empty() {
+            emitln!("recipients: {}", outcome.recipients.join(", "));
+        }
+        if let Some(id_path) = outcome.identity_path {
+            let tag = if outcome.generated_key {
+                "generated"
+            } else {
+                "reused"
+            };
+            emitln!("identity ({tag}): {}", id_path.display());
+        }
+        if let Some(cfg_path) = outcome.registered_config {
+            emitln!("registered route in: {}", cfg_path.display());
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::cognitive_complexity)]
+fn run_secret(router: &Router, layout: &Layout, action: SecretAction) -> Result<()> {
+    match action {
+        SecretAction::Keygen {
+            out,
+            force,
+            enroll,
+            scope,
+            json,
+        } => {
+            let (path, pubkey) = sealed::generate_identity(out.as_deref(), force)?;
+            let enrolled_at = if enroll {
+                Some(sealed::enroll_recipient(layout, &scope, &pubkey)?)
+            } else {
+                None
+            };
+            if json {
+                emitln!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "identity_path": path,
+                        "public_key": pubkey,
+                        "enrolled": enroll,
+                        "scope": scope,
+                        "recipients_file": enrolled_at,
+                    }))?
+                );
+            } else {
+                emitln!("identity: {}", path.display());
+                emitln!("recipient: {pubkey}");
+                if let Some(rf) = enrolled_at {
+                    emitln!("enrolled in scope {scope:?}: {}", rf.display());
+                }
+            }
+        }
+        SecretAction::Add {
+            id,
+            label,
+            value,
+            file,
+            stdin,
+            scope,
+            content_type,
+            json,
+        } => {
+            let data = if let Some(val) = value {
+                val.into_bytes()
+            } else if let Some(path) = file {
+                if path == "-" {
+                    let mut buf = Vec::new();
+                    std::io::stdin()
+                        .read_to_end(&mut buf)
+                        .context("read secret bytes from stdin")?;
+                    buf
+                } else {
+                    std::fs::read(&path).with_context(|| format!("read secret file {path}"))?
+                }
+            } else if stdin {
+                let mut buf = Vec::new();
+                std::io::stdin()
+                    .read_to_end(&mut buf)
+                    .context("read secret bytes from stdin")?;
+                buf
+            } else {
+                bail!("secret add requires one of --value, --file, or --stdin");
+            };
+            let found = layout_for_id(router, &id)?;
+            let outcome = sealed::add_secret(
+                &found,
+                &id,
+                sealed::AddSecretOpts {
+                    label: &label,
+                    data: &data,
+                    scope: scope.as_deref(),
+                    content_type: content_type.as_deref(),
+                },
+            )?;
+            if json {
+                emitln!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "issue_id": outcome.issue_id,
+                        "label": outcome.label,
+                        "record_id": outcome.record_id,
+                        "scope": outcome.scope,
+                        "bytes": outcome.bytes,
+                        "sha256": outcome.sha256,
+                        "chunks": outcome.files,
+                    }))?
+                );
+            } else {
+                emitln!(
+                    "{}: added secret {:?} (record={}, scope={}, {} bytes, {} chunk(s), sha256={})",
+                    outcome.issue_id,
+                    outcome.label,
+                    outcome.record_id,
+                    outcome.scope,
+                    outcome.bytes,
+                    outcome.files.len(),
+                    outcome.sha256
+                );
+            }
+        }
+        SecretAction::List { id, all, json } => {
+            let found = layout_for_id(router, &id)?;
+            let view = sealed::list_secrets(&found, &id, all)?;
+            if json {
+                emitln!("{}", serde_json::to_string_pretty(&view)?);
+            } else if view.locked {
+                emitln!(
+                    "{}: LOCKED (scope={}, {} chunk(s); no matching age identity available)",
+                    view.issue_id,
+                    view.scope,
+                    view.record_count
+                );
+            } else if view.secrets.is_empty() {
+                emitln!("{}: no secrets", view.issue_id);
+            } else {
+                for item in &view.secrets {
+                    let status = if item.revoked {
+                        "revoked"
+                    } else if item.active {
+                        "active"
+                    } else {
+                        "superseded"
+                    };
+                    let reason = item
+                        .revoke_reason
+                        .as_deref()
+                        .map(|r| format!(" ({r})"))
+                        .unwrap_or_default();
+                    emitln!(
+                        "{:<24} {:<10} {:>8}B  {:<24}  {}  {} [{}p]{}",
+                        item.label,
+                        status,
+                        item.bytes,
+                        item.content_type,
+                        item.record_id,
+                        &item.sha256[..12.min(item.sha256.len())],
+                        item.parts,
+                        reason
+                    );
+                }
+            }
+        }
+        SecretAction::Get {
+            id,
+            label,
+            out,
+            raw,
+        } => {
+            let found = layout_for_id(router, &id)?;
+            let sec = sealed::get_secret(&found, &id, &label, None)?;
+            if let Some(path) = out {
+                write_secret_file(&path, &sec.value)?;
+                eprintln!(
+                    "wrote {} bytes for {} {:?} to {}",
+                    sec.bytes,
+                    id,
+                    label,
+                    path.display()
+                );
+            } else {
+                let mut stdout = std::io::stdout().lock();
+                stdout.write_all(&sec.value)?;
+                if !raw && std::str::from_utf8(&sec.value).is_ok() && !sec.value.ends_with(b"\n") {
+                    stdout.write_all(b"\n")?;
+                }
+                stdout.flush()?;
+            }
+        }
+        SecretAction::Revoke {
+            id,
+            target,
+            reason,
+            json,
+        } => {
+            let found = layout_for_id(router, &id)?;
+            let file = sealed::revoke_secret(&found, &id, &target, reason.as_deref(), None)?;
+            if json {
+                emitln!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "issue_id": id,
+                        "target": target,
+                        "file": file.display().to_string(),
+                        "reason": reason,
+                    }))?
+                );
+            } else {
+                emitln!("{id}: revoked {target:?} ({})", file.display());
+            }
+        }
+        SecretAction::Rekey {
+            id,
+            all,
+            scope,
+            dry_run,
+            json,
+        } => {
+            let outcome = if all {
+                let mut agg = sealed::RekeyOutcome {
+                    issues_inspected: 0,
+                    records_rekeyed: 0,
+                    records_skipped: 0,
+                    target_fingerprint: String::new(),
+                    dry_run,
+                };
+                for one in router.unique_layouts() {
+                    let part = sealed::rekey_all(one, scope.as_deref(), false, dry_run)?;
+                    agg.issues_inspected += part.issues_inspected;
+                    agg.records_rekeyed += part.records_rekeyed;
+                    agg.records_skipped += part.records_skipped;
+                    if !part.target_fingerprint.is_empty() {
+                        agg.target_fingerprint = part.target_fingerprint;
+                    }
+                }
+                agg
+            } else {
+                let id = id.ok_or_else(|| anyhow::anyhow!("rekey needs an id or --all"))?;
+                let found = layout_for_id(router, &id)?;
+                sealed::rekey_issue(&found, &id, scope.as_deref(), false, dry_run)?
+            };
+            if json {
+                emitln!("{}", serde_json::to_string_pretty(&outcome)?);
+            } else {
+                let prefix = if outcome.dry_run { "dry-run: " } else { "" };
+                emitln!(
+                    "{prefix}rekeyed {} chunk(s) across {} issue(s) ({} skipped)",
+                    outcome.records_rekeyed,
+                    outcome.issues_inspected,
+                    outcome.records_skipped
+                );
+            }
+        }
+        SecretAction::Compact {
+            id,
+            drop_revoked,
+            json,
+        } => {
+            let found = layout_for_id(router, &id)?;
+            let outcome = sealed::compact_issue(&found, &id, None, drop_revoked)?;
+            if json {
+                emitln!("{}", serde_json::to_string_pretty(&outcome)?);
+            } else {
+                emitln!(
+                    "{}: compacted {} -> {} chunk(s) (retained {} secret(s), dropped {})",
+                    outcome.issue_id,
+                    outcome.records_before,
+                    outcome.records_after,
+                    outcome.secrets_retained,
+                    outcome.secrets_dropped
+                );
+            }
+        }
+        SecretAction::Verify {
+            id,
+            project,
+            all,
+            json,
+        } => {
+            let report = if all {
+                let mut agg = sealed::VerifyReport::default();
+                for one in router.unique_layouts() {
+                    agg.merge(sealed::verify_all(one)?);
+                }
+                agg
+            } else if let Some(proj) = project {
+                let pref = router.route(&proj);
+                sealed::verify_project(&pref.layout, &pref.dir)?
+            } else {
+                let id =
+                    id.ok_or_else(|| anyhow::anyhow!("verify needs an id, --project, or --all"))?;
+                let found = layout_for_id(router, &id)?;
+                sealed::verify_issue(&found, &id)?
+            };
+            if json {
+                emitln!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                for err in &report.errors {
+                    emitln!("[err]  {err}");
+                }
+                for warn in &report.warnings {
+                    emitln!("[warn] {warn}");
+                }
+                emitln!(
+                    "verified {} sealed issue(s), {} chunk(s) ({} decrypted, {} locked, max {} bytes, {} stale rekey): {} error(s), {} warning(s)",
+                    report.issues_checked,
+                    report.records_checked,
+                    report.decrypted_records,
+                    report.locked_records,
+                    report.max_record_bytes,
+                    report.stale_rekey_records,
+                    report.errors.len(),
+                    report.warnings.len()
+                );
+            }
+            if !report.is_ok() {
+                std::process::exit(1);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_secret_file(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .with_context(|| format!("open {}", path.display()))?;
+        f.write_all(bytes)
+            .with_context(|| format!("write {}", path.display()))?;
+        f.sync_all()
+            .with_context(|| format!("sync {}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, bytes).with_context(|| format!("write {}", path.display()))?;
+    }
+    Ok(())
 }
