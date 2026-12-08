@@ -492,6 +492,26 @@ const operations :List(Operation) = [
       ( cli = "days", tool = "", socket = "days", note = "no tool: the verb has none", toolType = "", socketType = "i64" ),
       ( cli = "project", tool = "", socket = "project", note = "no tool: the verb has none", toolType = "", socketType = "Option<String>" )
     ] ),
+  ( cli = "bottlenecks", socket = "", mcp = "", mutates = false, local = false,
+    note = "command line graph analytics report over all visible routed projects; library callers use vissue_core::analytics::analyze_bottlenecks",
+    fields = [
+      ( cli = "project", tool = "", socket = "", note = "command line only: narrows analysis to one project", toolType = "", socketType = "" ),
+      ( cli = "json", tool = "", socket = "", note = "command line only: emits the BottleneckReport structure as JSON", toolType = "", socketType = "" )
+    ] ),
+  ( cli = "metrics", socket = "", mcp = "", mutates = false, local = false,
+    note = "command line Kanban and Little's Law flow report over all visible routed projects; library callers use vissue_core::analytics::analyze_flow_now",
+    fields = [
+      ( cli = "project", tool = "", socket = "", note = "command line only: narrows flow metrics to one project", toolType = "", socketType = "" ),
+      ( cli = "window", tool = "", socket = "", note = "command line only: rolling lookback window in days", toolType = "", socketType = "" ),
+      ( cli = "json", tool = "", socket = "", note = "command line only: emits the FlowReport structure as JSON", toolType = "", socketType = "" )
+    ] ),
+  ( cli = "query", socket = "", mcp = "", mutates = false, local = false,
+    note = "command line boolean query DSL over all visible routed projects; library callers use vissue_core::query::parse_query",
+    fields = [
+      ( cli = "project", tool = "", socket = "", note = "command line only: narrows query evaluation to one project", toolType = "", socketType = "" ),
+      ( cli = "limit", tool = "", socket = "", note = "command line only: caps matching rows after sorting", toolType = "", socketType = "" ),
+      ( cli = "json", tool = "", socket = "", note = "command line only: emits matching IssueRow array as JSON", toolType = "", socketType = "" )
+    ] ),
   ( cli = "completions", socket = "", mcp = "", mutates = false, local = true,
     note = "local only: it acts on this process rather than on the corpus",
     fields = [] ),

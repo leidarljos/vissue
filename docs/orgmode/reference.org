@@ -18,10 +18,11 @@
 | =deed=                                                                    | Cite (=--add=), drop (=--remove=), or list the deeds this issue's work produced; =d= on either board |
 | =recall=                                                                  | The working set for an issue: plan, inputs and their deeds, and its own; =--excerpts= splices in what each input concluded |
 | =backlinks=                                                               | Everything pointing at an id; given a deed accession instead, the issues citing it, across every routed tracker |
-| =--json= on a read                                                        | =list=, =show=, =ready=, =claims=, =digest=, =search=, =children=, =ancestors=, =impact=, =backlinks=, =agenda=, =tree=, =body-excerpt=, =projects=, =recall=, =consensus= |
+| =--json= on a read                                                        | =list=, =show=, =ready=, =claims=, =digest=, =search=, =children=, =ancestors=, =impact=, =backlinks=, =agenda=, =tree=, =body-excerpt=, =projects=, =recall=, =consensus=, =bottlenecks=, =metrics=, =query= |
 | =fold=                                                                    | Turn an inbox file's unstamped =* TODO= headings into issues             |
 | =whoami=                                                                  | The identity a claim would record                                        |
 | =ready=, =count=, =search=, =children=, =ancestors=, =impact=, =related=, =stale= | Query the corpus; bounded dependency and related traversal; =search -p PROJECT= narrows to one project |
+| =bottlenecks=, =metrics=, =query=                                         | Critical-path / betweenness / cut-vertex bottleneck analysis; Kanban and Little's Law flow metrics; boolean query DSL |
 | =agenda=                                                                  | Deadlines and scheduled starts inside a horizon, overdue first           |
 | =export=                                                                  | JSONL, one object per issue                                              |
 | =tree=, =graph=, =cycles=, =waiting-on=                                   | Relationships                                                            |
@@ -900,6 +901,45 @@ Usage: =vissue keys [OPTIONS]=
 |------+---------|
 | =--check= | Load the overlay and exit 1 on conflict |
 | =--occupancy= | Print taken chords |
+
+** =bottlenecks=
+
+Graph bottlenecks over open blockers: CPM critical path, Brandes betweenness centrality, and Tarjan articulation points
+
+Usage: =vissue bottlenecks [OPTIONS]=
+
+| Flag | Meaning |
+|------+---------|
+| =-p=, =--project= =<PROJECT>= | Only this project; every visible project when omitted |
+| =--json= | Machine-readable JSON report |
+
+** =metrics=
+
+Kanban and Little's Law flow metrics: cycle/lead time quantiles, rolling throughput, and WIP aging
+
+Usage: =vissue metrics [OPTIONS]=
+
+| Flag | Meaning |
+|------+---------|
+| =-p=, =--project= =<PROJECT>= | Only this project; every visible project when omitted |
+| =--window= =<WINDOW>= | Lookback window in days for throughput and completion quantiles =[default: 30]= |
+| =--json= | Machine-readable JSON report |
+
+** =query=
+
+Composable boolean query DSL over issues (AND/OR/NOT, parentheses, state:, priority:, tag:, project:, claimed:, blocked:, has:, age:)
+
+Usage: =vissue query [OPTIONS] <EXPR>=
+
+| Argument | Meaning |
+|----------+---------|
+| =<EXPR>= | Boolean query expression |
+
+| Flag | Meaning |
+|------+---------|
+| =-p=, =--project= =<PROJECT>= | Narrow to one project before evaluating |
+| =--limit= =<LIMIT>= | Cap the number of matching rows |
+| =--json= | Machine-readable JSON array of matching issue rows |
 
 ** =help=
 

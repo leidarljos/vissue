@@ -31,6 +31,9 @@ _vissue() {
             vissue,body-excerpt)
                 cmd="vissue__subcmd__body__subcmd__excerpt"
                 ;;
+            vissue,bottlenecks)
+                cmd="vissue__subcmd__bottlenecks"
+                ;;
             vissue,check)
                 cmd="vissue__subcmd__check"
                 ;;
@@ -106,6 +109,9 @@ _vissue() {
             vissue,merge-driver)
                 cmd="vissue__subcmd__merge__subcmd__driver"
                 ;;
+            vissue,metrics)
+                cmd="vissue__subcmd__metrics"
+                ;;
             vissue,migrate-ledger)
                 cmd="vissue__subcmd__migrate__subcmd__ledger"
                 ;;
@@ -129,6 +135,9 @@ _vissue() {
                 ;;
             vissue,q)
                 cmd="vissue__subcmd__q"
+                ;;
+            vissue,query)
+                cmd="vissue__subcmd__query"
                 ;;
             vissue,ready)
                 cmd="vissue__subcmd__ready"
@@ -208,6 +217,9 @@ _vissue() {
             vissue__subcmd__help,body-excerpt)
                 cmd="vissue__subcmd__help__subcmd__body__subcmd__excerpt"
                 ;;
+            vissue__subcmd__help,bottlenecks)
+                cmd="vissue__subcmd__help__subcmd__bottlenecks"
+                ;;
             vissue__subcmd__help,check)
                 cmd="vissue__subcmd__help__subcmd__check"
                 ;;
@@ -283,6 +295,9 @@ _vissue() {
             vissue__subcmd__help,merge-driver)
                 cmd="vissue__subcmd__help__subcmd__merge__subcmd__driver"
                 ;;
+            vissue__subcmd__help,metrics)
+                cmd="vissue__subcmd__help__subcmd__metrics"
+                ;;
             vissue__subcmd__help,migrate-ledger)
                 cmd="vissue__subcmd__help__subcmd__migrate__subcmd__ledger"
                 ;;
@@ -306,6 +321,9 @@ _vissue() {
                 ;;
             vissue__subcmd__help,q)
                 cmd="vissue__subcmd__help__subcmd__q"
+                ;;
+            vissue__subcmd__help,query)
+                cmd="vissue__subcmd__help__subcmd__query"
                 ;;
             vissue__subcmd__help,ready)
                 cmd="vissue__subcmd__help__subcmd__ready"
@@ -410,7 +428,7 @@ _vissue() {
 
     case "${cmd}" in
         vissue)
-            opts="-h -V --root --prefix --no-route --help --version create q list show update resolve reject ready claim release vote deed recall consensus migrate-ledger note append claims fold agenda hygiene whoami waiting-on body-excerpt search children ancestors impact related stale count export tree cycles graph satchel refile backlinks roadmap check normalize digest project merge-driver mirror events ping wait gen projects surface identity serve tui hud completions man keys help"
+            opts="-h -V --root --prefix --no-route --help --version create q list show update resolve reject ready claim release vote deed recall consensus migrate-ledger note append claims fold agenda hygiene whoami waiting-on body-excerpt search children ancestors impact related stale count export tree cycles graph satchel refile backlinks roadmap check normalize digest project merge-driver mirror events ping wait gen projects surface identity serve tui hud completions man keys bottlenecks metrics query help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -558,6 +576,36 @@ _vissue() {
                 return 0
             fi
             case "${prev}" in
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --prefix)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__bottlenecks)
+            opts="-p -h --project --json --root --prefix --no-route --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --project)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -p)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
@@ -1070,7 +1118,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__help)
-            opts="create q list show update resolve reject ready claim release vote deed recall consensus migrate-ledger note append claims fold agenda hygiene whoami waiting-on body-excerpt search children ancestors impact related stale count export tree cycles graph satchel refile backlinks roadmap check normalize digest project merge-driver mirror events ping wait gen projects surface identity serve tui hud completions man keys help"
+            opts="create q list show update resolve reject ready claim release vote deed recall consensus migrate-ledger note append claims fold agenda hygiene whoami waiting-on body-excerpt search children ancestors impact related stale count export tree cycles graph satchel refile backlinks roadmap check normalize digest project merge-driver mirror events ping wait gen projects surface identity serve tui hud completions man keys bottlenecks metrics query help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1140,6 +1188,20 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__help__subcmd__body__subcmd__excerpt)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__help__subcmd__bottlenecks)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -1503,6 +1565,20 @@ _vissue() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        vissue__subcmd__help__subcmd__metrics)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         vissue__subcmd__help__subcmd__migrate__subcmd__ledger)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
@@ -1602,6 +1678,20 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__help__subcmd__q)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__help__subcmd__query)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -2183,6 +2273,40 @@ _vissue() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        vissue__subcmd__metrics)
+            opts="-p -h --project --window --json --root --prefix --no-route --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --project)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -p)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --window)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --prefix)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         vissue__subcmd__migrate__subcmd__ledger)
             opts="-h --dry-run --freeze-shows --root --prefix --no-route --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
@@ -2413,6 +2537,40 @@ _vissue() {
                     return 0
                     ;;
                 --parent)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --prefix)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__query)
+            opts="-p -h --project --limit --json --root --prefix --no-route --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --project)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -p)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --limit)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

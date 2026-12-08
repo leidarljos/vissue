@@ -854,6 +854,45 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
+(bottlenecks)
+_arguments "${_arguments_options[@]}" : \
+'-p+[Only this project; every visible project when omitted]:PROJECT:_default' \
+'--project=[Only this project; every visible project when omitted]:PROJECT:_default' \
+'--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
+'--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
+'--json[Machine-readable JSON report]' \
+'--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(metrics)
+_arguments "${_arguments_options[@]}" : \
+'-p+[Only this project; every visible project when omitted]:PROJECT:_default' \
+'--project=[Only this project; every visible project when omitted]:PROJECT:_default' \
+'--window=[Lookback window in days for throughput and completion quantiles]:WINDOW:_default' \
+'--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
+'--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
+'--json[Machine-readable JSON report]' \
+'--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(query)
+_arguments "${_arguments_options[@]}" : \
+'-p+[Narrow to one project before evaluating]:PROJECT:_default' \
+'--project=[Narrow to one project before evaluating]:PROJECT:_default' \
+'--limit=[Cap the number of matching rows]:LIMIT:_default' \
+'--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
+'--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
+'--json[Machine-readable JSON array of matching issue rows]' \
+'--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':expr -- Boolean query expression:_default' \
+&& ret=0
+;;
 (help)
 _arguments "${_arguments_options[@]}" : \
 ":: :_vissue__subcmd__help_commands" \
@@ -1122,6 +1161,18 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(bottlenecks)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(metrics)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(query)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (help)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -1196,6 +1247,9 @@ _vissue_commands() {
 'completions:Write a shell completion script to stdout' \
 'man:Write the roff manual page to stdout' \
 'keys:Print the HUD key catalog, or check a keys.toml overlay' \
+'bottlenecks:Graph bottlenecks over open blockers\: CPM critical path, Brandes betweenness centrality, and Tarjan articulation points' \
+'metrics:Kanban and Little'\''s Law flow metrics\: cycle/lead time quantiles, rolling throughput, and WIP aging' \
+'query:Composable boolean query DSL over issues (AND/OR/NOT, parentheses, state\:, priority\:, tag\:, project\:, claimed\:, blocked\:, has\:, age\:)' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'vissue commands' commands "$@"
@@ -1224,6 +1278,11 @@ _vissue__subcmd__backlinks_commands() {
 _vissue__subcmd__body-excerpt_commands() {
     local commands; commands=()
     _describe -t commands 'vissue body-excerpt commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__bottlenecks_commands] )) ||
+_vissue__subcmd__bottlenecks_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue bottlenecks commands' commands "$@"
 }
 (( $+functions[_vissue__subcmd__check_commands] )) ||
 _vissue__subcmd__check_commands() {
@@ -1366,6 +1425,9 @@ _vissue__subcmd__help_commands() {
 'completions:Write a shell completion script to stdout' \
 'man:Write the roff manual page to stdout' \
 'keys:Print the HUD key catalog, or check a keys.toml overlay' \
+'bottlenecks:Graph bottlenecks over open blockers\: CPM critical path, Brandes betweenness centrality, and Tarjan articulation points' \
+'metrics:Kanban and Little'\''s Law flow metrics\: cycle/lead time quantiles, rolling throughput, and WIP aging' \
+'query:Composable boolean query DSL over issues (AND/OR/NOT, parentheses, state\:, priority\:, tag\:, project\:, claimed\:, blocked\:, has\:, age\:)' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'vissue help commands' commands "$@"
@@ -1394,6 +1456,11 @@ _vissue__subcmd__help__subcmd__backlinks_commands() {
 _vissue__subcmd__help__subcmd__body-excerpt_commands() {
     local commands; commands=()
     _describe -t commands 'vissue help body-excerpt commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__help__subcmd__bottlenecks_commands] )) ||
+_vissue__subcmd__help__subcmd__bottlenecks_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue help bottlenecks commands' commands "$@"
 }
 (( $+functions[_vissue__subcmd__help__subcmd__check_commands] )) ||
 _vissue__subcmd__help__subcmd__check_commands() {
@@ -1520,6 +1587,11 @@ _vissue__subcmd__help__subcmd__merge-driver_commands() {
     local commands; commands=()
     _describe -t commands 'vissue help merge-driver commands' commands "$@"
 }
+(( $+functions[_vissue__subcmd__help__subcmd__metrics_commands] )) ||
+_vissue__subcmd__help__subcmd__metrics_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue help metrics commands' commands "$@"
+}
 (( $+functions[_vissue__subcmd__help__subcmd__migrate-ledger_commands] )) ||
 _vissue__subcmd__help__subcmd__migrate-ledger_commands() {
     local commands; commands=()
@@ -1559,6 +1631,11 @@ _vissue__subcmd__help__subcmd__projects_commands() {
 _vissue__subcmd__help__subcmd__q_commands() {
     local commands; commands=()
     _describe -t commands 'vissue help q commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__help__subcmd__query_commands] )) ||
+_vissue__subcmd__help__subcmd__query_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue help query commands' commands "$@"
 }
 (( $+functions[_vissue__subcmd__help__subcmd__ready_commands] )) ||
 _vissue__subcmd__help__subcmd__ready_commands() {
@@ -1724,6 +1801,11 @@ _vissue__subcmd__merge-driver_commands() {
     local commands; commands=()
     _describe -t commands 'vissue merge-driver commands' commands "$@"
 }
+(( $+functions[_vissue__subcmd__metrics_commands] )) ||
+_vissue__subcmd__metrics_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue metrics commands' commands "$@"
+}
 (( $+functions[_vissue__subcmd__migrate-ledger_commands] )) ||
 _vissue__subcmd__migrate-ledger_commands() {
     local commands; commands=()
@@ -1763,6 +1845,11 @@ _vissue__subcmd__projects_commands() {
 _vissue__subcmd__q_commands() {
     local commands; commands=()
     _describe -t commands 'vissue q commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__query_commands] )) ||
+_vissue__subcmd__query_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue query commands' commands "$@"
 }
 (( $+functions[_vissue__subcmd__ready_commands] )) ||
 _vissue__subcmd__ready_commands() {

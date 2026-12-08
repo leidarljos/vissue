@@ -7,6 +7,7 @@
 //! one code path.
 
 pub mod agent;
+pub mod analytics;
 pub mod catalog;
 pub mod config;
 pub mod consensus;
@@ -24,6 +25,7 @@ pub mod org;
 pub mod process_env;
 pub mod projection;
 pub mod props;
+pub mod query;
 pub mod related;
 pub mod report;
 pub mod router;

@@ -809,6 +809,44 @@ enum Command {
         #[arg(long)]
         occupancy: bool,
     },
+    /// Graph bottlenecks over open blockers: CPM critical path, Brandes
+    /// betweenness centrality, and Tarjan articulation points.
+    Bottlenecks {
+        /// Only this project; every visible project when omitted
+        #[arg(short = 'p', short_alias = 'P', long)]
+        project: Option<String>,
+        /// Machine-readable JSON report
+        #[arg(long)]
+        json: bool,
+    },
+    /// Kanban and Little's Law flow metrics: cycle/lead time quantiles,
+    /// rolling throughput, and WIP aging.
+    Metrics {
+        /// Only this project; every visible project when omitted
+        #[arg(short = 'p', short_alias = 'P', long)]
+        project: Option<String>,
+        /// Lookback window in days for throughput and completion quantiles
+        #[arg(long, default_value_t = 30)]
+        window: u32,
+        /// Machine-readable JSON report
+        #[arg(long)]
+        json: bool,
+    },
+    /// Composable boolean query DSL over issues (AND/OR/NOT, parentheses,
+    /// state:, priority:, tag:, project:, claimed:, blocked:, has:, age:).
+    Query {
+        /// Boolean query expression
+        expr: String,
+        /// Narrow to one project before evaluating
+        #[arg(short = 'p', short_alias = 'P', long)]
+        project: Option<String>,
+        /// Cap the number of matching rows
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Machine-readable JSON array of matching issue rows
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Flags and verbs under `vissue serve`.
@@ -2216,6 +2254,24 @@ fn run() -> Result<()> {
         Command::Keys { check, occupancy } => {
             run_keys(check, occupancy)?;
         }
+        Command::Bottlenecks { project, json } => {
+            run_bottlenecks(&router, project.as_deref(), json)?;
+        }
+        Command::Metrics {
+            project,
+            window,
+            json,
+        } => {
+            run_metrics(&router, project.as_deref(), window, json)?;
+        }
+        Command::Query {
+            expr,
+            project,
+            limit,
+            json,
+        } => {
+            run_query(&router, &expr, project.as_deref(), limit, json)?;
+        }
         // Answered before the router is built; git runs it anywhere.
         Command::MergeDriver { .. } => {}
         Command::Man => {
@@ -2612,6 +2668,90 @@ fn list_routed(
         Ok(())
     })?;
     Ok(out)
+}
+
+/// Load all visible issue records across routed projects (or one routed project).
+fn collect_visible_recs(
+    router: &Router,
+    project: Option<&str>,
+) -> Result<Vec<vissue_core::views::IssueRec>> {
+    if let Some(p) = project {
+        let pref = router.route(p);
+        let recs = vissue_core::catalog::load_recs(&pref.layout)?;
+        return Ok(recs
+            .into_iter()
+            .filter(|rec| rec.project.eq_ignore_ascii_case(&pref.dir))
+            .collect());
+    }
+    let mut out = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    for_each_visible_in(router, |recs, dir| {
+        for rec in recs {
+            if rec.project.eq_ignore_ascii_case(dir) && seen_ids.insert(rec.heading.id.clone()) {
+                out.push(rec.clone());
+            }
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+fn run_bottlenecks(router: &Router, project: Option<&str>, json: bool) -> Result<()> {
+    let recs = collect_visible_recs(router, project)?;
+    let rep = vissue_core::analytics::analyze_bottlenecks(&recs, project);
+    if json {
+        emitln!("{}", serde_json::to_string_pretty(&rep)?);
+    } else {
+        emit!("{}", vissue_core::analytics::render_bottlenecks(&rep));
+    }
+    Ok(())
+}
+
+fn run_metrics(router: &Router, project: Option<&str>, window: u32, json: bool) -> Result<()> {
+    let recs = collect_visible_recs(router, project)?;
+    let rep = vissue_core::analytics::analyze_flow_now(&recs, project, window);
+    if json {
+        emitln!("{}", serde_json::to_string_pretty(&rep)?);
+    } else {
+        emit!("{}", vissue_core::analytics::render_flow(&rep));
+    }
+    Ok(())
+}
+
+fn run_query(
+    router: &Router,
+    expr: &str,
+    project: Option<&str>,
+    limit: Option<usize>,
+    json: bool,
+) -> Result<()> {
+    let parsed = vissue_core::query::parse_query(expr)?;
+    let recs = collect_visible_recs(router, project)?;
+    let mut hits = vissue_core::query::filter_records_today(&parsed, &recs);
+    if let Some(n) = limit {
+        hits.truncate(n);
+    }
+    let rows: Vec<vissue_core::views::IssueRow> = hits
+        .iter()
+        .map(|rec| vissue_core::views::IssueRow {
+            id: rec.heading.id.clone(),
+            state: rec.heading.state.clone(),
+            priority: rec.heading.priority.to_string(),
+            title: rec.heading.title.clone(),
+            project: rec.project.clone(),
+            blocked_by: rec.heading.blocked_by(),
+            claimed_by: rec.heading.claimed_by().map(str::to_string),
+            claimed_at: rec.heading.claimed_at().map(str::to_string),
+            parent: rec.heading.parent().map(str::to_string),
+            edge_weights: std::collections::BTreeMap::new(),
+        })
+        .collect();
+    if json {
+        emitln!("{}", serde_json::to_string_pretty(&rows)?);
+    } else {
+        emit!("{}", report::format_rows(&recs, &rows));
+    }
+    Ok(())
 }
 
 /// Every visible project, with each distinct layout loaded once and handed
