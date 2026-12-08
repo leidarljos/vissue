@@ -165,7 +165,7 @@ pub fn status(cfg: &ServeConfig) -> Status {
 }
 
 fn enrich_from_owner(snap: &mut Status) {
-    let mut client = match Client::connect(&snap.socket) {
+    let mut client = match Client::connect_capnp(&snap.socket) {
         Ok(c) => c,
         Err(_) => return,
     };

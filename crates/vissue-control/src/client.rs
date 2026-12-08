@@ -9,9 +9,10 @@ use serde_json::Value;
 
 use crate::frame::{Framing, read_message, write_message};
 use crate::rpc::{
-    Error, JsonRpcError, JsonRpcId, JsonRpcRequest, JsonRpcResponse, Notification, Request,
-    Response, invalid_request,
+    Error, JsonRpcError, JsonRpcId, JsonRpcRequest, Notification, Request, Response,
+    invalid_request,
 };
+use crate::wire::{WireMessage, decode_envelope_capnp, encode_request_capnp};
 
 /// Connected client. One stream; notifications arriving during [`Self::request`]
 /// are handed to the optional callback.
@@ -44,6 +45,15 @@ impl Client {
     /// Returns an error when the socket cannot be opened or cloned.
     pub fn connect(path: impl AsRef<Path>) -> Result<Self, Error> {
         Self::connect_with_framing(path, Framing::Jsonl)
+    }
+
+    /// Connect to `path` using binary Cap'n Proto framing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the socket cannot be opened or cloned.
+    pub fn connect_capnp(path: impl AsRef<Path>) -> Result<Self, Error> {
+        Self::connect_with_framing(path, Framing::Capnp)
     }
 
     /// Connect and send every request in `framing`. The owner replies in kind.
@@ -88,22 +98,40 @@ impl Client {
         let msg = JsonRpcRequest::call(id.clone(), method, params);
         self.write_rpc(&msg)?;
         loop {
-            let (payload, _) = read_message(&mut self.reader)?;
-            let value: Value = serde_json::from_slice(&payload)?;
-            if is_notification(&value) {
-                let method = value
-                    .get("method")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let params = value.get("params").cloned().unwrap_or(Value::Null);
-                let note = Notification::parse(&method, params);
-                if let Some(cb) = &mut self.on_notification {
-                    cb(note);
+            let (payload, framing) = read_message(&mut self.reader)?;
+            let resp = match framing {
+                Framing::Capnp => match decode_envelope_capnp(&payload)? {
+                    WireMessage::Notification(note) => {
+                        if let Some(cb) = &mut self.on_notification {
+                            cb(note);
+                        }
+                        continue;
+                    }
+                    WireMessage::Response(resp) => resp,
+                    WireMessage::Request(_) => {
+                        let mut err = invalid_request();
+                        err.message = "expected response".into();
+                        return Err(Error::Rpc(err));
+                    }
+                },
+                Framing::Jsonl | Framing::Headers => {
+                    let value: Value = serde_json::from_slice(&payload)?;
+                    if is_notification(&value) {
+                        let method = value
+                            .get("method")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let params = value.get("params").cloned().unwrap_or(Value::Null);
+                        let note = Notification::parse(&method, params);
+                        if let Some(cb) = &mut self.on_notification {
+                            cb(note);
+                        }
+                        continue;
+                    }
+                    serde_json::from_value(value)?
                 }
-                continue;
-            }
-            let resp: JsonRpcResponse = serde_json::from_value(value)?;
+            };
             if resp.id.as_ref() != Some(&id) {
                 return Err(Error::Rpc(id_mismatch(resp.error)));
             }
@@ -147,7 +175,10 @@ impl Client {
     }
 
     fn write_rpc(&mut self, msg: &JsonRpcRequest) -> Result<(), Error> {
-        let bytes = serde_json::to_vec(msg)?;
+        let bytes = match self.framing {
+            Framing::Capnp => encode_request_capnp(msg)?,
+            Framing::Jsonl | Framing::Headers => serde_json::to_vec(msg)?,
+        };
         write_message(&mut self.writer, &bytes, self.framing)?;
         self.writer.flush()?;
         Ok(())
@@ -156,7 +187,17 @@ impl Client {
 
 fn read_next_notification(reader: &mut BufReader<UnixStream>) -> Result<Notification, Error> {
     loop {
-        let (payload, _) = read_message(reader)?;
+        let (payload, framing) = read_message(reader)?;
+        if framing == Framing::Capnp {
+            return match decode_envelope_capnp(&payload)? {
+                WireMessage::Notification(note) => Ok(note),
+                WireMessage::Request(_) | WireMessage::Response(_) => {
+                    let mut err = invalid_request();
+                    err.message = "expected notification".into();
+                    Err(Error::Rpc(err))
+                }
+            };
+        }
         if payload.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
@@ -321,7 +362,7 @@ pub fn decode_response(method: &str, value: Value) -> Result<Response, Error> {
 mod tests {
     use super::*;
     use crate::frame::{Framing, read_message, write_message};
-    use crate::rpc::{JsonRpcRequest, NOTIFY_VAULT_CHANGED};
+    use crate::rpc::{JsonRpcRequest, JsonRpcResponse, NOTIFY_VAULT_CHANGED};
     use serde_json::json;
     use std::io::{BufReader, Write};
     use std::os::unix::net::UnixListener;
@@ -340,9 +381,10 @@ mod tests {
             let mut writer = stream;
             let (payload, got) = read_message(&mut reader).unwrap();
             assert_eq!(got, framing);
-            let req: JsonRpcRequest = serde_json::from_slice(&payload).unwrap();
+            let req = crate::wire::decode_request_payload(&payload, framing).unwrap();
             let body = reply(req);
-            let bytes = serde_json::to_vec(&body).unwrap();
+            let resp: JsonRpcResponse = serde_json::from_value(body).unwrap();
+            let bytes = crate::wire::encode_response_payload(&resp, framing).unwrap();
             write_message(&mut writer, &bytes, framing).unwrap();
             writer.flush().unwrap();
         });
@@ -375,6 +417,21 @@ mod tests {
         let mut client = Client::connect_with_framing(&sock, Framing::Headers).unwrap();
         let result = client.request_typed(&Request::IdentityGet).unwrap();
         assert_eq!(result["ok"], true);
+    }
+
+    #[test]
+    fn request_roundtrip_capnp() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("control.sock");
+        serve_one(
+            &sock,
+            Framing::Capnp,
+            |req| json!({"jsonrpc":"2.0","id":req.id,"result":{"identity":"capnp"}}),
+        );
+        let mut client = Client::connect_capnp(&sock).unwrap();
+        assert_eq!(client.framing(), Framing::Capnp);
+        let result = client.request_typed(&Request::IdentityGet).unwrap();
+        assert_eq!(result["identity"], "capnp");
     }
 
     #[test]

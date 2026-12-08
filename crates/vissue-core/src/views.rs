@@ -139,6 +139,9 @@ pub struct IssueDetail {
     /// Logbook lines on the heading, newest first.
     #[serde(default)]
     pub logbook: Vec<LogbookLine>,
+    /// Selective encryption and attached-secrets metadata when `<id>.sealed/` exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<crate::sealed::SealedSummary>,
 }
 
 /// One logbook line on a detail card: note, state flip, or a verbatim drawer line.

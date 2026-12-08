@@ -332,6 +332,60 @@ fn aliased_set_target(elements: usize, blob_len: usize) -> Vec<u8> {
     framed(&crafted)
 }
 
+fn run_alias_child(exe: &std::path::Path, name: &str) -> std::process::Output {
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("bash")
+            .arg("-c")
+            .arg("ulimit -v 786432 && exec \"$1\" --exact \"$2\"")
+            .arg("bash")
+            .arg(exe)
+            .arg(name)
+            .env("VISSUE_OP_ALIAS_CHILD", "1")
+            .output()
+            .unwrap()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // macOS rejects `ulimit -v` (RLIMIT_AS) with EINVAL; check peak RSS
+        // (reported in bytes by BSD `/usr/bin/time -l`) stays under 768 MiB.
+        let out = Command::new("/usr/bin/time")
+            .arg("-l")
+            .arg(exe)
+            .arg("--exact")
+            .arg(name)
+            .env("VISSUE_OP_ALIAS_CHILD", "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let max_rss_bytes = stderr
+            .lines()
+            .find_map(|line| {
+                let mut parts = line.split_whitespace();
+                let value = parts.next()?;
+                let rest: Vec<&str> = parts.collect();
+                (rest == ["maximum", "resident", "set", "size"])
+                    .then(|| value.parse::<u64>().ok())
+                    .flatten()
+            })
+            .unwrap_or_else(|| panic!("expected maximum resident set size in stderr:\n{stderr}"));
+        assert!(
+            max_rss_bytes < 768 * 1024 * 1024,
+            "child peak RSS exceeded 768 MiB: {max_rss_bytes} bytes"
+        );
+        out
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        Command::new(exe)
+            .arg("--exact")
+            .arg(name)
+            .env("VISSUE_OP_ALIAS_CHILD", "1")
+            .output()
+            .unwrap()
+    }
+}
+
 #[test]
 fn aliased_byte_pointers_are_refused_within_the_segment_budget() {
     let name = "aliased_byte_pointers_are_refused_within_the_segment_budget";
@@ -407,15 +461,7 @@ fn aliased_byte_pointers_are_refused_within_the_segment_budget() {
     // is what makes that decode abort. A follow budget of eight times the
     // segment returns before the copy and fits under the cap.
     let exe = std::env::current_exe().unwrap();
-    let out = Command::new("bash")
-        .arg("-c")
-        .arg("ulimit -v 786432 && exec \"$1\" --exact \"$2\"")
-        .arg("bash")
-        .arg(&exe)
-        .arg(name)
-        .env("VISSUE_OP_ALIAS_CHILD", "1")
-        .output()
-        .unwrap();
+    let out = run_alias_child(&exe, name);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(

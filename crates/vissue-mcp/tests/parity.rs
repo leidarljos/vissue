@@ -23,15 +23,17 @@ const VERBS: &[&str] = &[
 /// `--json` is how the command asks for the rows the tool returns already.
 /// `--org` is the separate `vissue_org` tool. `--all` prints every issue from
 /// the command line. `--deeds-only` prints one field of the recall object.
-/// `--help` is clap's.
-const RENDERING: &[&str] = &["json", "help", "org", "all", "deeds-only"];
+/// `--secrets` decrypts sealed secret values on `vissue show`, which MCP
+/// deliberately omits from `vissue_show` so decrypted secrets are not pulled
+/// into context unless explicitly requested. `--help` is clap's.
+const RENDERING: &[&str] = &["json", "help", "org", "all", "deeds-only", "secrets"];
 
 /// Flags that choose the tracker, not the rows inside it.
 ///
 /// They are global on every subcommand. The server is already pointed at one
-/// tracker by `VISSUE_ROOT`, `VISSUE_PREFIX`, and `VISSUE_NO_ROUTE`, so the
-/// tool does not take them again.
-const TRACKER: &[&str] = &["root", "prefix", "no-route"];
+/// tracker by `VISSUE_ROOT`, `VISSUE_PREFIX`, `VISSUE_NO_ROUTE`, and
+/// `VISSUE_IN_REPO`, so the tool does not take them again.
+const TRACKER: &[&str] = &["root", "prefix", "no-route", "in-repo"];
 
 fn fixture_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

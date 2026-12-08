@@ -3,7 +3,9 @@
 # buttons would reach, switched off in conf.py.
 allow = [
     "vissue ",
+    " vissue\n",
     "vissue:",
+    "discovered-from",
     "chatgpt",
     "claude",
 ]

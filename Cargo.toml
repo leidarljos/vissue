@@ -54,6 +54,7 @@ vissue-serve = { version = "0.25.1", path = "crates/vissue-serve" }
 vissue-tui = { version = "0.25.1", path = "crates/vissue-tui" }
 # [[[end]]]
 anyhow = "1"
+capnp = "0.27"
 chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
@@ -71,6 +72,8 @@ walkdir = "2"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 # A satchel manifest is read by `sha256sum -c`, so it hashes the way that does.
 sha2 = "0.11"
+age = "0.11"
+base64 = "0.22"
 
 # cargo-dist builds with --profile=dist
 [profile.dist]

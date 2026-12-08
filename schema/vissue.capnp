@@ -131,7 +131,7 @@ const globalFlags :List(Text) = [
   # Flags clap puts on every subcommand. Named once here rather than repeated on
   # forty rows, so the reverse check can subtract them and a per-verb row stays
   # about what the verb actually takes.
-  "root", "prefix", "no-route", "help", "version"
+  "root", "prefix", "no-route", "in-repo", "help", "version"
 ];
 
 const operations :List(Operation) = [
@@ -151,15 +151,19 @@ const operations :List(Operation) = [
       ( cli = "scheduled", tool = "scheduled", socket = "scheduled", note = "", toolType = "Option<String>", socketType = "Option<String>" ),
       ( cli = "body-file", tool = "", socket = "", note = "no tool argument: a path resolves on the host running the server, not the caller's", toolType = "", socketType = "" ),
       ( cli = "", tool = "", socket = "agent", note = "socket only: it overrides the identity the connection was opened with, which the other surfaces take from the environment", toolType = "", socketType = "Option<String>" ),
-      ( cli = "quiet", tool = "", socket = "", note = "command line only: it trims the output to the id, and a caller reading a field does not need it", toolType = "", socketType = "" )
+      ( cli = "quiet", tool = "", socket = "", note = "command line only: it trims the output to the id, and a caller reading a field does not need it", toolType = "", socketType = "" ),
+      ( cli = "encrypt", tool = "", socket = "", note = "command line only: store the issue as append-only encrypted chunks under issues/<id>.sealed/ instead of plaintext org", toolType = "", socketType = "" ),
+      ( cli = "scope", tool = "", socket = "", note = "command line only: encryption scope name when --encrypt is set", toolType = "", socketType = "" )
     ] ),
   ( cli = "q", socket = "", mcp = "", mutates = true, local = false,
     aliases = [], shorthandFor = "create",
-    note = "quick capture: a subcommand of its own rather than an alias of create, because it takes three of create's fields and prints only the id. No socket method or tool of its own, because create reaches both and takes every field this takes.",
+    note = "quick capture: a subcommand of its own rather than an alias of create, because it takes a subset of create's fields and prints only the id. No socket method or tool of its own, because create reaches both and takes every field this takes.",
     fields = [
       ( cli = "project", tool = "", socket = "", note = "", toolType = "", socketType = "" ),
       ( cli = "type", tool = "", socket = "", note = "the flag cannot be a Rust field of that name, which is a keyword", toolType = "", socketType = "" ),
-      ( cli = "parent", tool = "", socket = "", note = "", toolType = "", socketType = "" )
+      ( cli = "parent", tool = "", socket = "", note = "", toolType = "", socketType = "" ),
+      ( cli = "encrypt", tool = "", socket = "", note = "command line only: store the issue encrypted instead of plaintext org", toolType = "", socketType = "" ),
+      ( cli = "scope", tool = "", socket = "", note = "command line only: encryption scope name when --encrypt is set", toolType = "", socketType = "" )
     ] ),
   ( cli = "update", socket = "issue/update", mcp = "vissue_update", mutates = true, local = false,
     note = "",
@@ -169,8 +173,8 @@ const operations :List(Operation) = [
       ( cli = "priority", tool = "priority", socket = "priority", note = "", toolType = "Option<String>", socketType = "Option<String>" ),
       ( cli = "block", tool = "block", socket = "block", note = "", toolType = "Option<String>", socketType = "Option<String>" ),
       ( cli = "unblock", tool = "unblock", socket = "unblock", note = "", toolType = "Option<String>", socketType = "Option<String>" ),
-      ( cli = "weight", tool = "weight", socket = "", note = "command line and MCP: the importance of the edge named by block or edge. The control socket's issue/update does not take it, so a remote client keeps writing an unweighted edge", toolType = "Option<f64>", socketType = "" ),
-      ( cli = "edge", tool = "edge", socket = "", note = "command line and MCP: parent, discovered-from, pivoted-to, or link:ID. Absent from the socket for the same reason as weight", toolType = "Option<String>", socketType = "" ),
+      ( cli = "weight", tool = "weight", socket = "weight", note = "", toolType = "Option<f64>", socketType = "Option<f64>" ),
+      ( cli = "edge", tool = "edge", socket = "edge", note = "", toolType = "Option<String>", socketType = "Option<String>" ),
       ( cli = "tag", tool = "", socket = "", note = "command line only: an agent at a shell tags with -t, as create takes tags; the remote surfaces set tags through create", toolType = "", socketType = "" ),
       ( cli = "untag", tool = "", socket = "", note = "command line only, as tag", toolType = "", socketType = "" ),
       ( cli = "if-state", tool = "if_state", socket = "if_state", note = "", toolType = "Option<String>", socketType = "Option<String>" ),
@@ -438,7 +442,8 @@ const operations :List(Operation) = [
     fields = [
       ( cli = "json", tool = "", socket = "", note = "the remote surfaces answer in structure already, so they need no flag to ask for it", toolType = "", socketType = "" ),
       ( cli = "org", tool = "", socket = "", note = "the tool list spells this vissue_org, which is its own row", toolType = "", socketType = "" ),
-      ( cli = "all", tool = "", socket = "", note = "command line only: print show for every id, loading each project once", toolType = "", socketType = "" )
+      ( cli = "all", tool = "", socket = "", note = "command line only: print show for every id, loading each project once", toolType = "", socketType = "" ),
+      ( cli = "secrets", tool = "", socket = "", note = "command line only: decrypt and print active attached secrets when a local age identity is available", toolType = "", socketType = "" )
     ] ),
   ( cli = "tree", socket = "issue/tree", mcp = "vissue_tree", mutates = false, local = false,
     note = "",
@@ -519,6 +524,26 @@ const operations :List(Operation) = [
       ( cli = "days", tool = "", socket = "days", note = "no tool: the verb has none", toolType = "", socketType = "i64" ),
       ( cli = "project", tool = "", socket = "project", note = "no tool: the verb has none", toolType = "", socketType = "Option<String>" )
     ] ),
+  ( cli = "bottlenecks", socket = "", mcp = "", mutates = false, local = false,
+    note = "command line graph analytics report over all visible routed projects; library callers use vissue_core::analytics::analyze_bottlenecks",
+    fields = [
+      ( cli = "project", tool = "", socket = "", note = "command line only: narrows analysis to one project", toolType = "", socketType = "" ),
+      ( cli = "json", tool = "", socket = "", note = "command line only: emits the BottleneckReport structure as JSON", toolType = "", socketType = "" )
+    ] ),
+  ( cli = "metrics", socket = "", mcp = "", mutates = false, local = false,
+    note = "command line Kanban and Little's Law flow report over all visible routed projects; library callers use vissue_core::analytics::analyze_flow_now",
+    fields = [
+      ( cli = "project", tool = "", socket = "", note = "command line only: narrows flow metrics to one project", toolType = "", socketType = "" ),
+      ( cli = "window", tool = "", socket = "", note = "command line only: rolling lookback window in days", toolType = "", socketType = "" ),
+      ( cli = "json", tool = "", socket = "", note = "command line only: emits the FlowReport structure as JSON", toolType = "", socketType = "" )
+    ] ),
+  ( cli = "query", socket = "", mcp = "", mutates = false, local = false,
+    note = "command line boolean query DSL over all visible routed projects; library callers use vissue_core::query::parse_query",
+    fields = [
+      ( cli = "project", tool = "", socket = "", note = "command line only: narrows query evaluation to one project", toolType = "", socketType = "" ),
+      ( cli = "limit", tool = "", socket = "", note = "command line only: caps matching rows after sorting", toolType = "", socketType = "" ),
+      ( cli = "json", tool = "", socket = "", note = "command line only: emits matching IssueRow array as JSON", toolType = "", socketType = "" )
+    ] ),
   ( cli = "completions", socket = "", mcp = "", mutates = false, local = true,
     note = "local only: it acts on this process rather than on the corpus",
     fields = [] ),
@@ -568,6 +593,18 @@ const operations :List(Operation) = [
     fields = [] ),
   ( cli = "serve", socket = "", mcp = "", mutates = false, local = true,
     note = "local only: it acts on this process rather than on the corpus",
+    fields = [] ),
+  ( cli = "init", socket = "", mcp = "", mutates = false, local = true,
+    note = "local only: initializes an in-repo tracker under .ljos/tickets (or --dir) with append-only ledger mode and optional age encryption recipients",
+    fields = [] ),
+  ( cli = "seal", socket = "", mcp = "", mutates = false, local = true,
+    note = "local only: converts a plaintext issue into append-only encrypted .srec chunks under issues/<id>.sealed/ using local recipient configuration",
+    fields = [] ),
+  ( cli = "unseal", socket = "", mcp = "", mutates = false, local = true,
+    note = "local only: decrypts an encrypted ticket back into a plaintext heading using a local age identity; attached secrets stay encrypted unless --drop-secrets is passed",
+    fields = [] ),
+  ( cli = "secret", socket = "", mcp = "", mutates = false, local = true,
+    note = "local only: manages local age identities and append-only encrypted .srec secret chunks attached to issues (keygen, add, list, get, revoke, rekey, compact, verify)",
     fields = [] ),
   ( cli = "", socket = "", mcp = "vissue_org", mutates = false, local = false,
     note = "no subcommand of its own: the command line spells it `show --org`, and a tool cannot take a flag",

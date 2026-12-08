@@ -19,11 +19,12 @@
 | =target=                                                                  | A repo and branch a change can land on, the change's target list, a retarget, and the land fields |
 | =recall=                                                                  | The working set for an issue: plan, inputs and their deeds, and its own; =--excerpts= splices in what each input concluded |
 | =backlinks=                                                               | Everything pointing at an id; given a deed accession instead, the issues citing it, across every routed tracker |
-| =--json= on a read                                                        | =list=, =show=, =ready=, =claims=, =digest=, =search=, =children=, =ancestors=, =impact=, =backlinks=, =agenda=, =tree=, =body-excerpt=, =projects=, =recall=, =consensus= |
+| =--json= on a read                                                        | =list=, =show=, =ready=, =claims=, =digest=, =search=, =children=, =ancestors=, =impact=, =backlinks=, =agenda=, =tree=, =body-excerpt=, =projects=, =recall=, =consensus=, =bottlenecks=, =metrics=, =query= |
 | =fold=                                                                    | Turn an inbox file's unstamped =* TODO= headings into issues             |
 | =whoami=                                                                  | The identity a claim would record                                        |
 | =find=                                                                    | Every match whose property equals a value (=--prop=)                     |
 | =ready=, =count=, =search=, =children=, =ancestors=, =impact=, =related=, =stale= | Query the corpus; bounded dependency and related traversal; =search -p PROJECT= narrows to one project |
+| =bottlenecks=, =metrics=, =query=                                         | Critical-path / betweenness / cut-vertex bottleneck analysis; Kanban and Little's Law flow metrics; boolean query DSL |
 | =agenda=                                                                  | Deadlines and scheduled starts inside a horizon, overdue first           |
 | =export=                                                                  | JSONL, one object per issue                                              |
 | =tree=, =graph=, =cycles=, =waiting-on=                                   | Relationships                                                            |
@@ -83,6 +84,7 @@ not listed, because =--help= does not show it.
 | =--root= =<ROOT>= | Tracker root. Falls back to =ISSUE_ROOT=, =VISSUE_ROOT=, then the current directory |
 | =--prefix= =<PREFIX>= | Directory under the root holding one subdirectory per project. Falls back to =VISSUE_PREFIX=, then =prefix= in vissue.toml, then =Software= |
 | =--no-route= | Ignore =$VISSUE_CONFIG= / =~/.config/vissue/config.toml= and keep every verb on the process default layout |
+| =--in-repo= | Prefer the in-repo tracker (=.ljos/tickets= or =.vissue=) discovered walking up from the current directory, overriding =VISSUE_ROOT= / =ISSUE_ROOT= |
 | =-h=, =--help= | Print help |
 | =-V=, =--version= | Print version |
 
@@ -109,6 +111,8 @@ Usage: =vissue create [OPTIONS] <TITLE>=
 | =-q=, =--quiet= | Print only the new id |
 | =--body= =<BODY>= | Body text written under the heading |
 | =--body-file= =<BODY_FILE>= | Read the body from a file; =-= reads stdin |
+| =--encrypt= | Store the issue encrypted under =issues/<id>.sealed/= instead of plaintext org |
+| =--scope= =<SCOPE>= | Encryption scope name when =--encrypt= is set |
 
 ** =q=
 
@@ -125,6 +129,8 @@ Usage: =vissue q [OPTIONS] <TITLE>=
 | =-p=, =--project= =<PROJECT>= | Project name. The order is =-p=, then a config route (the project directory you are in, =.project-ctx.toml= when it names a project or a route, or a route for this repository), then the repository name when it matches a project. Otherwise the projects are listed and nothing is created. The project used is printed |
 | =-t=, =--type= =<ISSUE_TYPE>= | Issue type, recorded as a tag: task, bug, epic, or any word |
 | =--parent= =<PARENT>= | Parent id, which must already exist |
+| =--encrypt= | Store the issue encrypted under =issues/<id>.sealed/= instead of plaintext org |
+| =--scope= =<SCOPE>= | Encryption scope name when =--encrypt= is set |
 
 ** =list=
 
@@ -158,6 +164,7 @@ Usage: =vissue show [OPTIONS] [ID]=
 | =--all= | Print =show= for every id, loading each project once |
 | =--json= | Emit a JSON object instead of text |
 | =--org= | Emit the heading's org text in full, nothing else. Use this to write the issue out as the specification someone works from |
+| =--secrets= | Decrypt and print active attached secrets (requires a matching age identity) |
 
 ** =update=
 
@@ -946,6 +953,231 @@ Usage: =vissue keys [OPTIONS]=
 |------+---------|
 | =--check= | Load the overlay and exit 1 on conflict |
 | =--occupancy= | Print taken chords |
+
+** =bottlenecks=
+
+Graph bottlenecks over open blockers: CPM critical path, Brandes betweenness centrality, and Tarjan articulation points
+
+Usage: =vissue bottlenecks [OPTIONS]=
+
+| Flag | Meaning |
+|------+---------|
+| =-p=, =--project= =<PROJECT>= | Only this project; every visible project when omitted |
+| =--json= | Machine-readable JSON report |
+
+** =metrics=
+
+Kanban and Little's Law flow metrics: cycle/lead time quantiles, rolling throughput, and WIP aging
+
+Usage: =vissue metrics [OPTIONS]=
+
+| Flag | Meaning |
+|------+---------|
+| =-p=, =--project= =<PROJECT>= | Only this project; every visible project when omitted |
+| =--window= =<WINDOW>= | Lookback window in days for throughput and completion quantiles =[default: 30]= |
+| =--json= | Machine-readable JSON report |
+
+** =query=
+
+Composable boolean query DSL over issues (AND/OR/NOT, parentheses, state:, priority:, tag:, project:, claimed:, blocked:, has:, age:)
+
+Usage: =vissue query [OPTIONS] <EXPR>=
+
+| Argument | Meaning |
+|----------+---------|
+| =<EXPR>= | Boolean query expression |
+
+| Flag | Meaning |
+|------+---------|
+| =-p=, =--project= =<PROJECT>= | Narrow to one project before evaluating |
+| =--limit= =<LIMIT>= | Cap the number of matching rows |
+| =--json= | Machine-readable JSON array of matching issue rows |
+
+** =init=
+
+Initialize an in-repo tracker under =.ljos/tickets= (or =--dir=) with append-only per-issue ledger mode and optional age encryption recipients
+
+Usage: =vissue init [OPTIONS]=
+
+| Flag | Meaning |
+|------+---------|
+| =-p=, =--project= =<PROJECT>= | Project name inside the tracker (defaults to git repo or directory name) |
+| =--dir= =<DIR>= | Explicit tracker directory path (defaults to =<repo>/.ljos/tickets=) |
+| =--recipient= =<AGE_PUBKEY>= | Enroll an =age1...= public recipient (repeatable) |
+| =--scope= =<SCOPE>= | Default encryption scope name (defaults to =default=) |
+| =--register= | Register a named route in =$VISSUE_CONFIG= / =~/.config/vissue/config.toml= |
+| =--no-keygen= | Do not auto-generate a local age identity key when none exists |
+| =--force= | Overwrite an existing =vissue.toml= |
+| =--json= | Machine-readable JSON output |
+
+** =seal=
+
+Convert an existing plaintext issue into a selectively encrypted ticket
+
+Usage: =vissue seal [OPTIONS] <ID>=
+
+| Argument | Meaning |
+|----------+---------|
+| =<ID>= | Issue id to encrypt |
+
+| Flag | Meaning |
+|------+---------|
+| =--scope= =<SCOPE>= | Encryption scope name (defaults to =[encryption].default_scope=) |
+
+** =unseal=
+
+Convert an encrypted ticket back into a plaintext org heading
+
+Usage: =vissue unseal [OPTIONS] <ID>=
+
+| Argument | Meaning |
+|----------+---------|
+| =<ID>= | Issue id to decrypt into plaintext |
+
+| Flag | Meaning |
+|------+---------|
+| =--drop-secrets= | Also remove any attached encrypted secrets (by default secrets stay encrypted) |
+
+** =secret=
+
+Manage append-only encrypted secrets and age encryption keys
+
+Usage: =vissue secret [OPTIONS] <COMMAND>=
+
+No flags of its own.
+
+** =secret keygen=
+
+Generate a local X25519 age identity (mode 0600) and optionally enroll it
+
+Usage: =vissue secret keygen [OPTIONS]=
+
+| Flag | Meaning |
+|------+---------|
+| =--out= =<OUT>= | Destination key file (defaults to =~/.config/vissue/age.key=) |
+| =--force= | Overwrite an existing key file |
+| =--enroll= | Enroll the generated public key in the active tracker's scope |
+| =--scope= =<SCOPE>= | Encryption scope name when =--enroll= is set =[default: default]= |
+| =--json= | Machine-readable JSON output |
+
+** =secret add=
+
+Append an immutable encrypted secret chunk to an issue (public-key only)
+
+Usage: =vissue secret add [OPTIONS] <ID> <LABEL>=
+
+| Argument | Meaning |
+|----------+---------|
+| =<ID>= | Issue id (plaintext or encrypted) |
+| =<LABEL>= | Logical secret label (e.g. =api-token=, =db-url=, =tls-cert=) |
+
+| Flag | Meaning |
+|------+---------|
+| =--value= =<VALUE>= | Inline secret string |
+| =--file= =<FILE>= | Read secret bytes from a file (=-= reads stdin) |
+| =--stdin= | Read secret bytes from standard input |
+| =--scope= =<SCOPE>= | Encryption scope name (defaults to =[encryption].default_scope=) |
+| =--content-type= =<CONTENT_TYPE>= | MIME content type |
+| =--json= | Machine-readable JSON output |
+
+** =secret list=
+
+List secret metadata attached to an issue (never prints secret values)
+
+Usage: =vissue secret list [OPTIONS] <ID>=
+
+| Argument | Meaning |
+|----------+---------|
+| =<ID>= | Issue id |
+
+| Flag | Meaning |
+|------+---------|
+| =--all= | Include superseded and revoked historical entries |
+| =--json= | Machine-readable JSON output |
+
+** =secret get=
+
+Decrypt and output one attached secret by label
+
+Usage: =vissue secret get [OPTIONS] <ID> <LABEL>=
+
+| Argument | Meaning |
+|----------+---------|
+| =<ID>= | Issue id |
+| =<LABEL>= | Secret label |
+
+| Flag | Meaning |
+|------+---------|
+| =--out= =<OUT>= | Write raw decrypted bytes to a file (mode 0600 on Unix) instead of stdout |
+| =--raw= | Emit raw bytes without a trailing newline |
+
+** =secret revoke=
+
+Append a signed revocation record for a secret label or record id
+
+Usage: =vissue secret revoke [OPTIONS] <ID> <TARGET>=
+
+| Argument | Meaning |
+|----------+---------|
+| =<ID>= | Issue id |
+| =<TARGET>= | Secret label or logical record id to revoke |
+
+| Flag | Meaning |
+|------+---------|
+| =--reason= =<REASON>= | Optional revocation reason |
+| =--json= | Machine-readable JSON output |
+
+** =secret rekey=
+
+Re-encrypt sealed chunks to the current recipient set (after key rotation)
+
+Usage: =vissue secret rekey [OPTIONS] [ID]=
+
+| Argument | Meaning |
+|----------+---------|
+| =[ID]= | Issue id to rekey (omit with =--all=) |
+
+| Flag | Meaning |
+|------+---------|
+| =--all= | Rekey every sealed issue across all projects |
+| =--scope= =<SCOPE>= | Target encryption scope (defaults to each issue's existing scope) |
+| =--dry-run= | Report what would be rekeyed without modifying files |
+| =--json= | Machine-readable JSON output |
+
+** =secret compact=
+
+Compact an issue's sealed history into minimal live chunks (explicit GC)
+
+Usage: =vissue secret compact [OPTIONS] <ID>=
+
+| Argument | Meaning |
+|----------+---------|
+| =<ID>= | Issue id to compact |
+
+| Flag | Meaning |
+|------+---------|
+| =--drop-revoked= | Drop revoked and superseded secret versions during compaction |
+| =--json= | Machine-readable JSON output |
+
+** =secret verify=
+
+Verify envelope structure, chunk size bounds, domain binding, and SHA-256 integrity
+
+Usage: =vissue secret verify [OPTIONS] [ID]=
+
+| Argument | Meaning |
+|----------+---------|
+| =[ID]= | Issue id to verify (omit with =--all= or =--project=) |
+
+| Flag | Meaning |
+|------+---------|
+| =-p=, =--project= =<PROJECT>= | Verify every sealed issue in this project |
+| =--all= | Verify every sealed issue across all projects |
+| =--json= | Machine-readable JSON output |
+
+** =secret help=
+
+Print this message or the help of the given subcommand(s)
 
 ** =help=
 
@@ -1894,6 +2126,36 @@ them, and prints the evidence for each -- including =deed:<accession>= when two
 issues cite one deed, which is a declared fact and scores with the edges rather
 than with the resemblances. Mixing the two would make the exact
 answer look like the ranked one.
+
+* In-repo trackers, selective encryption, and appendable secrets
+
+A repository can keep its own tracker inside =.ljos/tickets/= (or =.vissue/=)
+so issues travel with the code without a global vault. =vissue init= creates
+the layout, enables append-only per-issue ledger mode, writes =vissue.toml=
+with =[encryption]= recipient settings, and optionally registers a route in
+=~/.config/vissue/config.toml=. Pass =--in-repo= (or set =VISSUE_IN_REPO=1=)
+to force discovery of the enclosing repository's tracker even when
+=VISSUE_ROOT= is set.
+
+Plaintext tickets and encrypted tickets coexist in the same project:
+
+- =init= :: initialize an in-repo tracker under =.ljos/tickets/= (or =--dir=)
+  with append-only ledger mode and age recipients.
+- =create --encrypt [--scope SCOPE]= and =q --encrypt [--scope SCOPE]= :: mint
+  a selectively encrypted ticket stored only as immutable =.srec= chunks under
+  =issues/<id>.sealed/=, never written to plaintext =issues.org= or
+  =issues/<id>.org=.
+- =seal= :: convert an existing plaintext ticket into an encrypted ticket and
+  remove its plaintext working-tree copy.
+- =unseal= :: convert an encrypted ticket back to plaintext; attached secrets
+  stay encrypted unless =--drop-secrets= is passed.
+- =secret= :: manage local age keys and append-only encrypted secret chunks on
+  either plaintext or encrypted tickets (=keygen=, =add=, =list=, =get=,
+  =revoke=, =rekey=, =compact=, =verify=). Each append writes one or more new
+  immutable =.srec= files (chunked below 512 KiB) so git blob growth stays
+  linear in appended bytes and concurrent branches merge with zero binary
+  conflicts. =show --secrets= decrypts active attached secrets on demand;
+  normal =show= prints metadata and labels only.
 
 * Performance
 

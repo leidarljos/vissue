@@ -1,0 +1,17 @@
+# Org-Mode Issue Tracker (leidarljos)
+
+> Org-mode issue tracker with dependency graphs, votes, and consensus settlement.
+
+Repository: https://github.com/leidarljos/vissue
+Documentation: https://leidarljos.github.io/vissue/
+
+## Documentation
+
+- [Get started](https://leidarljos.github.io/vissue/getting-started.html)
+- [How-to](https://leidarljos.github.io/vissue/howto.html)
+- [Reference](https://leidarljos.github.io/vissue/reference.html)
+- [Explanation](https://leidarljos.github.io/vissue/explanation.html)
+
+## Optional
+
+- [Full technical overview](https://leidarljos.github.io/vissue/llms-full.txt)

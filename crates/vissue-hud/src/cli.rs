@@ -229,7 +229,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn run_with_bounces_off_a_live_summon_socket() {
-        use std::io::Read;
         use std::os::unix::net::UnixListener;
 
         let _guard = crate::env_lock();
@@ -243,14 +242,16 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             loop {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Ok((stream, _)) = listener.accept() else {
                     break;
                 };
-                let mut buf = String::new();
-                let _ = stream.read_to_string(&mut buf);
-                if !buf.is_empty() {
-                    let _ = tx.send(buf);
-                    break;
+                let mut reader = std::io::BufReader::new(stream);
+                if let Ok((payload, framing)) = vissue_control::frame::read_message(&mut reader) {
+                    assert_eq!(framing, vissue_control::frame::Framing::Capnp);
+                    if let Ok((verb, _)) = vissue_control::wire::decode_summon_capnp(&payload) {
+                        let _ = tx.send(verb);
+                        break;
+                    }
                 }
             }
         });
@@ -267,10 +268,10 @@ mod tests {
         })
         .unwrap();
         assert_eq!(code, 0);
-        let line = rx
+        let verb = rx
             .recv_timeout(std::time::Duration::from_secs(2))
-            .expect("summon line");
-        assert!(line.starts_with("toggle"), "{line}");
+            .expect("summon verb");
+        assert_eq!(verb, vissue_control::wire::SummonVerb::Toggle);
         vissue_core::process_env::clear_override(crate::summon::SOCKET_ENV);
         let _ = std::fs::remove_dir_all(&dir);
     }
