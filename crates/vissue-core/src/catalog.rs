@@ -670,8 +670,30 @@ fn issue_row(rec: &IssueRec, known: &HashSet<&str>) -> IssueRow {
     }
 }
 
+fn issues_org_from_rec_path(path: &std::path::Path) -> std::path::PathBuf {
+    if path.file_name().and_then(|s| s.to_str()) == Some("issues.org") {
+        return path.to_path_buf();
+    }
+    if let Some(issues_dir) = path.parent()
+        && issues_dir.file_name().and_then(|s| s.to_str()) == Some("issues")
+        && let Some(project_dir) = issues_dir.parent()
+    {
+        return project_dir.join("issues.org");
+    }
+    path.to_path_buf()
+}
+
 fn issue_detail(rec: &IssueRec, corpus: &[IssueRec]) -> IssueDetail {
     let known: HashSet<&str> = corpus.iter().map(|r| r.heading.id.as_str()).collect();
+    let issues_org = issues_org_from_rec_path(&rec.path);
+    let sealed = crate::sealed::summary_for_issue(
+        &issues_org,
+        &rec.project,
+        &rec.heading.id,
+        !rec.path.is_dir(),
+    )
+    .ok()
+    .flatten();
     IssueDetail {
         id: rec.heading.id.clone(),
         project: rec.project.clone(),
@@ -708,6 +730,7 @@ fn issue_detail(rec: &IssueRec, corpus: &[IssueRec]) -> IssueDetail {
                 raw: e.raw.clone(),
             })
             .collect(),
+        sealed,
     }
 }
 
@@ -720,6 +743,37 @@ fn issue_detail(rec: &IssueRec, corpus: &[IssueRec]) -> IssueDetail {
 ///
 /// Returns an error if the heading's file cannot be read.
 pub fn excerpt_from(rec: &IssueRec) -> Result<Excerpt> {
+    if rec.path.is_dir() {
+        if crate::sealed::is_locked_placeholder(&rec.heading) {
+            return Ok(Excerpt {
+                id: rec.heading.id.clone(),
+                file: rec.path.display().to_string(),
+                line_start: rec.heading.line_start,
+                line_end: rec.heading.line_end,
+                text: format!("[sealed: {} ({})]\n", rec.heading.id, rec.heading.title),
+                suppressed: true,
+                warning: None,
+            });
+        }
+        let rendered = rec.heading.render();
+        let lines: Vec<&str> = rendered.lines().collect();
+        let end = lines.len().min(BODY_EXCERPT_MAX_LINES);
+        let mut text = lines[..end].join("\n");
+        if text.len() > BODY_EXCERPT_MAX_CHARS {
+            text.truncate(BODY_EXCERPT_MAX_CHARS);
+            text.push_str("\n...");
+        }
+        let warning = secret_warning(&rec.heading.id, &text);
+        return Ok(Excerpt {
+            id: rec.heading.id.clone(),
+            file: rec.path.display().to_string(),
+            line_start: 1,
+            line_end: lines.len(),
+            text,
+            suppressed: false,
+            warning,
+        });
+    }
     let content = fs::read_to_string(&rec.path)?;
     let lines: Vec<&str> = content.lines().collect();
     let from = rec.heading.line_start.saturating_sub(1).min(lines.len());
@@ -761,6 +815,18 @@ pub fn excerpt_from(rec: &IssueRec) -> Result<Excerpt> {
 ///
 /// Returns an error if the heading's file cannot be read.
 pub fn org_text_from(rec: &IssueRec) -> Result<String> {
+    if rec.path.is_dir() {
+        if crate::sealed::is_locked_placeholder(&rec.heading) {
+            return Err(anyhow::anyhow!(
+                "{} is an encrypted ticket and cannot be read as org without a matching age identity",
+                rec.heading.id
+            )
+            .into());
+        }
+        let text = rec.heading.render();
+        emit_secret_warning(&rec.heading.id, &text);
+        return Ok(text);
+    }
     let content = fs::read_to_string(&rec.path)?;
     let lines: Vec<&str> = content.lines().collect();
     let from = rec.heading.line_start.saturating_sub(1).min(lines.len());

@@ -128,6 +128,12 @@ pub struct CreateOpts<'a> {
     /// Keep this id instead of minting one. It must be `{project}-` plus a
     /// suffix of `0-9a-z`, and it must be free in this file and in the twins.
     pub id: Option<&'a str>,
+    /// Store the new issue encrypted under `issues/<id>.sealed/` rather than
+    /// in plaintext `issues.org` / `issues/<id>.org`.
+    pub encrypt: bool,
+    /// Encryption scope name when `encrypt` is set (defaults to
+    /// `[encryption].default_scope`).
+    pub scope: Option<&'a str>,
 }
 
 /// Append a new TODO issue to the project's file and return the status text.
@@ -162,6 +168,21 @@ pub fn create(layout: &Layout, project: &str, title: &str, opts: CreateOpts<'_>)
     }
     let project = resolve_existing_project_case(layout, project)?;
     let cfg = VissueConfig::load(layout)?;
+    let seal_scope = if opts.encrypt {
+        let chosen = opts
+            .scope
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&cfg.encryption.default_scope)
+            .to_string();
+        // Validate scope recipients up front so we fail before touching files.
+        crate::sealed::resolve_recipients(layout, &chosen)?;
+        Some(chosen)
+    } else if opts.scope.is_some() {
+        return Err(anyhow!("--scope requires --encrypt").into());
+    } else {
+        None
+    };
     let path = layout.project_issues_path(&project);
     let (spec, named) = match IssueDoc::parse_file(&project, &path) {
         Ok(doc) => (doc.priority_spec(), doc.priorities_are_named()),
@@ -292,10 +313,22 @@ pub fn create(layout: &Layout, project: &str, title: &str, opts: CreateOpts<'_>)
             line_start: 0,
             line_end: 0,
         });
+        if let Some(ref scope) = seal_scope {
+            doc.mark_sealed(&id, scope);
+            if !path.exists() {
+                let empty = IssueDoc::empty(&project, path.clone());
+                crate::store::replace_file_atomically(&path, &empty.render_string())?;
+            }
+        }
         doc.write()?;
 
         if opts.quiet {
             Ok(format!("{id}\n"))
+        } else if let Some(ref scope) = seal_scope {
+            Ok(format!(
+                "{id}  TODO  [#{priority}]  {title}  [sealed:{scope}]\nsealed: {}\n",
+                crate::sealed::sealed_dir(&path, &id).display()
+            ))
         } else {
             Ok(format!(
                 "{id}  TODO  [#{priority}]  {title}\nfile: {}\n",
@@ -316,6 +349,9 @@ fn create_in_inbox(
     title: &str,
     opts: &CreateOpts<'_>,
 ) -> Result<String> {
+    if opts.encrypt || opts.scope.is_some() {
+        return Err(anyhow!("--encrypt is not supported for projected board inboxes").into());
+    }
     let project = board.project.as_str();
     let inbox_path = layout.root().join(inbox);
     let mirror_path = layout.root().join(&board.mirror);
@@ -537,6 +573,7 @@ pub fn retag(layout: &Layout, id: &str, add: &[String], remove: &[String]) -> Re
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
     with_issues_lock(&path, || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
+        doc.ensure_writable(id)?;
         let h = doc
             .headings
             .iter_mut()
@@ -735,6 +772,7 @@ pub fn update_as_pred(
             None
         };
         let mut doc = IssueDoc::parse_file(&project, &path)?;
+        doc.ensure_writable(id)?;
         let spec = doc.priority_spec();
         let keywords = doc.keywords.clone();
         let h = doc
@@ -1226,6 +1264,7 @@ pub fn resolve_terminal(layout: &Layout, id: &str, state: &str) -> Result<String
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
     let from = with_issues_lock(&path, || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
+        doc.ensure_writable(id)?;
         let h = doc
             .headings
             .iter_mut()
@@ -1293,6 +1332,7 @@ pub fn claim_as(layout: &Layout, id: &str, force: bool, identity: &str) -> Resul
 
     let report = with_issues_lock(&path, || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
+        doc.ensure_writable(id)?;
         let h = doc
             .headings
             .iter_mut()
@@ -1581,6 +1621,7 @@ pub fn note(layout: &Layout, id: &str, text: &str) -> Result<String> {
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
     with_issues_lock(&path, || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
+        doc.ensure_writable(id)?;
         let h = doc
             .headings
             .iter_mut()
@@ -1629,6 +1670,7 @@ pub fn append_body_as(layout: &Layout, id: &str, text: &str, identity: &str) -> 
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
     with_issues_lock(&path, || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
+        doc.ensure_writable(id)?;
         let h = doc
             .headings
             .iter_mut()
@@ -1734,6 +1776,7 @@ pub fn vote_with(
     }
     with_issues_lock(&path, || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
+        doc.ensure_writable(id)?;
         let h = doc
             .headings
             .iter_mut()
@@ -1780,6 +1823,7 @@ pub fn withdraw(layout: &Layout, id: &str, identity: &str) -> Result<String> {
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
     let withdrawn = with_issues_lock(&path, || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
+        doc.ensure_writable(id)?;
         let h = doc
             .headings
             .iter_mut()
@@ -2069,6 +2113,7 @@ pub fn deed(layout: &Layout, id: &str, add: &[String], remove: &[String]) -> Res
     }
     with_issues_lock(&path, || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
+        doc.ensure_writable(id)?;
         let h = doc
             .headings
             .iter_mut()
@@ -2293,6 +2338,14 @@ pub fn refile_to(
     }
     with_issues_locks(&[&src_path, &target_path], || {
         let mut src_doc = IssueDoc::parse_file(&src_project, &src_path)?;
+        src_doc.ensure_writable(id)?;
+        if crate::sealed::sealed_dir(&src_path, id).is_dir() {
+            return Err(anyhow!(
+                "cannot refile {id}: sealed chunks under {} bind project metadata; unseal or export secrets first",
+                crate::sealed::sealed_dir(&src_path, id).display()
+            )
+            .into());
+        }
         let heading = src_doc
             .remove(id)
             .ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
@@ -2381,6 +2434,10 @@ pub fn reject(layout: &Layout, src: &str, opts: RejectOpts<'_>) -> Result<String
     let (dst_id, old_state, new_state) = with_issues_locks(&lock_refs, || {
         if src_path == dst_path {
             let mut doc = IssueDoc::parse_file(&src_project, &src_path)?;
+            doc.ensure_writable(src)?;
+            if let Some(to) = opts.to {
+                doc.ensure_writable(to)?;
+            }
             let dst_id = if creating {
                 push_successor(
                     &mut doc,
@@ -2401,7 +2458,11 @@ pub fn reject(layout: &Layout, src: &str, opts: RejectOpts<'_>) -> Result<String
             Ok((dst_id, old_state, new_state))
         } else {
             let mut src_doc = IssueDoc::parse_file(&src_project, &src_path)?;
+            src_doc.ensure_writable(src)?;
             let mut dst_doc = IssueDoc::parse_file(&dst_project, &dst_path)?;
+            if let Some(to) = opts.to {
+                dst_doc.ensure_writable(to)?;
+            }
             let dst_id = if creating {
                 push_successor(
                     &mut dst_doc,
@@ -2591,6 +2652,9 @@ pub fn normalize(layout: &Layout, project: Option<&str>, dry_run: bool) -> Resul
             let mut doc = IssueDoc::parse_file(&project, &path)?;
             let mut moved = 0usize;
             for h in &mut doc.headings {
+                if doc.locked_sealed_ids.contains(&h.id) {
+                    continue;
+                }
                 moved += crate::props::settle(&mut h.org_tags, &mut h.properties);
             }
             let after = doc.render_string();

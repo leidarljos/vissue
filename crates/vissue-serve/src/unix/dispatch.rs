@@ -590,6 +590,7 @@ fn dispatch_create(
             extra_id_paths: &[],
             extra_ids: &[],
             id: None,
+            ..Default::default()
         },
     )
     .map_err(map_core)?;

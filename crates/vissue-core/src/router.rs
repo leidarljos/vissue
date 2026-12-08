@@ -508,6 +508,11 @@ impl Router {
         {
             return Ok(Some(key));
         }
+        if let Ok(cfg) = crate::config::VissueConfig::load(&self.default)
+            && let Some(default_project) = cfg.default_project
+        {
+            return Ok(Some(self.pass_directory_name(default_project)?));
+        }
         Ok(None)
     }
 
@@ -607,6 +612,63 @@ fn user_config_path() -> Option<PathBuf> {
                 .map(|h| PathBuf::from(h).join(".config"))
         })?;
     Some(base.join("vissue/config.toml"))
+}
+
+/// Register `[layouts.<slug>]` and `[routes].<project> = "<slug>"` in the
+/// user's `vissue` config file (`$VISSUE_CONFIG` or `~/.config/vissue/config.toml`),
+/// preserving any existing `root`, layouts, and routes.
+///
+/// # Errors
+///
+/// Returns an error if the config path cannot be resolved, an existing file
+/// cannot be parsed as TOML, or the updated file cannot be written.
+pub fn register_layout_route(
+    slug: &str,
+    tracker_root: &Path,
+    prefix: &str,
+    project: &str,
+) -> Result<PathBuf> {
+    let path = user_config_path()
+        .ok_or_else(|| anyhow!("cannot resolve vissue config path (HOME/XDG_CONFIG_HOME unset)"))?;
+    let abs_root = tracker_root
+        .canonicalize()
+        .unwrap_or_else(|_| tracker_root.to_path_buf());
+    let mut table: toml::Table = if path.exists() {
+        let raw = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+        toml::from_str(&raw).with_context(|| format!("parse {}", path.display()))?
+    } else {
+        toml::Table::new()
+    };
+    let layouts = table
+        .entry("layouts")
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        .as_table_mut()
+        .ok_or_else(|| anyhow!("{}: `layouts` is not a TOML table", path.display()))?;
+    let mut spec = toml::Table::new();
+    spec.insert(
+        "root".to_string(),
+        toml::Value::String(abs_root.display().to_string()),
+    );
+    spec.insert(
+        "prefix".to_string(),
+        toml::Value::String(prefix.to_string()),
+    );
+    layouts.insert(slug.to_string(), toml::Value::Table(spec));
+
+    let routes = table
+        .entry("routes")
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        .as_table_mut()
+        .ok_or_else(|| anyhow!("{}: `routes` is not a TOML table", path.display()))?;
+    routes.insert(project.to_string(), toml::Value::String(slug.to_string()));
+
+    let rendered =
+        toml::to_string_pretty(&table).with_context(|| format!("encode {}", path.display()))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    }
+    store::replace_file_atomically(&path, &rendered)?;
+    Ok(path)
 }
 
 fn expand_path(raw: &str) -> Result<PathBuf> {

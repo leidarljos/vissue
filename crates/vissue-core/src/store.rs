@@ -5,7 +5,7 @@ use anyhow::{Context, anyhow};
 
 use crate::error::Result;
 use fs2::FileExt;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -237,6 +237,13 @@ pub struct IssueDoc {
     /// Per-issue file for each id when this document was folded from a
     /// ledger. Empty when the headings were parsed from `issues.org`.
     pub(crate) ledger_files: BTreeMap<String, PathBuf>,
+    /// Issue ids backed by encrypted `.sealed/` directories (never written to
+    /// plaintext `issues.org` or per-issue `.org` files).
+    pub(crate) sealed_ids: BTreeSet<String>,
+    /// Encryption scope name for each id in [`Self::sealed_ids`].
+    pub(crate) sealed_scopes: BTreeMap<String, String>,
+    /// Subset of [`Self::sealed_ids`] that could not be decrypted locally.
+    pub(crate) locked_sealed_ids: BTreeSet<String>,
 }
 
 impl IssueDoc {
@@ -252,7 +259,56 @@ impl IssueDoc {
             headings: Vec::new(),
             after: Vec::new(),
             ledger_files: BTreeMap::new(),
+            sealed_ids: BTreeSet::new(),
+            sealed_scopes: BTreeMap::new(),
+            locked_sealed_ids: BTreeSet::new(),
         }
+    }
+
+    /// True when `id` is stored as an encrypted ticket under `issues/<id>.sealed/`.
+    #[must_use]
+    pub fn is_sealed(&self, id: &str) -> bool {
+        self.sealed_ids.contains(id)
+    }
+
+    /// True when `id` is an encrypted ticket that could not be decrypted with
+    /// the local identities.
+    #[must_use]
+    pub fn is_locked_sealed(&self, id: &str) -> bool {
+        self.locked_sealed_ids.contains(id)
+    }
+
+    /// Configured encryption scope name for an encrypted ticket, if known.
+    #[must_use]
+    pub fn sealed_scope(&self, id: &str) -> Option<&str> {
+        self.sealed_scopes.get(id).map(String::as_str)
+    }
+
+    pub(crate) fn mark_sealed(&mut self, id: &str, scope: &str) {
+        self.sealed_ids.insert(id.to_string());
+        self.sealed_scopes.insert(id.to_string(), scope.to_string());
+        self.locked_sealed_ids.remove(id);
+    }
+
+    /// Refuse mutations to an encrypted ticket when no decryption key is loaded.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `id` is locked.
+    pub(crate) fn ensure_writable(&self, id: &str) -> Result<()> {
+        if self.locked_sealed_ids.contains(id) {
+            let scope = self
+                .sealed_scopes
+                .get(id)
+                .map(String::as_str)
+                .unwrap_or("default");
+            return Err(anyhow!(
+                "{id} is an encrypted ticket (scope={scope}) and no matching age identity is available; \
+                 set VISSUE_AGE_IDENTITY or install ~/.config/vissue/age.key"
+            )
+            .into());
+        }
+        Ok(())
     }
 
     /// File a reader should open for `id`.
@@ -276,12 +332,29 @@ impl IssueDoc {
         if crate::ledger::is_ledger(path) {
             return crate::ledger::load(project, path);
         }
-        if !path.exists() {
-            return Ok(Self::empty(project, path.to_path_buf()));
+        let mut doc = if !path.exists() {
+            Self::empty(project, path.to_path_buf())
+        } else {
+            let content =
+                fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+            Self::parse(project, path.to_path_buf(), &content)?
+        };
+        let plaintext_ids: BTreeSet<String> = doc.headings.iter().map(|h| h.id.clone()).collect();
+        let before = doc.headings.len();
+        crate::ledger::load_sealed_headings(
+            project,
+            path,
+            &plaintext_ids,
+            &mut doc.headings,
+            &mut doc.ledger_files,
+            &mut doc.sealed_ids,
+            &mut doc.sealed_scopes,
+            &mut doc.locked_sealed_ids,
+        )?;
+        if doc.headings.len() > before {
+            doc.after.resize(doc.headings.len(), String::new());
         }
-        let content =
-            fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-        Self::parse(project, path.to_path_buf(), &content)
+        Ok(doc)
     }
 
     /// Parse `content` as an `issues.org` for `project`.
@@ -379,6 +452,9 @@ impl IssueDoc {
             headings,
             after,
             ledger_files: BTreeMap::new(),
+            sealed_ids: BTreeSet::new(),
+            sealed_scopes: BTreeMap::new(),
+            locked_sealed_ids: BTreeSet::new(),
         })
     }
 
@@ -393,6 +469,9 @@ impl IssueDoc {
         out.push_str(preamble.trim_end());
         out.push_str("\n\n");
         for (i, h) in self.headings.iter().enumerate() {
+            if self.sealed_ids.contains(&h.id) {
+                continue;
+            }
             out.push_str(&h.render());
             out.push('\n');
             if let Some(extra) = self.after.get(i)
@@ -514,6 +593,9 @@ impl IssueDoc {
         out.push_str(preamble.trim_end());
         out.push_str("\n\n");
         for (i, h) in self.headings.iter().enumerate() {
+            if self.sealed_ids.contains(&h.id) {
+                continue;
+            }
             if let Some(&stat) = overrides.get(&i) {
                 let mut cloned = h.clone();
                 cloned.statistics = Some(stat.to_string());
@@ -550,6 +632,13 @@ impl IssueDoc {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
         }
+        let plaintext_ids: BTreeSet<String> = self
+            .headings
+            .iter()
+            .filter(|h| !self.sealed_ids.contains(&h.id))
+            .map(|h| h.id.clone())
+            .collect();
+        crate::ledger::commit_sealed_tickets(self, &plaintext_ids)?;
         let updates = self.compute_statistics_updates();
         let out = self.render_string_with_overrides(&updates);
         // A shared temporary name races: a peer renames it out from under this
@@ -650,6 +739,10 @@ impl IssueDoc {
     pub fn remove(&mut self, id: &str) -> Option<IssueHeading> {
         let idx = self.headings.iter().position(|h| h.id == id)?;
         let heading = self.headings.remove(idx);
+        self.sealed_ids.remove(id);
+        self.sealed_scopes.remove(id);
+        self.locked_sealed_ids.remove(id);
+        self.ledger_files.remove(id);
         let extra = if idx < self.after.len() {
             self.after.remove(idx)
         } else {
@@ -1296,6 +1389,13 @@ pub fn find_org_ids(
             }
         }
     }
+    if found.len() < wanted.len() {
+        for id in crate::sealed::list_sealed_ids_under(&dir)? {
+            if wanted.contains(&id) {
+                found.insert(id);
+            }
+        }
+    }
     Ok(found)
 }
 
@@ -1331,6 +1431,7 @@ pub fn collect_org_ids(layout: &Layout) -> Result<std::collections::HashSet<Stri
             }
         }
     }
+    ids.extend(crate::sealed::list_sealed_ids_under(&dir)?);
     Ok(ids)
 }
 
@@ -1755,6 +1856,9 @@ mod tests {
             headings: vec![sample_heading()],
             after: vec![String::new()],
             ledger_files: BTreeMap::new(),
+            sealed_ids: BTreeSet::new(),
+            sealed_scopes: BTreeMap::new(),
+            locked_sealed_ids: BTreeSet::new(),
         }
         .write()
         .unwrap();

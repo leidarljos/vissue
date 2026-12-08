@@ -18,6 +18,12 @@ use std::path::{Path, PathBuf};
 /// Directory under the root that holds one subdirectory per project.
 pub const DEFAULT_PREFIX: &str = "Software";
 
+/// Standard in-repo tracker directory inside a project repository.
+pub const IN_REPO_DIR: &str = ".ljos/tickets";
+
+/// Alternative in-repo tracker directory inside a project repository.
+pub const ALT_IN_REPO_DIR: &str = ".vissue";
+
 /// Where the tracker lives: a root directory and the project prefix inside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
@@ -47,28 +53,62 @@ impl Layout {
     }
 
     /// Resolve from explicit arguments, falling back to the environment, the
-    /// directory the caller stands in, the seat's own file, and finally the
-    /// compiled defaults. The order is the caller, then the environment, then
-    /// the working directory when that is a tracker, then the seat file.
+    /// directory the caller stands in, an in-repo tracker (`.ljos/tickets` or
+    /// `.vissue`), the seat's own file, and finally the compiled defaults.
     ///
     /// # Errors
     ///
-    /// Returns an error if the current directory cannot be resolved, or if
-    /// `<root>/vissue.toml` exists but cannot be read or parsed.
+    /// Returns an error if the current directory cannot be resolved, if
+    /// `VISSUE_IN_REPO`/`LJOS_IN_REPO` is set and no in-repo tracker exists,
+    /// or if `<root>/vissue.toml` exists but cannot be read or parsed.
     pub fn resolve(root: Option<&Path>, prefix: Option<&str>) -> Result<Self> {
+        Self::resolve_with_in_repo(root, prefix, env_in_repo())
+    }
+
+    /// Resolve a tracker layout with an explicit `--in-repo` toggle.
+    ///
+    /// When `in_repo` is true and `root` is `None`, walks up from the current
+    /// directory (stopping at the git work-tree top) for `.ljos/tickets/vissue.toml`
+    /// or `.vissue/vissue.toml`, overriding `ISSUE_ROOT` / `VISSUE_ROOT`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the current directory cannot be resolved, if
+    /// `in_repo` is true and no in-repo tracker is found, or if `<root>/vissue.toml`
+    /// exists but cannot be read or parsed.
+    pub fn resolve_with_in_repo(
+        root: Option<&Path>,
+        prefix: Option<&str>,
+        in_repo: bool,
+    ) -> Result<Self> {
         let here = std::env::current_dir().context("resolve current directory as root")?;
         let home = home();
         let named = root.map(|r| expand_home(r, home.as_deref()));
-        let (root, guessed) = choose_root(
-            named.as_deref(),
-            std::env::var_os("ISSUE_ROOT")
-                .or_else(|| std::env::var_os("VISSUE_ROOT"))
-                .filter(|raw| !raw.is_empty())
-                .map(|raw| expand_home(Path::new(&raw), home.as_deref())),
-            &here,
-            here.join("vissue.toml").is_file(),
-            SeatConfig::path().as_deref().and_then(SeatConfig::read),
-        );
+        let discovered = Self::discover_in_repo(&here);
+        let (root, guessed) = if named.is_none() && in_repo {
+            let Some(found) = discovered else {
+                return Err(anyhow::anyhow!(
+                    "no in-repo tracker found walking up from {} (expected {}/vissue.toml or {}/vissue.toml); run `vissue init --in-repo`",
+                    here.display(),
+                    IN_REPO_DIR,
+                    ALT_IN_REPO_DIR
+                )
+                .into());
+            };
+            (found, false)
+        } else {
+            choose_root_with_in_repo(
+                named.as_deref(),
+                std::env::var_os("ISSUE_ROOT")
+                    .or_else(|| std::env::var_os("VISSUE_ROOT"))
+                    .filter(|raw| !raw.is_empty())
+                    .map(|raw| expand_home(Path::new(&raw), home.as_deref())),
+                &here,
+                here.join("vissue.toml").is_file(),
+                discovered,
+                SeatConfig::path().as_deref().and_then(SeatConfig::read),
+            )
+        };
         let prefix = match prefix {
             Some(p) if !p.is_empty() => p.to_string(),
             _ => match std::env::var("VISSUE_PREFIX") {
@@ -81,6 +121,31 @@ impl Layout {
         let mut layout = Self::new(root, prefix);
         layout.guessed = guessed;
         Ok(layout)
+    }
+
+    /// Walk up from `start` stopping at the git repository boundary (`.git`),
+    /// returning `<dir>/.ljos/tickets` or `<dir>/.vissue` when it holds a
+    /// `vissue.toml`.
+    #[must_use]
+    pub fn discover_in_repo(start: &Path) -> Option<PathBuf> {
+        let mut dir = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
+        if dir.is_file() {
+            dir = dir.parent()?.to_path_buf();
+        }
+        loop {
+            let primary = dir.join(IN_REPO_DIR);
+            if primary.join("vissue.toml").is_file() {
+                return Some(primary);
+            }
+            let alt = dir.join(ALT_IN_REPO_DIR);
+            if alt.join("vissue.toml").is_file() {
+                return Some(alt);
+            }
+            if dir.join(".git").exists() {
+                return None;
+            }
+            dir = dir.parent()?.to_path_buf();
+        }
     }
 
     /// Refuse a guessed root that holds no tracker; a named root is trusted.
@@ -140,14 +205,43 @@ impl Layout {
     }
 }
 
+/// Whether `VISSUE_IN_REPO` or `LJOS_IN_REPO` opts into in-repo discovery.
+pub fn env_in_repo() -> bool {
+    for key in ["VISSUE_IN_REPO", "LJOS_IN_REPO"] {
+        if let Ok(val) = crate::process_env::var(key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty()
+                && trimmed != "0"
+                && !trimmed.eq_ignore_ascii_case("false")
+                && !trimmed.eq_ignore_ascii_case("no")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Which root the tracker is, and whether it was a guess (the working
 /// directory for want of anything better), which [`Layout::require_tracker`]
 /// refuses when empty.
+#[cfg_attr(not(test), allow(dead_code))]
 fn choose_root(
     named: Option<&Path>,
     from_env: Option<PathBuf>,
     here: &Path,
     here_is_a_tracker: bool,
+    seat: Option<PathBuf>,
+) -> (PathBuf, bool) {
+    choose_root_with_in_repo(named, from_env, here, here_is_a_tracker, None, seat)
+}
+
+fn choose_root_with_in_repo(
+    named: Option<&Path>,
+    from_env: Option<PathBuf>,
+    here: &Path,
+    here_is_a_tracker: bool,
+    in_repo: Option<PathBuf>,
     seat: Option<PathBuf>,
 ) -> (PathBuf, bool) {
     if let Some(root) = named {
@@ -160,6 +254,9 @@ fn choose_root(
     // the caller is the more specific of the two.
     if here_is_a_tracker {
         return (here.to_path_buf(), false);
+    }
+    if let Some(root) = in_repo {
+        return (root, false);
     }
     match seat {
         Some(root) => (root, false),
@@ -250,9 +347,11 @@ pub fn layout_at(root: &Path) -> Result<Layout> {
 #[serde(default)]
 struct RootConfig {
     prefix: Option<String>,
+    default_project: Option<String>,
     agent: Option<String>,
     issues: IssuesOverride,
     consensus: ConsensusOverride,
+    encryption: EncryptionOverride,
 }
 
 impl RootConfig {
@@ -472,13 +571,97 @@ impl ConsensusOverride {
     }
 }
 
+/// Recipients and options for one encryption scope (`[encryption.scopes.<name>]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ScopeConfig {
+    /// `age1...` X25519 recipient public keys.
+    pub recipients: Vec<String>,
+    /// Optional path to a recipients file (one `age1...` per line, relative to
+    /// tracker root or absolute).
+    pub recipients_file: Option<String>,
+}
+
+/// Selective per-ticket encryption and appendable secrets configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncryptionSection {
+    /// Default scope name when `--scope` is omitted. Defaults to `"default"`.
+    pub default_scope: String,
+    /// Maximum plaintext bytes per chunk before splitting into multi-part
+    /// `.srec` files. Defaults to 131,072 (128 KiB).
+    pub max_chunk_bytes: usize,
+    /// Padding quantum in bytes for inner payload size bucketing (`0` disables).
+    /// Defaults to 256 bytes.
+    pub pad_quantum: usize,
+    /// Named recipient scopes (`[encryption.scopes.<name>]`).
+    pub scopes: BTreeMap<String, ScopeConfig>,
+}
+
+impl Default for EncryptionSection {
+    fn default() -> Self {
+        Self {
+            default_scope: "default".to_string(),
+            max_chunk_bytes: 131_072,
+            pad_quantum: 256,
+            scopes: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct EncryptionOverride {
+    default_scope: Option<String>,
+    max_chunk_bytes: Option<usize>,
+    pad_quantum: Option<usize>,
+    scopes: BTreeMap<String, ScopeConfig>,
+}
+
+impl EncryptionOverride {
+    fn apply_to(&self, base: &mut EncryptionSection, whence: &Path) -> Result<()> {
+        if let Some(scope) = &self.default_scope {
+            let trimmed = scope.trim();
+            if trimmed.is_empty() {
+                return Err(anyhow::anyhow!(
+                    "{}: encryption.default_scope cannot be empty",
+                    whence.display()
+                )
+                .into());
+            }
+            base.default_scope = trimmed.to_string();
+        }
+        if let Some(bytes) = self.max_chunk_bytes {
+            if bytes < 1024 {
+                return Err(anyhow::anyhow!(
+                    "{}: encryption.max_chunk_bytes is {bytes}, which must be at least 1024",
+                    whence.display()
+                )
+                .into());
+            }
+            base.max_chunk_bytes = bytes;
+        }
+        if let Some(quantum) = self.pad_quantum {
+            base.pad_quantum = quantum;
+        }
+        for (name, scope) in &self.scopes {
+            base.scopes.insert(name.clone(), scope.clone());
+        }
+        Ok(())
+    }
+}
+
 /// Effective configuration for one layout.
 #[derive(Debug, Clone, Default)]
 pub struct VissueConfig {
+    /// Optional default project name declared by `<root>/vissue.toml`, used
+    /// by in-repo trackers when `--project` is omitted.
+    pub default_project: Option<String>,
     /// Knobs that shape newly created issues and hygiene thresholds.
     pub issues: IssuesSection,
     /// Who listens to whom when a consensus is computed.
     pub consensus: ConsensusSection,
+    /// Selective per-ticket encryption and appendable secrets settings.
+    pub encryption: EncryptionSection,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -486,6 +669,7 @@ pub struct VissueConfig {
 struct PrefixConfigFile {
     issues: IssuesOverride,
     consensus: ConsensusOverride,
+    encryption: EncryptionOverride,
 }
 
 impl VissueConfig {
@@ -500,10 +684,18 @@ impl VissueConfig {
     pub fn load(layout: &Layout) -> Result<Self> {
         let mut issues = IssuesSection::default();
         let mut consensus = ConsensusSection::default();
+        let mut encryption = EncryptionSection::default();
         let root_path = layout.root().join("vissue.toml");
         let root = RootConfig::load(layout.root())?;
+        let default_project = root
+            .default_project
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         root.issues.apply_to(&mut issues);
         root.consensus.apply_to(&mut consensus, &root_path)?;
+        root.encryption.apply_to(&mut encryption, &root_path)?;
         let path = layout.projects_dir().join("issues.config.toml");
         if path.exists() {
             let raw =
@@ -512,8 +704,14 @@ impl VissueConfig {
                 toml::from_str(&raw).with_context(|| format!("parse {}", path.display()))?;
             parsed.issues.apply_to(&mut issues);
             parsed.consensus.apply_to(&mut consensus, &path)?;
+            parsed.encryption.apply_to(&mut encryption, &path)?;
         }
-        Ok(Self { issues, consensus })
+        Ok(Self {
+            default_project,
+            issues,
+            consensus,
+            encryption,
+        })
     }
 }
 
@@ -1258,5 +1456,83 @@ mod tests {
         );
         assert!(matching_project(&layout, "other").unwrap().is_none());
         assert!(matching_project(&layout, "").unwrap().is_none());
+    }
+
+    #[test]
+    fn discover_in_repo_walks_to_git_root_and_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        let outer = dir.path().join("outer");
+        let repo = outer.join("repo");
+        let nested = repo.join("crates/core/src");
+        fs::create_dir_all(&nested).unwrap();
+        // A tracker outside the git repo must NOT be discovered from inside the repo.
+        fs::create_dir_all(outer.join(".ljos/tickets")).unwrap();
+        fs::write(
+            outer.join(".ljos/tickets/vissue.toml"),
+            "prefix = \"projects\"\n",
+        )
+        .unwrap();
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        assert!(
+            Layout::discover_in_repo(&nested).is_none(),
+            "discovery must stop at .git boundary"
+        );
+
+        // An alt .vissue tracker inside the repo is discovered.
+        fs::create_dir_all(repo.join(".vissue")).unwrap();
+        fs::write(repo.join(".vissue/vissue.toml"), "prefix = \"projects\"\n").unwrap();
+        assert_eq!(
+            Layout::discover_in_repo(&nested)
+                .unwrap()
+                .canonicalize()
+                .unwrap(),
+            repo.join(".vissue").canonicalize().unwrap()
+        );
+
+        // Primary .ljos/tickets takes precedence over .vissue.
+        fs::create_dir_all(repo.join(".ljos/tickets")).unwrap();
+        fs::write(
+            repo.join(".ljos/tickets/vissue.toml"),
+            "prefix = \"projects\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            Layout::discover_in_repo(&nested)
+                .unwrap()
+                .canonicalize()
+                .unwrap(),
+            repo.join(".ljos/tickets").canonicalize().unwrap()
+        );
+    }
+
+    #[test]
+    fn encryption_and_default_project_parse_and_override() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("vissue.toml"),
+            r#"
+prefix = "projects"
+default_project = "demo"
+
+[encryption]
+default_scope = "team"
+max_chunk_bytes = 65536
+pad_quantum = 512
+
+[encryption.scopes.team]
+recipients = ["age1abc"]
+"#,
+        )
+        .unwrap();
+        let layout = Layout::new(dir.path(), "projects");
+        let cfg = VissueConfig::load(&layout).unwrap();
+        assert_eq!(cfg.default_project.as_deref(), Some("demo"));
+        assert_eq!(cfg.encryption.default_scope, "team");
+        assert_eq!(cfg.encryption.max_chunk_bytes, 65536);
+        assert_eq!(cfg.encryption.pad_quantum, 512);
+        assert_eq!(
+            cfg.encryption.scopes["team"].recipients,
+            vec!["age1abc".to_string()]
+        );
     }
 }

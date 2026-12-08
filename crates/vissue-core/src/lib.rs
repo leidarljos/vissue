@@ -30,6 +30,7 @@ pub mod related;
 pub mod report;
 pub mod router;
 pub mod satchel;
+pub mod sealed;
 pub mod store;
 pub mod surface;
 /// Generated from `schema/vissue.capnp`; the operation set is encoded in here.
@@ -49,7 +50,9 @@ pub mod vissue_capnp {
 }
 pub mod views;
 
-pub use config::{ConsensusSection, DEFAULT_PREFIX, Layout, VissueConfig};
+pub use config::{
+    ConsensusSection, DEFAULT_PREFIX, EncryptionSection, Layout, ScopeConfig, VissueConfig,
+};
 pub use error::{Error, Result};
 pub use model::{IssueHeading, LogEntry, READY_STATES, TODO_HEADER, TODO_KEYWORDS};
 pub use ops::{CreateOpts, RejectOpts, UpdatePred, Weighting};

@@ -97,6 +97,9 @@ _vissue() {
             vissue,impact)
                 cmd="vissue__subcmd__impact"
                 ;;
+            vissue,init)
+                cmd="vissue__subcmd__init"
+                ;;
             vissue,keys)
                 cmd="vissue__subcmd__keys"
                 ;;
@@ -166,8 +169,14 @@ _vissue() {
             vissue,satchel)
                 cmd="vissue__subcmd__satchel"
                 ;;
+            vissue,seal)
+                cmd="vissue__subcmd__seal"
+                ;;
             vissue,search)
                 cmd="vissue__subcmd__search"
+                ;;
+            vissue,secret)
+                cmd="vissue__subcmd__secret"
                 ;;
             vissue,serve)
                 cmd="vissue__subcmd__serve"
@@ -186,6 +195,9 @@ _vissue() {
                 ;;
             vissue,tui)
                 cmd="vissue__subcmd__tui"
+                ;;
+            vissue,unseal)
+                cmd="vissue__subcmd__unseal"
                 ;;
             vissue,update)
                 cmd="vissue__subcmd__update"
@@ -283,6 +295,9 @@ _vissue() {
             vissue__subcmd__help,impact)
                 cmd="vissue__subcmd__help__subcmd__impact"
                 ;;
+            vissue__subcmd__help,init)
+                cmd="vissue__subcmd__help__subcmd__init"
+                ;;
             vissue__subcmd__help,keys)
                 cmd="vissue__subcmd__help__subcmd__keys"
                 ;;
@@ -352,8 +367,14 @@ _vissue() {
             vissue__subcmd__help,satchel)
                 cmd="vissue__subcmd__help__subcmd__satchel"
                 ;;
+            vissue__subcmd__help,seal)
+                cmd="vissue__subcmd__help__subcmd__seal"
+                ;;
             vissue__subcmd__help,search)
                 cmd="vissue__subcmd__help__subcmd__search"
+                ;;
+            vissue__subcmd__help,secret)
+                cmd="vissue__subcmd__help__subcmd__secret"
                 ;;
             vissue__subcmd__help,serve)
                 cmd="vissue__subcmd__help__subcmd__serve"
@@ -373,6 +394,9 @@ _vissue() {
             vissue__subcmd__help,tui)
                 cmd="vissue__subcmd__help__subcmd__tui"
                 ;;
+            vissue__subcmd__help,unseal)
+                cmd="vissue__subcmd__help__subcmd__unseal"
+                ;;
             vissue__subcmd__help,update)
                 cmd="vissue__subcmd__help__subcmd__update"
                 ;;
@@ -388,6 +412,30 @@ _vissue() {
             vissue__subcmd__help,whoami)
                 cmd="vissue__subcmd__help__subcmd__whoami"
                 ;;
+            vissue__subcmd__help__subcmd__secret,add)
+                cmd="vissue__subcmd__help__subcmd__secret__subcmd__add"
+                ;;
+            vissue__subcmd__help__subcmd__secret,compact)
+                cmd="vissue__subcmd__help__subcmd__secret__subcmd__compact"
+                ;;
+            vissue__subcmd__help__subcmd__secret,get)
+                cmd="vissue__subcmd__help__subcmd__secret__subcmd__get"
+                ;;
+            vissue__subcmd__help__subcmd__secret,keygen)
+                cmd="vissue__subcmd__help__subcmd__secret__subcmd__keygen"
+                ;;
+            vissue__subcmd__help__subcmd__secret,list)
+                cmd="vissue__subcmd__help__subcmd__secret__subcmd__list"
+                ;;
+            vissue__subcmd__help__subcmd__secret,rekey)
+                cmd="vissue__subcmd__help__subcmd__secret__subcmd__rekey"
+                ;;
+            vissue__subcmd__help__subcmd__secret,revoke)
+                cmd="vissue__subcmd__help__subcmd__secret__subcmd__revoke"
+                ;;
+            vissue__subcmd__help__subcmd__secret,verify)
+                cmd="vissue__subcmd__help__subcmd__secret__subcmd__verify"
+                ;;
             vissue__subcmd__help__subcmd__serve,restart)
                 cmd="vissue__subcmd__help__subcmd__serve__subcmd__restart"
                 ;;
@@ -396,6 +444,60 @@ _vissue() {
                 ;;
             vissue__subcmd__help__subcmd__serve,stop)
                 cmd="vissue__subcmd__help__subcmd__serve__subcmd__stop"
+                ;;
+            vissue__subcmd__secret,add)
+                cmd="vissue__subcmd__secret__subcmd__add"
+                ;;
+            vissue__subcmd__secret,compact)
+                cmd="vissue__subcmd__secret__subcmd__compact"
+                ;;
+            vissue__subcmd__secret,get)
+                cmd="vissue__subcmd__secret__subcmd__get"
+                ;;
+            vissue__subcmd__secret,help)
+                cmd="vissue__subcmd__secret__subcmd__help"
+                ;;
+            vissue__subcmd__secret,keygen)
+                cmd="vissue__subcmd__secret__subcmd__keygen"
+                ;;
+            vissue__subcmd__secret,list)
+                cmd="vissue__subcmd__secret__subcmd__list"
+                ;;
+            vissue__subcmd__secret,rekey)
+                cmd="vissue__subcmd__secret__subcmd__rekey"
+                ;;
+            vissue__subcmd__secret,revoke)
+                cmd="vissue__subcmd__secret__subcmd__revoke"
+                ;;
+            vissue__subcmd__secret,verify)
+                cmd="vissue__subcmd__secret__subcmd__verify"
+                ;;
+            vissue__subcmd__secret__subcmd__help,add)
+                cmd="vissue__subcmd__secret__subcmd__help__subcmd__add"
+                ;;
+            vissue__subcmd__secret__subcmd__help,compact)
+                cmd="vissue__subcmd__secret__subcmd__help__subcmd__compact"
+                ;;
+            vissue__subcmd__secret__subcmd__help,get)
+                cmd="vissue__subcmd__secret__subcmd__help__subcmd__get"
+                ;;
+            vissue__subcmd__secret__subcmd__help,help)
+                cmd="vissue__subcmd__secret__subcmd__help__subcmd__help"
+                ;;
+            vissue__subcmd__secret__subcmd__help,keygen)
+                cmd="vissue__subcmd__secret__subcmd__help__subcmd__keygen"
+                ;;
+            vissue__subcmd__secret__subcmd__help,list)
+                cmd="vissue__subcmd__secret__subcmd__help__subcmd__list"
+                ;;
+            vissue__subcmd__secret__subcmd__help,rekey)
+                cmd="vissue__subcmd__secret__subcmd__help__subcmd__rekey"
+                ;;
+            vissue__subcmd__secret__subcmd__help,revoke)
+                cmd="vissue__subcmd__secret__subcmd__help__subcmd__revoke"
+                ;;
+            vissue__subcmd__secret__subcmd__help,verify)
+                cmd="vissue__subcmd__secret__subcmd__help__subcmd__verify"
                 ;;
             vissue__subcmd__serve,help)
                 cmd="vissue__subcmd__serve__subcmd__help"
@@ -428,7 +530,7 @@ _vissue() {
 
     case "${cmd}" in
         vissue)
-            opts="-h -V --root --prefix --no-route --help --version create q list show update resolve reject ready claim release vote deed recall consensus migrate-ledger note append claims fold agenda hygiene whoami waiting-on body-excerpt search children ancestors impact related stale count export tree cycles graph satchel refile backlinks roadmap check normalize digest project merge-driver mirror events ping wait gen projects surface identity serve tui hud completions man keys bottlenecks metrics query help"
+            opts="-h -V --root --prefix --no-route --in-repo --help --version create q list show update resolve reject ready claim release vote deed recall consensus migrate-ledger note append claims fold agenda hygiene whoami waiting-on body-excerpt search children ancestors impact related stale count export tree cycles graph satchel refile backlinks roadmap check normalize digest project merge-driver mirror events ping wait gen projects surface identity serve tui hud completions man keys bottlenecks metrics query init seal unseal secret help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -450,7 +552,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__agenda)
-            opts="-d -p -h --days --project --json --root --prefix --no-route --help"
+            opts="-d -p -h --days --project --json --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -488,7 +590,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__ancestors)
-            opts="-d -h --depth --json --root --prefix --no-route --help"
+            opts="-d -h --depth --json --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -518,7 +620,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__append)
-            opts="-h --text --file --root --prefix --no-route --help"
+            opts="-h --text --file --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -548,7 +650,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__backlinks)
-            opts="-h --json --root --prefix --no-route --help"
+            opts="-h --json --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -570,7 +672,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__body__subcmd__excerpt)
-            opts="-h --json --root --prefix --no-route --help"
+            opts="-h --json --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -592,7 +694,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__bottlenecks)
-            opts="-p -h --project --json --root --prefix --no-route --help"
+            opts="-p -h --project --json --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -622,7 +724,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__check)
-            opts="-h --root --prefix --no-route --help"
+            opts="-h --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -644,7 +746,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__children)
-            opts="-h --json --root --prefix --no-route --help"
+            opts="-h --json --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -666,7 +768,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__claim)
-            opts="-h --force --root --prefix --no-route --help"
+            opts="-h --force --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -688,7 +790,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__claims)
-            opts="-p -h --by --project --json --root --prefix --no-route --help"
+            opts="-p -h --by --project --json --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -722,7 +824,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__completions)
-            opts="-h --root --prefix --no-route --help bash elvish fish powershell zsh"
+            opts="-h --root --prefix --no-route --in-repo --help bash elvish fish powershell zsh"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -744,7 +846,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__consensus)
-            opts="-h --children --gate --quorum --deadline --json --trust --susceptibility-of --file-dissent --root --prefix --no-route --help"
+            opts="-h --children --gate --quorum --deadline --json --trust --susceptibility-of --file-dissent --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -782,7 +884,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__count)
-            opts="-p -s -r -h --project --state --ready --root --prefix --no-route --help"
+            opts="-p -s -r -h --project --state --ready --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -820,7 +922,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__create)
-            opts="-p -t -q -h --project --priority --type --deadline --scheduled --tags --parent --id --quiet --body --body-file --root --prefix --no-route --help"
+            opts="-p -t -q -h --project --priority --type --deadline --scheduled --tags --parent --id --quiet --body --body-file --encrypt --scope --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -874,6 +976,10 @@ _vissue() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --scope)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
@@ -890,7 +996,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__cycles)
-            opts="-h --root --prefix --no-route --help"
+            opts="-h --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -912,7 +1018,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__deed)
-            opts="-h --add --remove --root --prefix --no-route --help"
+            opts="-h --add --remove --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -942,7 +1048,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__digest)
-            opts="-p -q -h --project --json --quiet --root --prefix --no-route --help"
+            opts="-p -q -h --project --json --quiet --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -972,7 +1078,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__events)
-            opts="-n -h --since --limit --root --prefix --no-route --help"
+            opts="-n -h --since --limit --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1006,7 +1112,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__export)
-            opts="-p -h --project --root --prefix --no-route --help"
+            opts="-p -h --project --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1036,7 +1142,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__fold)
-            opts="-p -h --project --root --prefix --no-route --help"
+            opts="-p -h --project --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1066,7 +1172,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__gen)
-            opts="-h --root --prefix --no-route --help"
+            opts="-h --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1088,7 +1194,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__graph)
-            opts="-p -h --project --root --prefix --no-route --help"
+            opts="-p -h --project --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1118,7 +1224,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__help)
-            opts="create q list show update resolve reject ready claim release vote deed recall consensus migrate-ledger note append claims fold agenda hygiene whoami waiting-on body-excerpt search children ancestors impact related stale count export tree cycles graph satchel refile backlinks roadmap check normalize digest project merge-driver mirror events ping wait gen projects surface identity serve tui hud completions man keys bottlenecks metrics query help"
+            opts="create q list show update resolve reject ready claim release vote deed recall consensus migrate-ledger note append claims fold agenda hygiene whoami waiting-on body-excerpt search children ancestors impact related stale count export tree cycles graph satchel refile backlinks roadmap check normalize digest project merge-driver mirror events ping wait gen projects surface identity serve tui hud completions man keys bottlenecks metrics query init seal unseal secret help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1509,6 +1615,20 @@ _vissue() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        vissue__subcmd__help__subcmd__init)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         vissue__subcmd__help__subcmd__keys)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
@@ -1831,9 +1951,149 @@ _vissue() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        vissue__subcmd__help__subcmd__seal)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         vissue__subcmd__help__subcmd__search)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__help__subcmd__secret)
+            opts="keygen add list get revoke rekey compact verify"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__help__subcmd__secret__subcmd__add)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__help__subcmd__secret__subcmd__compact)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__help__subcmd__secret__subcmd__get)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__help__subcmd__secret__subcmd__keygen)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__help__subcmd__secret__subcmd__list)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__help__subcmd__secret__subcmd__rekey)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__help__subcmd__secret__subcmd__revoke)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__help__subcmd__secret__subcmd__verify)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
@@ -1971,6 +2231,20 @@ _vissue() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        vissue__subcmd__help__subcmd__unseal)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         vissue__subcmd__help__subcmd__update)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
@@ -2042,7 +2316,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__hud)
-            opts="-s -h --mode --offline --toggle --show --hide --install-desktop --iced --rofi --socket --root --prefix --no-route --help"
+            opts="-s -h --mode --offline --toggle --show --hide --install-desktop --iced --rofi --socket --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2076,7 +2350,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__hygiene)
-            opts="-h --stale-days --root --prefix --no-route --help"
+            opts="-h --stale-days --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2102,7 +2376,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__identity)
-            opts="-h --root --prefix --no-route --help"
+            opts="-h --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2124,7 +2398,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__impact)
-            opts="-d -h --depth --json --root --prefix --no-route --help"
+            opts="-d -h --depth --json --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2153,8 +2427,50 @@ _vissue() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        vissue__subcmd__init)
+            opts="-p -h --project --dir --recipient --scope --register --no-keygen --force --json --root --prefix --no-route --in-repo --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --project)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -p)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --dir)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --recipient)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --scope)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --prefix)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         vissue__subcmd__keys)
-            opts="-h --check --occupancy --root --prefix --no-route --help"
+            opts="-h --check --occupancy --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2176,7 +2492,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__list)
-            opts="-p -s -h --project --state --json --unclaimed --claimed-by --parent --tag --limit --root --prefix --no-route --help"
+            opts="-p -s -h --project --state --json --unclaimed --claimed-by --parent --tag --limit --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2230,7 +2546,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__man)
-            opts="-h --root --prefix --no-route --help"
+            opts="-h --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2252,7 +2568,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__merge__subcmd__driver)
-            opts="-h --install --root --prefix --no-route --help"
+            opts="-h --install --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2274,7 +2590,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__metrics)
-            opts="-p -h --project --window --json --root --prefix --no-route --help"
+            opts="-p -h --project --window --json --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2308,7 +2624,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__migrate__subcmd__ledger)
-            opts="-h --dry-run --freeze-shows --root --prefix --no-route --help"
+            opts="-h --dry-run --freeze-shows --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2334,7 +2650,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__mirror)
-            opts="-p -o -f -s -h --project --out --check --format --state --root --prefix --no-route --help"
+            opts="-p -o -f -s -h --project --out --check --format --state --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2392,7 +2708,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__normalize)
-            opts="-p -h --project --dry-run --root --prefix --no-route --help"
+            opts="-p -h --project --dry-run --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2422,7 +2738,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__note)
-            opts="-h --root --prefix --no-route --help"
+            opts="-h --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2444,7 +2760,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__ping)
-            opts="-h --detail --root --prefix --no-route --help"
+            opts="-h --detail --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2470,7 +2786,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__project)
-            opts="-h --check --root --prefix --no-route --help"
+            opts="-h --check --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2492,7 +2808,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__projects)
-            opts="-h --json --root --prefix --no-route --help"
+            opts="-h --json --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2514,7 +2830,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__q)
-            opts="-p -t -h --project --type --parent --root --prefix --no-route --help"
+            opts="-p -t -h --project --type --parent --encrypt --scope --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2540,6 +2856,10 @@ _vissue() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --scope)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
@@ -2556,7 +2876,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__query)
-            opts="-p -h --project --limit --json --root --prefix --no-route --help"
+            opts="-p -h --project --limit --json --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2590,7 +2910,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__ready)
-            opts="-p -h --project --json --unclaimed --claimed-by --parent --tag --limit --root --prefix --no-route --help"
+            opts="-p -h --project --json --unclaimed --claimed-by --parent --tag --limit --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2636,7 +2956,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__recall)
-            opts="-d -h --depth --deeds-only --excerpts --json --root --prefix --no-route --help"
+            opts="-d -h --depth --deeds-only --excerpts --json --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2666,7 +2986,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__refile)
-            opts="-h --to --root --prefix --no-route --help"
+            opts="-h --to --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2692,7 +3012,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__reject)
-            opts="-p -h --to --project --reason --root --prefix --no-route --help"
+            opts="-p -h --to --project --reason --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2730,7 +3050,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__related)
-            opts="-d -n -h --depth --limit --format --root --prefix --no-route --help"
+            opts="-d -n -h --depth --limit --format --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2772,7 +3092,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__release)
-            opts="-h --holder --older-than --dry-run --why --root --prefix --no-route --help"
+            opts="-h --holder --older-than --dry-run --why --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2806,7 +3126,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__resolve)
-            opts="-s -h --state --root --prefix --no-route --help"
+            opts="-s -h --state --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2836,7 +3156,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__roadmap)
-            opts="-p -h --project --root --prefix --no-route --help"
+            opts="-p -h --project --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2866,7 +3186,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__satchel)
-            opts="-h --out --project --issue --seal --verify --root --prefix --no-route --help"
+            opts="-h --out --project --issue --seal --verify --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2907,8 +3227,34 @@ _vissue() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        vissue__subcmd__seal)
+            opts="-h --scope --root --prefix --no-route --in-repo --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --scope)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --prefix)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         vissue__subcmd__search)
-            opts="-n -p -h --limit --json --project --root --prefix --no-route --help"
+            opts="-n -p -h --limit --json --project --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2945,8 +3291,390 @@ _vissue() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        vissue__subcmd__secret)
+            opts="-h --root --prefix --no-route --in-repo --help keygen add list get revoke rekey compact verify help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --prefix)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__secret__subcmd__add)
+            opts="-h --value --file --stdin --scope --content-type --json --root --prefix --no-route --in-repo --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --value)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --scope)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --content-type)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --prefix)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__secret__subcmd__compact)
+            opts="-h --drop-revoked --json --root --prefix --no-route --in-repo --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --prefix)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__secret__subcmd__get)
+            opts="-h --out --raw --root --prefix --no-route --in-repo --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --out)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --prefix)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__secret__subcmd__help)
+            opts="keygen add list get revoke rekey compact verify help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__secret__subcmd__help__subcmd__add)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__secret__subcmd__help__subcmd__compact)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__secret__subcmd__help__subcmd__get)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__secret__subcmd__help__subcmd__help)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__secret__subcmd__help__subcmd__keygen)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__secret__subcmd__help__subcmd__list)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__secret__subcmd__help__subcmd__rekey)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__secret__subcmd__help__subcmd__revoke)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__secret__subcmd__help__subcmd__verify)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__secret__subcmd__keygen)
+            opts="-h --out --force --enroll --scope --json --root --prefix --no-route --in-repo --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --out)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --scope)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --prefix)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__secret__subcmd__list)
+            opts="-h --all --json --root --prefix --no-route --in-repo --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --prefix)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__secret__subcmd__rekey)
+            opts="-h --all --scope --dry-run --json --root --prefix --no-route --in-repo --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --scope)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --prefix)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__secret__subcmd__revoke)
+            opts="-h --reason --json --root --prefix --no-route --in-repo --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --reason)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --prefix)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__secret__subcmd__verify)
+            opts="-p -h --project --all --json --root --prefix --no-route --in-repo --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --project)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -p)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --prefix)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         vissue__subcmd__serve)
-            opts="-d -s -h --detach --socket --root --prefix --no-route --help stop restart status help"
+            opts="-d -s -h --detach --socket --root --prefix --no-route --in-repo --help stop restart status help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3046,7 +3774,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__serve__subcmd__restart)
-            opts="-s -h --socket --root --prefix --no-route --help"
+            opts="-s -h --socket --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3076,7 +3804,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__serve__subcmd__status)
-            opts="-s -h --json --socket --root --prefix --no-route --help"
+            opts="-s -h --json --socket --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3106,7 +3834,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__serve__subcmd__stop)
-            opts="-s -h --socket --root --prefix --no-route --help"
+            opts="-s -h --socket --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3136,7 +3864,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__show)
-            opts="-h --all --json --org --root --prefix --no-route --help"
+            opts="-h --all --json --org --secrets --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3158,7 +3886,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__stale)
-            opts="-d -p -h --days --project --root --prefix --no-route --help"
+            opts="-d -p -h --days --project --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3196,7 +3924,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__surface)
-            opts="-h --root --prefix --no-route --help"
+            opts="-h --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3218,7 +3946,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__tree)
-            opts="-f -h --format --json --root --prefix --no-route --help"
+            opts="-f -h --format --json --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3248,7 +3976,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__tui)
-            opts="-s -h --offline --socket --root --prefix --no-route --help"
+            opts="-s -h --offline --socket --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3277,8 +4005,30 @@ _vissue() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        vissue__subcmd__unseal)
+            opts="-h --drop-secrets --root --prefix --no-route --in-repo --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --prefix)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         vissue__subcmd__update)
-            opts="-s -t -h --state --priority --block --unblock --weight --edge --tag --untag --if-state --if-gen --root --prefix --no-route --help"
+            opts="-s -t -h --state --priority --block --unblock --weight --edge --tag --untag --if-state --if-gen --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3348,7 +4098,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__vote)
-            opts="-h --for --json --used --confidence --withdraw --root --prefix --no-route --help"
+            opts="-h --for --json --used --confidence --withdraw --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3382,7 +4132,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__wait)
-            opts="-h --last --id --until-terminal --poll-ms --timeout-ms --root --prefix --no-route --help"
+            opts="-h --last --id --until-terminal --poll-ms --timeout-ms --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3420,7 +4170,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__waiting__subcmd__on)
-            opts="-h --root --prefix --no-route --help"
+            opts="-h --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3442,7 +4192,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__whoami)
-            opts="-h --root --prefix --no-route --help"
+            opts="-h --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

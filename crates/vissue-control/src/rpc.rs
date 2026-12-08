@@ -2182,6 +2182,7 @@ mod tests {
             line_end: 2,
             body: "what the issue asks for".into(),
             logbook: vec![],
+            sealed: None,
         };
         let get = IssueGetResult {
             issue: detail.clone(),

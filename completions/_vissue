@@ -18,6 +18,7 @@ _vissue() {
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '-V[Print version]' \
@@ -45,11 +46,14 @@ _arguments "${_arguments_options[@]}" : \
 '--id=[Keep this id instead of minting one. Form is \`{project}-\` plus \`0-9a-z\`]:ID:_default' \
 '(--body-file)--body=[Body text written under the heading]:BODY:_default' \
 '--body-file=[Read the body from a file; \`-\` reads stdin]:BODY_FILE:_default' \
+'--scope=[Encryption scope name when \`--encrypt\` is set]:SCOPE:_default' \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '-q[Print only the new id]' \
 '--quiet[Print only the new id]' \
+'--encrypt[Store the issue encrypted under \`issues/<id>.sealed/\` instead of plaintext org]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':title -- One-line title:_default' \
@@ -62,9 +66,12 @@ _arguments "${_arguments_options[@]}" : \
 '-t+[Issue type, recorded as a tag\: task, bug, epic, or any word]:ISSUE_TYPE:_default' \
 '--type=[Issue type, recorded as a tag\: task, bug, epic, or any word]:ISSUE_TYPE:_default' \
 '--parent=[Parent id, which must already exist]:PARENT:_default' \
+'--scope=[Encryption scope name when \`--encrypt\` is set]:SCOPE:_default' \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
+'--encrypt[Store the issue encrypted under \`issues/<id>.sealed/\` instead of plaintext org]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':title -- One-line title:_default' \
@@ -85,6 +92,7 @@ _arguments "${_arguments_options[@]}" : \
 '--json[Emit JSON rows instead of text]' \
 '(--claimed-by)--unclaimed[Only issues nobody holds a claim on]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -93,10 +101,12 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
-'(--json --org)--all[Print \`show\` for every id, loading each project once]' \
+'(--json --org --secrets)--all[Print \`show\` for every id, loading each project once]' \
 '--json[Emit a JSON object instead of text]' \
-'(--json)--org[Emit the heading'\''s org text in full, nothing else. Use this to write the issue out as the specification someone works from]' \
+'(--json --secrets)--org[Emit the heading'\''s org text in full, nothing else. Use this to write the issue out as the specification someone works from]' \
+'--secrets[Decrypt and print active attached secrets (requires a matching age identity)]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '::id -- Issue id. Omit with `--all`:_default' \
@@ -119,6 +129,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':id:_default' \
@@ -131,6 +142,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':id:_default' \
@@ -145,6 +157,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':id -- Issue id to reject:_default' \
@@ -164,6 +177,7 @@ _arguments "${_arguments_options[@]}" : \
 '--json[Emit JSON rows instead of text]' \
 '(--claimed-by)--unclaimed[Only issues nobody holds a claim on]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -174,6 +188,7 @@ _arguments "${_arguments_options[@]}" : \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--force[Take over a claim held by another identity]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':id:_default' \
@@ -188,6 +203,7 @@ _arguments "${_arguments_options[@]}" : \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--dry-run[Print what would be released without writing]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -202,6 +218,7 @@ _arguments "${_arguments_options[@]}" : \
 '(--for)--json[The ballots as JSON rows of \`agent\`, \`choice\`, \`stamp\`; reads only]' \
 '(--for --json)--withdraw[Take back this identity'\''s ballot; the logbook keeps what it was]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':id:_default' \
@@ -214,6 +231,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':id:_default' \
@@ -229,6 +247,7 @@ _arguments "${_arguments_options[@]}" : \
 '--excerpts[Include a capped excerpt of each input'\''s heading]' \
 '--json[Emit a JSON object instead of text]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':id:_default' \
@@ -247,6 +266,7 @@ _arguments "${_arguments_options[@]}" : \
 '--json[Emit a JSON object instead of text]' \
 '(--children)--file-dissent[File a \`Dissent holds OPTION\` child for each option a voter still leads with after an anchored settle. Without it the verb only reads]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':id:_default' \
@@ -259,6 +279,7 @@ _arguments "${_arguments_options[@]}" : \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--dry-run[Report the split and do not write]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -268,6 +289,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':id:_default' \
@@ -281,6 +303,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':id:_default' \
@@ -296,6 +319,7 @@ _arguments "${_arguments_options[@]}" : \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--json[Machine-readable output]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -307,6 +331,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':file -- The inbox file to fold:_files' \
@@ -322,6 +347,7 @@ _arguments "${_arguments_options[@]}" : \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--json[Emit a JSON array instead of text]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -332,6 +358,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -341,6 +368,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -350,6 +378,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':id:_default' \
@@ -361,6 +390,7 @@ _arguments "${_arguments_options[@]}" : \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--json[Emit a JSON object instead of text]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':id:_default' \
@@ -376,6 +406,7 @@ _arguments "${_arguments_options[@]}" : \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--json[Emit a JSON array instead of text]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':query:_default' \
@@ -387,6 +418,7 @@ _arguments "${_arguments_options[@]}" : \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--json[Emit a JSON array instead of text]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':id:_default' \
@@ -400,6 +432,7 @@ _arguments "${_arguments_options[@]}" : \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--json[Emit a JSON array instead of text]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':id:_default' \
@@ -413,6 +446,7 @@ _arguments "${_arguments_options[@]}" : \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--json[Emit a JSON array instead of text]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':id:_default' \
@@ -428,6 +462,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':id:_default' \
@@ -442,6 +477,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -457,6 +493,7 @@ _arguments "${_arguments_options[@]}" : \
 '-r[Count only actionable issues]' \
 '--ready[Count only actionable issues]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -468,6 +505,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -480,6 +518,7 @@ _arguments "${_arguments_options[@]}" : \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '(-f --format)--json[Emit the tree as JSON instead of ascii or dot]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':id:_default' \
@@ -490,6 +529,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -501,6 +541,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -515,6 +556,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -525,6 +567,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':id:_default' \
@@ -536,6 +579,7 @@ _arguments "${_arguments_options[@]}" : \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--json[Emit a JSON array instead of text]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':id:_default' \
@@ -548,6 +592,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -557,6 +602,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -569,6 +615,7 @@ _arguments "${_arguments_options[@]}" : \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--dry-run[Print what would change without writing]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -583,6 +630,7 @@ _arguments "${_arguments_options[@]}" : \
 '-q[Print only the combined digest]' \
 '--quiet[Print only the combined digest]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -593,6 +641,7 @@ _arguments "${_arguments_options[@]}" : \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--check[Compare each mirror'\''s stamp against its source instead of writing. Exits 0 when every reachable mirror is fresh, 1 when one is stale]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -603,6 +652,7 @@ _arguments "${_arguments_options[@]}" : \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--install[Register the driver in this repository'\''s git config and .gitattributes instead of merging]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '::base -- The common ancestor (git'\''s %O):_files' \
@@ -625,6 +675,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -637,6 +688,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -647,6 +699,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -661,6 +714,7 @@ _arguments "${_arguments_options[@]}" : \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--until-terminal[Block until the issue is DONE or CANCELLED]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -670,6 +724,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -680,6 +735,7 @@ _arguments "${_arguments_options[@]}" : \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--json[Emit a JSON array instead of one name per line]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -689,6 +745,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -698,6 +755,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -711,6 +769,7 @@ _arguments "${_arguments_options[@]}" : \
 '-d[Detach after the socket accepts. The child is placed in its own process group (not a new session) and can still receive SIGHUP from the parent terminal]' \
 '--detach[Detach after the socket accepts. The child is placed in its own process group (not a new session) and can still receive SIGHUP from the parent terminal]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ":: :_vissue__subcmd__serve_commands" \
@@ -730,6 +789,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -741,6 +801,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -753,6 +814,7 @@ _arguments "${_arguments_options[@]}" : \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--json[Machine-readable object]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -801,6 +863,7 @@ _arguments "${_arguments_options[@]}" : \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--offline[Never attach, never spawn serve; CatalogService plus generation poll]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -820,6 +883,7 @@ _arguments "${_arguments_options[@]}" : \
 '--iced[Use the iced board. Default when \`--rofi\` is absent]' \
 '--rofi[Use the rofi picker instead of the iced board]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -829,6 +893,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':shell -- Shell to generate for:(bash elvish fish powershell zsh)' \
@@ -839,6 +904,7 @@ _arguments "${_arguments_options[@]}" : \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -850,6 +916,7 @@ _arguments "${_arguments_options[@]}" : \
 '--check[Load the overlay and exit 1 on conflict]' \
 '--occupancy[Print taken chords]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -862,6 +929,7 @@ _arguments "${_arguments_options[@]}" : \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--json[Machine-readable JSON report]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -875,6 +943,7 @@ _arguments "${_arguments_options[@]}" : \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--json[Machine-readable JSON report]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -888,10 +957,245 @@ _arguments "${_arguments_options[@]}" : \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--json[Machine-readable JSON array of matching issue rows]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':expr -- Boolean query expression:_default' \
 && ret=0
+;;
+(init)
+_arguments "${_arguments_options[@]}" : \
+'-p+[Project name inside the tracker (defaults to git repo or directory name)]:PROJECT:_default' \
+'--project=[Project name inside the tracker (defaults to git repo or directory name)]:PROJECT:_default' \
+'--dir=[Explicit tracker directory path (defaults to \`<repo>/.ljos/tickets\`)]:DIR:_files' \
+'*--recipient=[Enroll an \`age1...\` public recipient (repeatable)]:AGE_PUBKEY:_default' \
+'--scope=[Default encryption scope name (defaults to \`default\`)]:SCOPE:_default' \
+'--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
+'--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
+'--register[Register a named route in \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\`]' \
+'--no-keygen[Do not auto-generate a local age identity key when none exists]' \
+'--force[Overwrite an existing \`vissue.toml\`]' \
+'--json[Machine-readable JSON output]' \
+'--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(seal)
+_arguments "${_arguments_options[@]}" : \
+'--scope=[Encryption scope name (defaults to \`\[encryption\].default_scope\`)]:SCOPE:_default' \
+'--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
+'--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
+'--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':id -- Issue id to encrypt:_default' \
+&& ret=0
+;;
+(unseal)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
+'--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
+'--drop-secrets[Also remove any attached encrypted secrets (by default secrets stay encrypted)]' \
+'--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':id -- Issue id to decrypt into plaintext:_default' \
+&& ret=0
+;;
+(secret)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
+'--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
+'--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_vissue__subcmd__secret_commands" \
+"*::: :->secret" \
+&& ret=0
+
+    case $state in
+    (secret)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:vissue-secret-command-$line[1]:"
+        case $line[1] in
+            (keygen)
+_arguments "${_arguments_options[@]}" : \
+'--out=[Destination key file (defaults to \`~/.config/vissue/age.key\`)]:OUT:_files' \
+'--scope=[Encryption scope name when \`--enroll\` is set]:SCOPE:_default' \
+'--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
+'--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
+'--force[Overwrite an existing key file]' \
+'--enroll[Enroll the generated public key in the active tracker'\''s scope]' \
+'--json[Machine-readable JSON output]' \
+'--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(add)
+_arguments "${_arguments_options[@]}" : \
+'(--file --stdin)--value=[Inline secret string]:VALUE:_default' \
+'(--value --stdin)--file=[Read secret bytes from a file (\`-\` reads stdin)]:FILE:_default' \
+'--scope=[Encryption scope name (defaults to \`\[encryption\].default_scope\`)]:SCOPE:_default' \
+'--content-type=[MIME content type]:CONTENT_TYPE:_default' \
+'--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
+'--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
+'(--value --file)--stdin[Read secret bytes from standard input]' \
+'--json[Machine-readable JSON output]' \
+'--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':id -- Issue id (plaintext or encrypted):_default' \
+':label -- Logical secret label (e.g. `api-token`, `db-url`, `tls-cert`):_default' \
+&& ret=0
+;;
+(list)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
+'--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
+'--all[Include superseded and revoked historical entries]' \
+'--json[Machine-readable JSON output]' \
+'--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':id -- Issue id:_default' \
+&& ret=0
+;;
+(get)
+_arguments "${_arguments_options[@]}" : \
+'--out=[Write raw decrypted bytes to a file (mode 0600 on Unix) instead of stdout]:OUT:_files' \
+'--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
+'--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
+'--raw[Emit raw bytes without a trailing newline]' \
+'--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':id -- Issue id:_default' \
+':label -- Secret label:_default' \
+&& ret=0
+;;
+(revoke)
+_arguments "${_arguments_options[@]}" : \
+'--reason=[Optional revocation reason]:REASON:_default' \
+'--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
+'--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
+'--json[Machine-readable JSON output]' \
+'--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':id -- Issue id:_default' \
+':target -- Secret label or logical record id to revoke:_default' \
+&& ret=0
+;;
+(rekey)
+_arguments "${_arguments_options[@]}" : \
+'--scope=[Target encryption scope (defaults to each issue'\''s existing scope)]:SCOPE:_default' \
+'--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
+'--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
+'--all[Rekey every sealed issue across all projects]' \
+'--dry-run[Report what would be rekeyed without modifying files]' \
+'--json[Machine-readable JSON output]' \
+'--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::id -- Issue id to rekey (omit with `--all`):_default' \
+&& ret=0
+;;
+(compact)
+_arguments "${_arguments_options[@]}" : \
+'--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
+'--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
+'--drop-revoked[Drop revoked and superseded secret versions during compaction]' \
+'--json[Machine-readable JSON output]' \
+'--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':id -- Issue id to compact:_default' \
+&& ret=0
+;;
+(verify)
+_arguments "${_arguments_options[@]}" : \
+'(--all)-p+[Verify every sealed issue in this project]:PROJECT:_default' \
+'(--all)--project=[Verify every sealed issue in this project]:PROJECT:_default' \
+'--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
+'--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
+'--all[Verify every sealed issue across all projects]' \
+'--json[Machine-readable JSON output]' \
+'--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::id -- Issue id to verify (omit with `--all` or `--project`):_default' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_vissue__subcmd__secret__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:vissue-secret-help-command-$line[1]:"
+        case $line[1] in
+            (keygen)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(add)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(list)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(get)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(revoke)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(rekey)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(compact)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(verify)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
 ;;
 (help)
 _arguments "${_arguments_options[@]}" : \
@@ -1173,6 +1477,66 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(init)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(seal)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(unseal)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(secret)
+_arguments "${_arguments_options[@]}" : \
+":: :_vissue__subcmd__help__subcmd__secret_commands" \
+"*::: :->secret" \
+&& ret=0
+
+    case $state in
+    (secret)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:vissue-help-secret-command-$line[1]:"
+        case $line[1] in
+            (keygen)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(add)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(list)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(get)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(revoke)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(rekey)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(compact)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(verify)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
 (help)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -1250,6 +1614,10 @@ _vissue_commands() {
 'bottlenecks:Graph bottlenecks over open blockers\: CPM critical path, Brandes betweenness centrality, and Tarjan articulation points' \
 'metrics:Kanban and Little'\''s Law flow metrics\: cycle/lead time quantiles, rolling throughput, and WIP aging' \
 'query:Composable boolean query DSL over issues (AND/OR/NOT, parentheses, state\:, priority\:, tag\:, project\:, claimed\:, blocked\:, has\:, age\:)' \
+'init:Initialize an in-repo tracker under \`.ljos/tickets\` (or \`--dir\`) with append-only per-issue ledger mode and optional age encryption recipients' \
+'seal:Convert an existing plaintext issue into a selectively encrypted ticket' \
+'unseal:Convert an encrypted ticket back into a plaintext org heading' \
+'secret:Manage append-only encrypted secrets and age encryption keys' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'vissue commands' commands "$@"
@@ -1428,6 +1796,10 @@ _vissue__subcmd__help_commands() {
 'bottlenecks:Graph bottlenecks over open blockers\: CPM critical path, Brandes betweenness centrality, and Tarjan articulation points' \
 'metrics:Kanban and Little'\''s Law flow metrics\: cycle/lead time quantiles, rolling throughput, and WIP aging' \
 'query:Composable boolean query DSL over issues (AND/OR/NOT, parentheses, state\:, priority\:, tag\:, project\:, claimed\:, blocked\:, has\:, age\:)' \
+'init:Initialize an in-repo tracker under \`.ljos/tickets\` (or \`--dir\`) with append-only per-issue ledger mode and optional age encryption recipients' \
+'seal:Convert an existing plaintext issue into a selectively encrypted ticket' \
+'unseal:Convert an encrypted ticket back into a plaintext org heading' \
+'secret:Manage append-only encrypted secrets and age encryption keys' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'vissue help commands' commands "$@"
@@ -1567,6 +1939,11 @@ _vissue__subcmd__help__subcmd__impact_commands() {
     local commands; commands=()
     _describe -t commands 'vissue help impact commands' commands "$@"
 }
+(( $+functions[_vissue__subcmd__help__subcmd__init_commands] )) ||
+_vissue__subcmd__help__subcmd__init_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue help init commands' commands "$@"
+}
 (( $+functions[_vissue__subcmd__help__subcmd__keys_commands] )) ||
 _vissue__subcmd__help__subcmd__keys_commands() {
     local commands; commands=()
@@ -1682,10 +2059,69 @@ _vissue__subcmd__help__subcmd__satchel_commands() {
     local commands; commands=()
     _describe -t commands 'vissue help satchel commands' commands "$@"
 }
+(( $+functions[_vissue__subcmd__help__subcmd__seal_commands] )) ||
+_vissue__subcmd__help__subcmd__seal_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue help seal commands' commands "$@"
+}
 (( $+functions[_vissue__subcmd__help__subcmd__search_commands] )) ||
 _vissue__subcmd__help__subcmd__search_commands() {
     local commands; commands=()
     _describe -t commands 'vissue help search commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__help__subcmd__secret_commands] )) ||
+_vissue__subcmd__help__subcmd__secret_commands() {
+    local commands; commands=(
+'keygen:Generate a local X25519 age identity (mode 0600) and optionally enroll it' \
+'add:Append an immutable encrypted secret chunk to an issue (public-key only)' \
+'list:List secret metadata attached to an issue (never prints secret values)' \
+'get:Decrypt and output one attached secret by label' \
+'revoke:Append a signed revocation record for a secret label or record id' \
+'rekey:Re-encrypt sealed chunks to the current recipient set (after key rotation)' \
+'compact:Compact an issue'\''s sealed history into minimal live chunks (explicit GC)' \
+'verify:Verify envelope structure, chunk size bounds, domain binding, and SHA-256 integrity' \
+    )
+    _describe -t commands 'vissue help secret commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__help__subcmd__secret__subcmd__add_commands] )) ||
+_vissue__subcmd__help__subcmd__secret__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue help secret add commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__help__subcmd__secret__subcmd__compact_commands] )) ||
+_vissue__subcmd__help__subcmd__secret__subcmd__compact_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue help secret compact commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__help__subcmd__secret__subcmd__get_commands] )) ||
+_vissue__subcmd__help__subcmd__secret__subcmd__get_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue help secret get commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__help__subcmd__secret__subcmd__keygen_commands] )) ||
+_vissue__subcmd__help__subcmd__secret__subcmd__keygen_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue help secret keygen commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__help__subcmd__secret__subcmd__list_commands] )) ||
+_vissue__subcmd__help__subcmd__secret__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue help secret list commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__help__subcmd__secret__subcmd__rekey_commands] )) ||
+_vissue__subcmd__help__subcmd__secret__subcmd__rekey_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue help secret rekey commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__help__subcmd__secret__subcmd__revoke_commands] )) ||
+_vissue__subcmd__help__subcmd__secret__subcmd__revoke_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue help secret revoke commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__help__subcmd__secret__subcmd__verify_commands] )) ||
+_vissue__subcmd__help__subcmd__secret__subcmd__verify_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue help secret verify commands' commands "$@"
 }
 (( $+functions[_vissue__subcmd__help__subcmd__serve_commands] )) ||
 _vissue__subcmd__help__subcmd__serve_commands() {
@@ -1736,6 +2172,11 @@ _vissue__subcmd__help__subcmd__tui_commands() {
     local commands; commands=()
     _describe -t commands 'vissue help tui commands' commands "$@"
 }
+(( $+functions[_vissue__subcmd__help__subcmd__unseal_commands] )) ||
+_vissue__subcmd__help__subcmd__unseal_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue help unseal commands' commands "$@"
+}
 (( $+functions[_vissue__subcmd__help__subcmd__update_commands] )) ||
 _vissue__subcmd__help__subcmd__update_commands() {
     local commands; commands=()
@@ -1780,6 +2221,11 @@ _vissue__subcmd__identity_commands() {
 _vissue__subcmd__impact_commands() {
     local commands; commands=()
     _describe -t commands 'vissue impact commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__init_commands] )) ||
+_vissue__subcmd__init_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue init commands' commands "$@"
 }
 (( $+functions[_vissue__subcmd__keys_commands] )) ||
 _vissue__subcmd__keys_commands() {
@@ -1896,10 +2342,130 @@ _vissue__subcmd__satchel_commands() {
     local commands; commands=()
     _describe -t commands 'vissue satchel commands' commands "$@"
 }
+(( $+functions[_vissue__subcmd__seal_commands] )) ||
+_vissue__subcmd__seal_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue seal commands' commands "$@"
+}
 (( $+functions[_vissue__subcmd__search_commands] )) ||
 _vissue__subcmd__search_commands() {
     local commands; commands=()
     _describe -t commands 'vissue search commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__secret_commands] )) ||
+_vissue__subcmd__secret_commands() {
+    local commands; commands=(
+'keygen:Generate a local X25519 age identity (mode 0600) and optionally enroll it' \
+'add:Append an immutable encrypted secret chunk to an issue (public-key only)' \
+'list:List secret metadata attached to an issue (never prints secret values)' \
+'get:Decrypt and output one attached secret by label' \
+'revoke:Append a signed revocation record for a secret label or record id' \
+'rekey:Re-encrypt sealed chunks to the current recipient set (after key rotation)' \
+'compact:Compact an issue'\''s sealed history into minimal live chunks (explicit GC)' \
+'verify:Verify envelope structure, chunk size bounds, domain binding, and SHA-256 integrity' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'vissue secret commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__secret__subcmd__add_commands] )) ||
+_vissue__subcmd__secret__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue secret add commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__secret__subcmd__compact_commands] )) ||
+_vissue__subcmd__secret__subcmd__compact_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue secret compact commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__secret__subcmd__get_commands] )) ||
+_vissue__subcmd__secret__subcmd__get_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue secret get commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__secret__subcmd__help_commands] )) ||
+_vissue__subcmd__secret__subcmd__help_commands() {
+    local commands; commands=(
+'keygen:Generate a local X25519 age identity (mode 0600) and optionally enroll it' \
+'add:Append an immutable encrypted secret chunk to an issue (public-key only)' \
+'list:List secret metadata attached to an issue (never prints secret values)' \
+'get:Decrypt and output one attached secret by label' \
+'revoke:Append a signed revocation record for a secret label or record id' \
+'rekey:Re-encrypt sealed chunks to the current recipient set (after key rotation)' \
+'compact:Compact an issue'\''s sealed history into minimal live chunks (explicit GC)' \
+'verify:Verify envelope structure, chunk size bounds, domain binding, and SHA-256 integrity' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'vissue secret help commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__secret__subcmd__help__subcmd__add_commands] )) ||
+_vissue__subcmd__secret__subcmd__help__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue secret help add commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__secret__subcmd__help__subcmd__compact_commands] )) ||
+_vissue__subcmd__secret__subcmd__help__subcmd__compact_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue secret help compact commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__secret__subcmd__help__subcmd__get_commands] )) ||
+_vissue__subcmd__secret__subcmd__help__subcmd__get_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue secret help get commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__secret__subcmd__help__subcmd__help_commands] )) ||
+_vissue__subcmd__secret__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue secret help help commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__secret__subcmd__help__subcmd__keygen_commands] )) ||
+_vissue__subcmd__secret__subcmd__help__subcmd__keygen_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue secret help keygen commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__secret__subcmd__help__subcmd__list_commands] )) ||
+_vissue__subcmd__secret__subcmd__help__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue secret help list commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__secret__subcmd__help__subcmd__rekey_commands] )) ||
+_vissue__subcmd__secret__subcmd__help__subcmd__rekey_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue secret help rekey commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__secret__subcmd__help__subcmd__revoke_commands] )) ||
+_vissue__subcmd__secret__subcmd__help__subcmd__revoke_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue secret help revoke commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__secret__subcmd__help__subcmd__verify_commands] )) ||
+_vissue__subcmd__secret__subcmd__help__subcmd__verify_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue secret help verify commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__secret__subcmd__keygen_commands] )) ||
+_vissue__subcmd__secret__subcmd__keygen_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue secret keygen commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__secret__subcmd__list_commands] )) ||
+_vissue__subcmd__secret__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue secret list commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__secret__subcmd__rekey_commands] )) ||
+_vissue__subcmd__secret__subcmd__rekey_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue secret rekey commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__secret__subcmd__revoke_commands] )) ||
+_vissue__subcmd__secret__subcmd__revoke_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue secret revoke commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__secret__subcmd__verify_commands] )) ||
+_vissue__subcmd__secret__subcmd__verify_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue secret verify commands' commands "$@"
 }
 (( $+functions[_vissue__subcmd__serve_commands] )) ||
 _vissue__subcmd__serve_commands() {
@@ -1980,6 +2546,11 @@ _vissue__subcmd__tree_commands() {
 _vissue__subcmd__tui_commands() {
     local commands; commands=()
     _describe -t commands 'vissue tui commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__unseal_commands] )) ||
+_vissue__subcmd__unseal_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue unseal commands' commands "$@"
 }
 (( $+functions[_vissue__subcmd__update_commands] )) ||
 _vissue__subcmd__update_commands() {
