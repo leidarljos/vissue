@@ -137,6 +137,7 @@ def _page_meta(
     context["vi_description"] = description
     base = str(app.config.html_baseurl or "").rstrip("/")
     if base:
+        context["vi_baseurl"] = f"{base}/"
         context["vi_og_image"] = f"{base}/_static/og.png"
     body = context.get("body") or ""
     # Search and the general index put their h1 in the page template, which

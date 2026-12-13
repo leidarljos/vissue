@@ -18,7 +18,11 @@ def main() -> int:
     for name in ("robots.txt", "llms.txt", "llms-full.txt"):
         f = src / name
         if f.is_file():
-            shutil.copy2(f, out / name)
+            text = f.read_text(encoding="utf-8")
+            default_base = "https://leidarljos.github.io/vissue/"
+            if base != default_base and default_base in text:
+                text = text.replace(default_base, base)
+            (out / name).write_text(text, encoding="utf-8")
     urls = []
     for html_file in sorted(out.rglob("*.html")):
         rel = html_file.relative_to(out).as_posix()

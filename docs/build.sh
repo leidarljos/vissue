@@ -26,7 +26,9 @@ python -m pip install -q -r "$REQ"
 
 echo "==> 3/3 sphinx-build (Shibuya) → $BUILD"
 rm -rf "$BUILD"
+export SPHINX_BASEURL="${SPHINX_BASEURL:-https://vissue.rgoswami.me/}"
 sphinx-build -b html -n "$SRC" "$BUILD" 2>&1
+python3 "$ROOT/scripts/stage_docs_seo.py" "$SRC" "$BUILD" "$SPHINX_BASEURL"
 # -W can be harsh on unknown roles; if too strict use without -W
 # Prefer success: retry without -W only if needed — try strict first.
 
