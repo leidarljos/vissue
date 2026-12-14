@@ -14,7 +14,7 @@ use crate::graph::DependencyGraph;
 use crate::model::{IssueHeading, LogEntry, today_inactive_bracket};
 use crate::store::{
     IssueDoc, collect_org_ids, collect_org_ids_under, detect_project_from_ctx,
-    detect_project_from_ctx_until, find_by_id, generate_id, load_all,
+    detect_project_from_ctx_until, find_by_id, generate_id, load_all, named_issues_path,
     resolve_existing_project_case, with_id_locks, with_issues_lock, with_issues_locks,
 };
 
@@ -2598,8 +2598,14 @@ pub fn reject(layout: &Layout, src: &str, opts: RejectOpts<'_>) -> Result<String
 
     // The twins the mint consults are locked too, or the reservation is read
     // outside the lock that guards the write and a peer can mint the same id.
+    // The projects `src` and an existing destination name are locked as
+    // `with_id_locks` would, since a show of either id shares that lock.
     let mut lock_paths: Vec<PathBuf> = vec![src_path.clone(), dst_path.clone()];
     lock_paths.extend(opts.dst_extra_id_paths.iter().cloned());
+    lock_paths.extend(named_issues_path(layout, src)?);
+    if let Some(to) = opts.to {
+        lock_paths.extend(named_issues_path(dst_layout, to)?);
+    }
     let lock_refs: Vec<&Path> = lock_paths.iter().map(PathBuf::as_path).collect();
     let (dst_id, old_state, new_state) = with_issues_locks(&lock_refs, || {
         if src_path == dst_path {

@@ -4025,6 +4025,23 @@ mod tests {
         ]);
     }
 
+    /// A reject of an id refiled out of the project it names waits for a
+    /// reader that holds that project's shared lock. The reject cancels the
+    /// id in the file it lives in.
+    #[test]
+    fn a_reject_of_a_refiled_id_waits_for_a_show_on_the_named_project() {
+        writes_of_a_refiled_id_wait_for_a_show_on_the_named_project(&[("reject", |layout, id| {
+            crate::ops::reject(
+                layout,
+                id,
+                crate::ops::RejectOpts {
+                    project: Some("third"),
+                    ..crate::ops::RejectOpts::default()
+                },
+            )
+        })]);
+    }
+
     /// Write the target record for `branch` and return its id.
     fn target_record(layout: &Layout, branch: &str) -> Result<String> {
         let out = crate::target::apply(
