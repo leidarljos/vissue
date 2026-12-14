@@ -1410,12 +1410,21 @@ pub fn find_org_ids(
 ///
 /// Returns an error if an org file under the prefix cannot be read.
 pub fn collect_org_ids(layout: &Layout) -> Result<std::collections::HashSet<String>> {
+    collect_org_ids_under(&layout.projects_dir())
+}
+
+/// Every `:ID:` value in any org file under `dir`, and every sealed id
+/// there. A missing `dir` holds none.
+///
+/// # Errors
+///
+/// Returns an error if an org file under `dir` cannot be read.
+pub fn collect_org_ids_under(dir: &Path) -> Result<std::collections::HashSet<String>> {
     let mut ids = std::collections::HashSet::new();
-    let dir = layout.projects_dir();
     if !dir.exists() {
         return Ok(ids);
     }
-    for entry in walkdir::WalkDir::new(&dir)
+    for entry in walkdir::WalkDir::new(dir)
         .into_iter()
         .filter_entry(|e| !is_skipped_dir(e))
     {
@@ -1436,7 +1445,7 @@ pub fn collect_org_ids(layout: &Layout) -> Result<std::collections::HashSet<Stri
             }
         }
     }
-    ids.extend(crate::sealed::list_sealed_ids_under(&dir)?);
+    ids.extend(crate::sealed::list_sealed_ids_under(dir)?);
     Ok(ids)
 }
 
