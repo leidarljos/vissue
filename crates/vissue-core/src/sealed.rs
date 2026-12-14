@@ -574,6 +574,7 @@ pub fn list_sealed_ids(issues_org: &Path) -> Result<Vec<String>> {
 }
 
 /// Collect every issue id backed by a `.sealed/` directory anywhere under `projects_dir`.
+/// A sealed directory that is gone by the time it is listed holds none.
 ///
 /// # Errors
 ///
@@ -605,12 +606,24 @@ pub fn list_sealed_ids_under(projects_dir: &Path) -> Result<Vec<String>> {
     Ok(ids)
 }
 
+/// The `.srec` files in `dir`. A `dir` that is missing, or that an unseal
+/// removes after the check, holds none.
 fn list_srec_files(dir: &Path) -> Result<Vec<PathBuf>> {
     if !dir.is_dir() {
         return Ok(Vec::new());
     }
+    #[cfg(test)]
+    BEFORE_SREC_LIST.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(dir);
+        }
+    });
+    let listing = match fs::read_dir(dir) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        listing => listing.with_context(|| format!("read {}", dir.display()))?,
+    };
     let mut files = Vec::new();
-    for entry in fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
+    for entry in listing {
         let entry = entry?;
         let path = entry.path();
         if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("srec") {
@@ -619,6 +632,17 @@ fn list_srec_files(dir: &Path) -> Result<Vec<PathBuf>> {
     }
     files.sort();
     Ok(files)
+}
+
+#[cfg(test)]
+type BeforeSrecListHook = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Runs on each sealed directory about to be listed, so a test can
+    /// remove or replace it between the check and the listing.
+    static BEFORE_SREC_LIST: std::cell::RefCell<Option<BeforeSrecListHook>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Deterministic 16-hex SHA-256 fingerprint of a recipient set.
@@ -3048,6 +3072,59 @@ fn verify_sealed_dir(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Clears [`BEFORE_SREC_LIST`] when dropped, so a panic inside the hook
+    /// does not leave it set on this thread.
+    struct ClearSrecListHook;
+
+    impl Drop for ClearSrecListHook {
+        fn drop(&mut self) {
+            BEFORE_SREC_LIST.with(|hook| hook.borrow_mut().take());
+        }
+    }
+
+    /// An unseal removes a sealed directory once its chunks are gone. When
+    /// that lands between the walk finding the directory and listing it, the
+    /// walk skips it and keeps the ids that are still sealed.
+    #[test]
+    fn a_sealed_dir_unsealed_away_mid_listing_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let issues = dir.path().join("acme/issues");
+        for id in ["acme-gone", "acme-live"] {
+            let sealed = issues.join(format!("{id}.sealed"));
+            fs::create_dir_all(&sealed).unwrap();
+            fs::write(sealed.join("x.srec"), "").unwrap();
+        }
+        let _clear = ClearSrecListHook;
+        BEFORE_SREC_LIST.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|path: &Path| {
+                if path.file_name() == Some(std::ffi::OsStr::new("acme-gone.sealed")) {
+                    fs::remove_dir_all(path).unwrap();
+                }
+            }));
+        });
+        let ids = list_sealed_ids_under(dir.path()).unwrap();
+        assert_eq!(ids, ["acme-live"]);
+    }
+
+    /// Only a directory that is gone is skipped; one replaced by a file
+    /// between the check and the listing still fails the walk.
+    #[test]
+    fn a_sealed_dir_replaced_by_a_file_still_fails_the_walk() {
+        let dir = tempfile::tempdir().unwrap();
+        let sealed = dir.path().join("acme/issues/acme-odd.sealed");
+        fs::create_dir_all(&sealed).unwrap();
+        fs::write(sealed.join("x.srec"), "").unwrap();
+        let _clear = ClearSrecListHook;
+        BEFORE_SREC_LIST.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|path: &Path| {
+                fs::remove_dir_all(path).unwrap();
+                fs::write(path, "").unwrap();
+            }));
+        });
+        let err = list_sealed_ids_under(dir.path()).unwrap_err();
+        assert!(err.to_string().contains("acme-odd.sealed"), "{err}");
+    }
 
     #[test]
     fn recipient_fingerprint_is_order_independent() {

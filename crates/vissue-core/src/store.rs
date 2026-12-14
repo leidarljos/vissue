@@ -1416,9 +1416,11 @@ pub fn collect_org_ids(layout: &Layout) -> Result<std::collections::HashSet<Stri
 
 /// Every `:ID:` value in any org file under `dir`, and every sealed id
 /// there. A missing `dir` holds none. An org file that is gone by the time
-/// it is read is skipped: a seal writes the sealed directory before it
-/// removes `issues/<id>.org`, and the sealed ids are read after the org
-/// files, so that id is still counted.
+/// it is read is skipped. The sealed ids are read before and after the org
+/// files: a seal writes the sealed directory before it removes
+/// `issues/<id>.org`, and an unseal writes `issues/<id>.org` before it
+/// removes the sealed chunks, so an id that moves either way while the walk
+/// runs is still counted.
 ///
 /// # Errors
 ///
@@ -1429,6 +1431,7 @@ pub fn collect_org_ids_under(dir: &Path) -> Result<std::collections::HashSet<Str
     if !dir.exists() {
         return Ok(ids);
     }
+    ids.extend(crate::sealed::list_sealed_ids_under(dir)?);
     for entry in walkdir::WalkDir::new(dir)
         .into_iter()
         .filter_entry(|e| !is_skipped_dir(e))
@@ -1458,6 +1461,12 @@ pub fn collect_org_ids_under(dir: &Path) -> Result<std::collections::HashSet<Str
             }
         }
     }
+    #[cfg(test)]
+    AFTER_ORG_WALK.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(dir);
+        }
+    });
     ids.extend(crate::sealed::list_sealed_ids_under(dir)?);
     Ok(ids)
 }
@@ -1470,6 +1479,10 @@ thread_local! {
     /// Runs on each org file the id walk is about to read, so a test can
     /// remove the file between the listing and the read.
     static BEFORE_ID_READ: std::cell::RefCell<Option<BeforeIdReadHook>> =
+        const { std::cell::RefCell::new(None) };
+    /// Runs once the id walk has read the org files and before it reads the
+    /// sealed ids again, so a test can unseal an issue in between.
+    static AFTER_ORG_WALK: std::cell::RefCell<Option<BeforeIdReadHook>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -1603,6 +1616,41 @@ mod tests {
         let ids = collect_org_ids_under(dir.path()).unwrap();
         assert!(ids.contains("acme-kept"), "{ids:?}");
         assert!(ids.contains("acme-gone"), "{ids:?}");
+    }
+
+    /// Clears [`AFTER_ORG_WALK`] when dropped, so a panic inside the hook
+    /// does not leave it set on this thread.
+    struct ClearOrgWalkHook;
+
+    impl Drop for ClearOrgWalkHook {
+        fn drop(&mut self) {
+            AFTER_ORG_WALK.with(|hook| hook.borrow_mut().take());
+        }
+    }
+
+    /// An unseal writes `issues/<id>.org` and then removes the sealed
+    /// chunks. When the org file lands after the walk listed the directory
+    /// and the chunks are gone before the sealed ids are read again, the id
+    /// still counts from the sealed ids read before the org files.
+    #[test]
+    fn an_issue_unsealed_mid_walk_keeps_its_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let issues = dir.path().join("acme/issues");
+        fs::create_dir_all(&issues).unwrap();
+        fs::write(issues.join("acme-kept.org"), board("acme-kept")).unwrap();
+        let sealed = issues.join("acme-back.sealed");
+        fs::create_dir_all(&sealed).unwrap();
+        fs::write(sealed.join("x.srec"), "").unwrap();
+        let _clear = ClearOrgWalkHook;
+        AFTER_ORG_WALK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |_: &Path| {
+                fs::write(sealed.with_file_name("acme-back.org"), board("acme-back")).unwrap();
+                fs::remove_dir_all(&sealed).unwrap();
+            }));
+        });
+        let ids = collect_org_ids_under(dir.path()).unwrap();
+        assert!(ids.contains("acme-kept"), "{ids:?}");
+        assert!(ids.contains("acme-back"), "{ids:?}");
     }
 
     /// Only a file that is gone is skipped; one that cannot be read as text
