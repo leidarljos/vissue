@@ -1408,17 +1408,22 @@ pub fn find_org_ids(
 ///
 /// # Errors
 ///
-/// Returns an error if an org file under the prefix cannot be read.
+/// Returns an error if an org file under the prefix cannot be read for any
+/// reason other than the file being gone.
 pub fn collect_org_ids(layout: &Layout) -> Result<std::collections::HashSet<String>> {
     collect_org_ids_under(&layout.projects_dir())
 }
 
 /// Every `:ID:` value in any org file under `dir`, and every sealed id
-/// there. A missing `dir` holds none.
+/// there. A missing `dir` holds none. An org file that is gone by the time
+/// it is read is skipped: a seal writes the sealed directory before it
+/// removes `issues/<id>.org`, and the sealed ids are read after the org
+/// files, so that id is still counted.
 ///
 /// # Errors
 ///
-/// Returns an error if an org file under `dir` cannot be read.
+/// Returns an error if an org file under `dir` cannot be read for any
+/// other reason.
 pub fn collect_org_ids_under(dir: &Path) -> Result<std::collections::HashSet<String>> {
     let mut ids = std::collections::HashSet::new();
     if !dir.exists() {
@@ -1437,8 +1442,16 @@ pub fn collect_org_ids_under(dir: &Path) -> Result<std::collections::HashSet<Str
         {
             continue;
         }
-        let content = fs::read_to_string(entry.path())
-            .with_context(|| format!("read {}", entry.path().display()))?;
+        #[cfg(test)]
+        BEFORE_ID_READ.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook(entry.path());
+            }
+        });
+        let content = match fs::read_to_string(entry.path()) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            read => read.with_context(|| format!("read {}", entry.path().display()))?,
+        };
         for id in org_ids(&content) {
             if !crate::org::is_gcal_event_id(id) {
                 ids.insert(id.to_string());
@@ -1447,6 +1460,17 @@ pub fn collect_org_ids_under(dir: &Path) -> Result<std::collections::HashSet<Str
     }
     ids.extend(crate::sealed::list_sealed_ids_under(dir)?);
     Ok(ids)
+}
+
+#[cfg(test)]
+type BeforeIdReadHook = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Runs on each org file the id walk is about to read, so a test can
+    /// remove the file between the listing and the read.
+    static BEFORE_ID_READ: std::cell::RefCell<Option<BeforeIdReadHook>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 fn is_skipped_dir(entry: &walkdir::DirEntry) -> bool {
@@ -1542,6 +1566,55 @@ mod tests {
         format!(
             "{TODO_HEADER}\n\n* TODO [#B] Heading {id}\n:PROPERTIES:\n:ID:         {id}\n:END:\n"
         )
+    }
+
+    /// Clears [`BEFORE_ID_READ`] when dropped, so a panic inside the hook
+    /// does not leave it set on this thread.
+    struct ClearIdReadHook;
+
+    impl Drop for ClearIdReadHook {
+        fn drop(&mut self) {
+            BEFORE_ID_READ.with(|hook| hook.borrow_mut().take());
+        }
+    }
+
+    /// A seal writes the sealed directory and then removes
+    /// `issues/<id>.org`. When that lands between the walk listing the file
+    /// and reading it, the walk skips the file and still counts the id from
+    /// the sealed directory it reads afterwards.
+    #[test]
+    fn an_org_file_sealed_away_mid_walk_keeps_its_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let issues = dir.path().join("acme/issues");
+        fs::create_dir_all(&issues).unwrap();
+        fs::write(issues.join("acme-kept.org"), board("acme-kept")).unwrap();
+        fs::write(issues.join("acme-gone.org"), board("acme-gone")).unwrap();
+        let _clear = ClearIdReadHook;
+        BEFORE_ID_READ.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|path: &Path| {
+                if path.file_name() == Some(std::ffi::OsStr::new("acme-gone.org")) {
+                    let sealed = path.with_file_name("acme-gone.sealed");
+                    fs::create_dir_all(&sealed).unwrap();
+                    fs::write(sealed.join("x.srec"), "").unwrap();
+                    fs::remove_file(path).unwrap();
+                }
+            }));
+        });
+        let ids = collect_org_ids_under(dir.path()).unwrap();
+        assert!(ids.contains("acme-kept"), "{ids:?}");
+        assert!(ids.contains("acme-gone"), "{ids:?}");
+    }
+
+    /// Only a file that is gone is skipped; one that cannot be read as text
+    /// still fails the walk.
+    #[test]
+    fn an_org_file_that_is_not_text_still_fails_the_walk() {
+        let dir = tempfile::tempdir().unwrap();
+        let issues = dir.path().join("acme/issues");
+        fs::create_dir_all(&issues).unwrap();
+        fs::write(issues.join("acme-bad.org"), [0xff, 0xfe]).unwrap();
+        let err = collect_org_ids_under(dir.path()).unwrap_err();
+        assert!(err.to_string().contains("acme-bad.org"), "{err}");
     }
 
     fn write_project(root: &std::path::Path, project: &str, text: &str) {
