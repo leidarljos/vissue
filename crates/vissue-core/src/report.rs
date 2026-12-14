@@ -195,6 +195,15 @@ pub fn show(layout: &Layout, id: &str) -> Result<String> {
 /// Returns an error if the corpus cannot be read, `id` is not in it, or
 /// `include_secrets` is requested when no matching age identity is available.
 pub fn show_with_secrets(layout: &Layout, id: &str, include_secrets: bool) -> Result<String> {
+    // A seal or unseal moves the issue between its org file and its sealed
+    // chunks under the project's issues lock, so the show reads before or
+    // after it and never sees the issue in neither place.
+    crate::store::with_id_read_lock(layout, id, || {
+        show_with_secrets_locked(layout, id, include_secrets)
+    })
+}
+
+fn show_with_secrets_locked(layout: &Layout, id: &str, include_secrets: bool) -> Result<String> {
     let (h, board, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
     // A ledger issue whose own file carries a copied preamble shows from that

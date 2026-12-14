@@ -76,6 +76,12 @@ fn tracker_repo() -> (tempfile::TempDir, String, String) {
 fn the_driver_installs_once_and_merges_two_branches_by_heading() {
     let (dir, first, second) = tracker_repo();
     let root = dir.path();
+    let before = git(root, &["ls-files"]);
+    let before = String::from_utf8_lossy(&before.stdout).to_string();
+    assert!(
+        before.contains("Software/alpha/issues.org.turn.lock"),
+        "the first commit holds the turn lock a create left: {before}"
+    );
 
     let install = vissue_in(root, &["merge-driver", "--install"]);
     assert!(install.status.success(), "{}", text(&install));
@@ -105,6 +111,7 @@ fn the_driver_installs_once_and_merges_two_branches_by_heading() {
         !tracked.contains(".vault-events") && !tracked.contains(".lock"),
         "{tracked}"
     );
+    assert!(!tracked.contains("issues.org.turn.lock"), "{tracked}");
 
     git(root, &["checkout", "-q", "-b", "side"]);
     let note = vissue_in(root, &["note", &first, "noted on the side branch"]);

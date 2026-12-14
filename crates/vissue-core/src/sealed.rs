@@ -1157,20 +1157,10 @@ fn encode_envelope(
     Ok(encoded)
 }
 
+/// A reader that lists the sealed directory sees each chunk whole or not at
+/// all.
 fn write_immutable_srec(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .with_context(|| format!("create {}", path.display()))?;
-    file.write_all(bytes)
-        .with_context(|| format!("write {}", path.display()))?;
-    file.sync_all()
-        .with_context(|| format!("sync {}", path.display()))?;
-    Ok(())
+    crate::store::create_file_atomically(path, bytes)
 }
 
 fn srec_filename(ts_ms: i64, record_id: &str, part: Option<&PartInfo>) -> String {
@@ -3890,5 +3880,121 @@ mod tests {
         let vr = verify_issue(&layout, &id).unwrap();
         assert!(!vr.is_ok());
         assert!(vr.errors.len() >= 3);
+    }
+
+    #[test]
+    fn a_sealed_chunk_is_never_read_in_part() {
+        crate::store::assert_no_part_reads(write_immutable_srec);
+    }
+
+    /// Readers show a ticket and look it up through the router, the way
+    /// `vissue show` does, while one thread seals and unseals it 60 times.
+    /// Not one read may fail or miss the ticket, and the sealer must finish
+    /// its cycles inside `DEADLINE` while the readers keep reading.
+    #[test]
+    fn shows_never_fail_while_a_ticket_is_sealed_and_unsealed() {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+        use std::time::{Duration, Instant};
+        const CYCLES: usize = 60;
+        const READERS: usize = 4;
+        // The readers stop at this deadline, so a starved sealer then
+        // finishes and the test fails on the count instead of hanging.
+        const DEADLINE: Duration = Duration::from_secs(90);
+        let tmp = tempfile::tempdir().unwrap();
+        let xdg = tmp.path().join("xdg");
+        let cfg_file = tmp.path().join("vissue-user-config.toml");
+        let repo = tmp.path().join("race-repo");
+        fs::create_dir_all(&xdg).unwrap();
+        fs::create_dir_all(&repo).unwrap();
+        let env = [
+            ("XDG_CONFIG_HOME", Some(xdg.to_str().unwrap())),
+            ("VISSUE_CONFIG", Some(cfg_file.to_str().unwrap())),
+            ("VISSUE_AGE_IDENTITY", None),
+            ("LJOS_AGE_IDENTITY", None),
+            ("VISSUE_AGE_IDENTITIES", None),
+            ("VISSUE_NO_DEFAULT_KEYS", None),
+            ("VISSUE_AGENT", Some("unit-seat")),
+        ];
+        let _g = EnvGuard::new(&env);
+        let init = init_in_repo(InitInRepoOpts {
+            cwd: Some(&repo),
+            register: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let layout = Layout::new(&init.tracker_root, IN_REPO_PREFIX);
+        let created = crate::ops::create(
+            &layout,
+            &init.project,
+            "Racing ticket",
+            crate::ops::CreateOpts::default(),
+        )
+        .unwrap();
+        let id = created
+            .split_whitespace()
+            .find(|tok| tok.starts_with(&format!("{}-", init.project)))
+            .unwrap()
+            .trim_end_matches(':')
+            .to_string();
+        let done = AtomicBool::new(false);
+        let reads = AtomicUsize::new(0);
+        let cycles = AtomicUsize::new(0);
+        let failed: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        std::thread::scope(|s| {
+            for _ in 0..READERS {
+                s.spawn(|| {
+                    let _g = EnvGuard::new(&env);
+                    let router = crate::router::Router::unrouted(layout.clone());
+                    while !done.load(Ordering::Acquire) {
+                        if let Err(err) = router.find_by_id(&id) {
+                            failed.lock().unwrap().push(format!("lookup: {err:#}"));
+                        }
+                        match crate::report::show(&layout, &id) {
+                            Ok(text) if text.contains(&format!("ID:       {id}")) => {}
+                            Ok(text) => failed.lock().unwrap().push(format!("show: {text}")),
+                            Err(err) => failed.lock().unwrap().push(format!("show: {err:#}")),
+                        }
+                        reads.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            }
+            let sealer = s.spawn(|| {
+                let _g = EnvGuard::new(&env);
+                for _ in 0..CYCLES {
+                    let moved = seal_issue(&layout, &id, None)
+                        .and_then(|_| unseal_issue(&layout, &id, false));
+                    if let Err(err) = moved {
+                        failed
+                            .lock()
+                            .unwrap()
+                            .push(format!("seal or unseal: {err:#}"));
+                        break;
+                    }
+                    cycles.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+            let started = Instant::now();
+            while !sealer.is_finished() && started.elapsed() < DEADLINE {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let starved = !sealer.is_finished();
+            let by_deadline = cycles.load(Ordering::Relaxed);
+            done.store(true, Ordering::Release);
+            sealer.join().unwrap();
+            assert!(
+                !starved,
+                "the sealer ran {by_deadline} of {CYCLES} cycles in {DEADLINE:?} while {READERS} readers read"
+            );
+        });
+        let failed = failed.into_inner().unwrap();
+        assert!(
+            failed.is_empty(),
+            "{} of {} reads failed; first: {:?}",
+            failed.len(),
+            reads.load(Ordering::Relaxed),
+            failed.first()
+        );
+        assert!(reads.load(Ordering::Relaxed) > 0, "no read ran");
     }
 }

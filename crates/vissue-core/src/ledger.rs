@@ -1474,20 +1474,10 @@ fn append_record(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// A reader sees the new file whole or not at all, so an unseal that writes
+/// `issues/<id>.org` back never shows a show an empty issue file.
 fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .with_context(|| format!("create {}", path.display()))?;
-    file.write_all(bytes)
-        .with_context(|| format!("write {}", path.display()))?;
-    file.sync_all()
-        .with_context(|| format!("sync {}", path.display()))?;
-    Ok(())
+    crate::store::create_file_atomically(path, bytes)
 }
 
 pub(crate) fn issues_dir(issues_org: &Path) -> PathBuf {
@@ -2341,5 +2331,10 @@ Body two.
             }
         }
         out
+    }
+
+    #[test]
+    fn a_new_issue_file_is_never_read_in_part() {
+        crate::store::assert_no_part_reads(write_new);
     }
 }
