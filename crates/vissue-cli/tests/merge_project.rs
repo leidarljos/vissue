@@ -82,6 +82,15 @@ fn the_driver_installs_once_and_merges_two_branches_by_heading() {
         before.contains("Software/alpha/issues.org.turn.lock"),
         "the first commit holds the turn lock a create left: {before}"
     );
+    // A write to targets.org leaves its issues lock and turn lock beside it.
+    for lock in [
+        "Software/targets.org.lock",
+        "Software/targets.org.turn.lock",
+    ] {
+        fs::write(root.join(lock), "").unwrap();
+    }
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "target locks"]);
 
     let install = vissue_in(root, &["merge-driver", "--install"]);
     assert!(install.status.success(), "{}", text(&install));
@@ -112,6 +121,10 @@ fn the_driver_installs_once_and_merges_two_branches_by_heading() {
         "{tracked}"
     );
     assert!(!tracked.contains("issues.org.turn.lock"), "{tracked}");
+    assert!(
+        !tracked.contains("targets.org.lock") && !tracked.contains("targets.org.turn.lock"),
+        "{tracked}"
+    );
 
     git(root, &["checkout", "-q", "-b", "side"]);
     let note = vissue_in(root, &["note", &first, "noted on the side branch"]);

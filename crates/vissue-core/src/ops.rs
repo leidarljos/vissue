@@ -15,7 +15,7 @@ use crate::model::{IssueHeading, LogEntry, today_inactive_bracket};
 use crate::store::{
     IssueDoc, collect_org_ids, collect_org_ids_under, detect_project_from_ctx,
     detect_project_from_ctx_until, find_by_id, generate_id, load_all,
-    resolve_existing_project_case, with_issues_lock, with_issues_locks,
+    resolve_existing_project_case, with_id_locks, with_issues_lock, with_issues_locks,
 };
 
 /// Resolve the project to act on. An explicit name wins; then a current
@@ -608,7 +608,7 @@ pub fn update(
 pub fn retag(layout: &Layout, id: &str, add: &[String], remove: &[String]) -> Result<Vec<String>> {
     let (_h0, path, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
-    with_issues_lock(&path, || {
+    with_id_locks(layout, id, &[&path], || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
         doc.ensure_writable(id)?;
         let h = doc
@@ -800,7 +800,7 @@ pub fn update_as_pred(
     let (_h0, path, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
 
-    let (transition, changed) = with_issues_lock(&path, || {
+    let (transition, changed) = with_id_locks(layout, id, &[&path], || {
         // Read the graph inside the lock. Built before it, the check answers
         // for a corpus a peer may already have moved on from.
         let graph = if block_add.is_some() {
@@ -1299,7 +1299,7 @@ pub fn resolve_terminal(layout: &Layout, id: &str, state: &str) -> Result<String
     let identity = crate::config::identity(layout);
     let (_h0, path, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
-    let from = with_issues_lock(&path, || {
+    let from = with_id_locks(layout, id, &[&path], || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
         doc.ensure_writable(id)?;
         let h = doc
@@ -1367,7 +1367,7 @@ pub fn claim_as(layout: &Layout, id: &str, force: bool, identity: &str) -> Resul
     let (_h0, path, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
 
-    let report = with_issues_lock(&path, || {
+    let report = with_id_locks(layout, id, &[&path], || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
         doc.ensure_writable(id)?;
         let h = doc
@@ -1656,7 +1656,7 @@ pub fn note(layout: &Layout, id: &str, text: &str) -> Result<String> {
     }
     let (_h0, path, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
-    with_issues_lock(&path, || {
+    with_id_locks(layout, id, &[&path], || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
         doc.ensure_writable(id)?;
         let h = doc
@@ -1705,7 +1705,7 @@ pub fn append_body_as(layout: &Layout, id: &str, text: &str, identity: &str) -> 
     }
     let (_h0, path, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
-    with_issues_lock(&path, || {
+    with_id_locks(layout, id, &[&path], || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
         doc.ensure_writable(id)?;
         let h = doc
@@ -1843,7 +1843,7 @@ pub fn vote_with(
     if identity.trim().is_empty() {
         return Err(anyhow!("a ballot needs an identity to file it under").into());
     }
-    with_issues_lock(&path, || {
+    with_id_locks(layout, id, &[&path], || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
         doc.ensure_writable(id)?;
         let h = doc
@@ -1900,7 +1900,7 @@ pub fn vote_with(
 pub fn withdraw(layout: &Layout, id: &str, identity: &str) -> Result<String> {
     let (_h, path, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
-    let withdrawn = with_issues_lock(&path, || {
+    let withdrawn = with_id_locks(layout, id, &[&path], || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
         doc.ensure_writable(id)?;
         let h = doc
@@ -2281,7 +2281,7 @@ pub fn deed(layout: &Layout, id: &str, add: &[String], remove: &[String]) -> Res
             .into());
         }
     }
-    with_issues_lock(&path, || {
+    with_id_locks(layout, id, &[&path], || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
         doc.ensure_writable(id)?;
         let h = doc
@@ -2506,7 +2506,7 @@ pub fn refile_to(
     if src_path == target_path {
         return Ok(format!("{id} already in {to_project}; nothing to do\n"));
     }
-    with_issues_locks(&[&src_path, &target_path], || {
+    with_id_locks(layout, id, &[&src_path, &target_path], || {
         let mut src_doc = IssueDoc::parse_file(&src_project, &src_path)?;
         src_doc.ensure_writable(id)?;
         if crate::sealed::sealed_dir(&src_path, id).is_dir() {

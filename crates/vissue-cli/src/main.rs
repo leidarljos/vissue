@@ -1240,6 +1240,8 @@ fn merge_driver(
                 ":(glob)**/issues/*.org.lock",
                 ":(glob)**/issues.org.turn.lock",
                 ":(glob)**/issues/*.org.turn.lock",
+                ":(glob)**/targets.org.lock",
+                ":(glob)**/targets.org.turn.lock",
             ])
             .status()
             .is_ok_and(|s| s.success());

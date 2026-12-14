@@ -227,9 +227,9 @@ fn pass_turn(path: &Path) -> Result<()> {
 /// [`with_issues_read_lock`] on the project `id` names, or `f` unlocked when
 /// `layout` has no such project.
 ///
-/// A writer that moves `id` between places, such as a seal or an unseal,
-/// must also hold the issues lock of [`named_issues_path`], since an id
-/// refiled elsewhere lives in another project's file.
+/// A writer of `id` must also hold the issues lock of [`named_issues_path`],
+/// since an id refiled elsewhere lives in another project's file.
+/// [`with_id_locks`] takes both.
 ///
 /// # Errors
 ///
@@ -243,6 +243,29 @@ where
         Some(path) => with_issues_read_lock(&path, f),
         None => f(),
     }
+}
+
+/// [`with_issues_locks`] on `paths` and on the issues file of the project
+/// `id` names, whose lock a show of `id` shares.
+///
+/// A writer of `id` holds this, not only the lock of the file `id` lives in.
+/// After a refile that file belongs to another project, and a show of `id`
+/// could read it while the writer is part way through.
+///
+/// # Errors
+///
+/// Returns an error if the projects cannot be listed or a lock cannot be
+/// taken, or whatever `f` returns.
+pub(crate) fn with_id_locks<R>(
+    layout: &Layout,
+    id: &str,
+    paths: &[&Path],
+    f: impl FnOnce() -> Result<R>,
+) -> Result<R> {
+    let named = named_issues_path(layout, id)?;
+    let mut all = paths.to_vec();
+    all.extend(named.as_deref());
+    with_issues_locks(&all, f)
 }
 
 /// The issues file of the project `id` names, whose lock

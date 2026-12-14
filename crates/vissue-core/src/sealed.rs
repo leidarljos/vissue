@@ -29,8 +29,7 @@ use crate::error::{Error, Result};
 use crate::ledger;
 use crate::model::IssueHeading;
 use crate::store::{
-    IssueDoc, find_by_id, list_projects, replace_file_atomically, with_issues_lock,
-    with_issues_locks,
+    IssueDoc, find_by_id, list_projects, replace_file_atomically, with_id_locks, with_issues_lock,
 };
 
 /// Current outer envelope and inner payload wire version.
@@ -2204,21 +2203,6 @@ fn append_missing_lines(path: &Path, lines: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// Run `f` under the issues lock of `path`, the file `id` lives in, and of the
-/// project `id` names, whose lock a show of `id` shares. After a refile the
-/// two differ.
-fn with_move_locks<R>(
-    layout: &Layout,
-    id: &str,
-    path: &Path,
-    f: impl FnOnce() -> Result<R>,
-) -> Result<R> {
-    let named = crate::store::named_issues_path(layout, id)?;
-    let mut paths = vec![path];
-    paths.extend(named.as_deref());
-    with_issues_locks(&paths, f)
-}
-
 /// Convert an existing plaintext issue into a selectively encrypted ticket.
 ///
 /// Writes a `TicketSnapshot` `.srec` chunk into `issues/<id>.sealed/` and
@@ -2239,7 +2223,7 @@ pub fn seal_issue(layout: &Layout, id: &str, scope: Option<&str>) -> Result<Stri
         .unwrap_or(&cfg.encryption.default_scope)
         .to_string();
 
-    with_move_locks(layout, id, &path, || {
+    with_id_locks(layout, id, &[&path], || {
         let doc = IssueDoc::parse_file(&project, &path)?;
         if doc.sealed_ids.contains(id) {
             return Err(anyhow!("{id} is already an encrypted ticket").into());
@@ -2327,7 +2311,7 @@ pub fn unseal_issue(layout: &Layout, id: &str, drop_secrets: bool) -> Result<Str
     let (_h0, path, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
 
-    with_move_locks(layout, id, &path, || {
+    with_id_locks(layout, id, &[&path], || {
         let Some(fold) = load_sealed_ticket(&path, &project, id)? else {
             return Err(anyhow!("{id} is not an encrypted ticket").into());
         };
@@ -2440,7 +2424,7 @@ pub fn add_secret(layout: &Layout, id: &str, opts: AddSecretOpts<'_>) -> Result<
         "application/octet-stream"
     });
 
-    with_issues_lock(&path, || {
+    with_id_locks(layout, id, &[&path], || {
         // Attach causal parents if we can decrypt the existing log; otherwise
         // public-key-only append still succeeds cleanly with `parents = []`.
         let parents = match load_sealed_ticket(&path, &project, id)? {
@@ -2603,7 +2587,7 @@ pub fn revoke_secret(
         .unwrap_or(&cfg.encryption.default_scope)
         .to_string();
 
-    with_issues_lock(&path, || {
+    with_id_locks(layout, id, &[&path], || {
         let parents = match load_sealed_ticket(&path, &project, id)? {
             Some(fold) if fold.decrypted => fold.tips,
             _ => Vec::new(),
@@ -2644,7 +2628,7 @@ pub fn rekey_issue(
 ) -> Result<RekeyOutcome> {
     let (_h0, path, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
-    with_issues_lock(&path, || {
+    with_id_locks(layout, id, &[&path], || {
         rekey_issue_locked(layout, &path, &project, id, scope_override, force, dry_run)
     })
 }
@@ -2780,7 +2764,7 @@ pub fn compact_issue(
     let (_h0, path, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
 
-    with_issues_lock(&path, || {
+    with_id_locks(layout, id, &[&path], || {
         let Some(fold) = load_sealed_ticket(&path, &project, id)? else {
             return Err(anyhow!("{id} has no sealed records to compact").into());
         };
@@ -3957,6 +3941,7 @@ mod tests {
         let reads = AtomicUsize::new(0);
         let cycles = AtomicUsize::new(0);
         let failed: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let moved_err: Mutex<Option<String>> = Mutex::new(None);
         std::thread::scope(|s| {
             for _ in 0..READERS {
                 s.spawn(|| {
@@ -3981,10 +3966,7 @@ mod tests {
                     let moved = seal_issue(&layout, &id, None)
                         .and_then(|_| unseal_issue(&layout, &id, false));
                     if let Err(err) = moved {
-                        failed
-                            .lock()
-                            .unwrap()
-                            .push(format!("seal or unseal: {err:#}"));
+                        *moved_err.lock().unwrap() = Some(format!("{err:#}"));
                         break;
                     }
                     cycles.fetch_add(1, Ordering::Relaxed);
@@ -4003,6 +3985,9 @@ mod tests {
                 "the sealer ran {by_deadline} of {CYCLES} cycles in {DEADLINE:?} while {READERS} readers read"
             );
         });
+        if let Some(err) = moved_err.into_inner().unwrap() {
+            panic!("a seal or unseal failed: {err}");
+        }
         let failed = failed.into_inner().unwrap();
         assert!(
             failed.is_empty(),
@@ -4019,6 +4004,81 @@ mod tests {
     /// a text show of the id takes.
     #[test]
     fn a_seal_of_a_refiled_id_waits_for_a_show_on_the_named_project() {
+        writes_of_a_refiled_id_wait_for_a_show_on_the_named_project(&[
+            ("seal", |layout, id| seal_issue(layout, id, None)),
+            ("unseal", |layout, id| unseal_issue(layout, id, false)),
+        ]);
+    }
+
+    /// A note and a second refile of an id refiled out of the project it
+    /// names wait for a reader that holds that project's shared lock. A note
+    /// writes the file the id lives in, and a refile moves the id out of it.
+    #[test]
+    fn a_note_or_refile_of_a_refiled_id_waits_for_a_show_on_the_named_project() {
+        writes_of_a_refiled_id_wait_for_a_show_on_the_named_project(&[
+            ("note", |layout, id| {
+                crate::ops::note(layout, id, "noted after the refile")
+            }),
+            ("refile", |layout, id| {
+                crate::ops::refile(layout, id, "third")
+            }),
+        ]);
+    }
+
+    /// Write the target record for `branch` and return its id.
+    fn target_record(layout: &Layout, branch: &str) -> Result<String> {
+        let out = crate::target::apply(
+            layout,
+            &crate::target::TargetEdit {
+                repo: Some("github:acme/widgets".to_string()),
+                branch: Some(branch.to_string()),
+                ..crate::target::TargetEdit::default()
+            },
+        )?;
+        Ok(out.trim().to_string())
+    }
+
+    /// A target edit and a retarget of an id refiled out of the project it
+    /// names wait for a reader that holds that project's shared lock. Both
+    /// write the file the id lives in, as a note does.
+    #[test]
+    fn a_target_edit_of_a_refiled_id_waits_for_a_show_on_the_named_project() {
+        writes_of_a_refiled_id_wait_for_a_show_on_the_named_project(&[
+            ("target add", |layout, id| {
+                let add = target_record(layout, "feat-one")?;
+                crate::target::apply(
+                    layout,
+                    &crate::target::TargetEdit {
+                        issue: Some(id.to_string()),
+                        add: vec![add],
+                        ..crate::target::TargetEdit::default()
+                    },
+                )
+            }),
+            ("retarget", |layout, id| {
+                let from = target_record(layout, "feat-one")?;
+                let to = target_record(layout, "feat-two")?;
+                crate::target::apply(
+                    layout,
+                    &crate::target::TargetEdit {
+                        issue: Some(id.to_string()),
+                        from: Some(from),
+                        to: Some(to),
+                        ..crate::target::TargetEdit::default()
+                    },
+                )
+            }),
+        ]);
+    }
+
+    type RefiledWrite = fn(&Layout, &str) -> Result<String>;
+
+    /// Refile a new id to `other`, then run each write while a reader holds
+    /// the shared lock of the project the id names, and fail when one ends
+    /// before the reader lets go. `third` is there for a write to refile to.
+    fn writes_of_a_refiled_id_wait_for_a_show_on_the_named_project(
+        writes: &[(&str, RefiledWrite)],
+    ) {
         use std::sync::mpsc;
         use std::time::Duration;
         const HELD: Duration = Duration::from_secs(2);
@@ -4048,6 +4108,9 @@ mod tests {
         let other = layout.project_issues_path("other");
         fs::create_dir_all(other.parent().unwrap()).unwrap();
         fs::write(&other, "#+VISSUE: 1\n#+TODO: TODO | DONE\n").unwrap();
+        let third = layout.project_issues_path("third");
+        fs::create_dir_all(third.parent().unwrap()).unwrap();
+        fs::write(&third, "#+VISSUE: 1\n#+TODO: TODO | DONE\n").unwrap();
         let created = crate::ops::create(
             &layout,
             &init.project,
@@ -4065,12 +4128,7 @@ mod tests {
         let (_, resident, _) = find_by_id(&layout, &id).unwrap().unwrap();
         assert_eq!(resident, other);
 
-        type Move = fn(&Layout, &str) -> Result<String>;
-        let moves: [(&str, Move); 2] = [
-            ("seal", |layout, id| seal_issue(layout, id, None)),
-            ("unseal", |layout, id| unseal_issue(layout, id, false)),
-        ];
-        for (name, moved) in moves {
+        for &(name, moved) in writes {
             let (held_tx, held_rx) = mpsc::channel();
             let (go_tx, go_rx) = mpsc::channel::<()>();
             let (done_tx, done_rx) = mpsc::channel();

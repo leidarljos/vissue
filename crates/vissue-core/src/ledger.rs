@@ -201,11 +201,11 @@ pub fn migrate(layout: &crate::config::Layout, dry_run: bool) -> Result<String> 
 
 /// Copy every project in `layouts` while holding their locks.
 ///
-/// `show` reads without the lock, so a note that lands after one project's
-/// show and before that project's copy changes the later show. This holds
-/// every project lock first, writes `dir/before.txt`, runs a dry-run, copies,
-/// folds nothing (a board move under the lock is an error), and writes
-/// `dir/after.txt`.
+/// [`crate::report::show_all`] reads without the lock, so a note that lands
+/// after one project's show and before that project's copy changes the later
+/// show. This holds every project lock first, writes `dir/before.txt`, runs a
+/// dry-run, copies, folds nothing (a board move under the lock is an error),
+/// and writes `dir/after.txt`.
 ///
 /// # Errors
 ///
@@ -1482,8 +1482,8 @@ fn append_record(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// A reader sees the new file whole or not at all, so an unseal that writes
-/// `issues/<id>.org` back never shows a show an empty issue file.
+/// A reader sees the new file whole or not at all, so a show never reads an
+/// empty `issues/<id>.org` while an unseal writes it back.
 fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     crate::store::create_file_atomically(path, bytes)
 }
