@@ -209,7 +209,8 @@ fn show_with_secrets_locked(layout: &Layout, id: &str, include_secrets: bool) ->
     // A ledger issue whose own file carries a copied preamble shows from that
     // file, so a show does not fold the whole project. When that preamble has
     // no `#+FILETAGS`, the show takes the copied preamble of the first issue
-    // file whose `#+VISSUE_LEDGER:` line comes before its first heading. When
+    // file whose `#+VISSUE_LEDGER:` line comes before its first heading and
+    // has text before it, and keeps its own when no file qualifies. When
     // each file has that line first, as vissue writes them, the Tags line
     // matches the fold and `show --json`. Any other issue shows from the fold,
     // as before.

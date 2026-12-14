@@ -97,16 +97,22 @@ pub(crate) fn load_one(
 }
 
 /// The copied preamble of the first issue file, in the order the directory
-/// lists them, whose `#+VISSUE_LEDGER:` line comes before its first heading.
-/// That is the preamble a fold of the project takes, unless an earlier file
-/// has a heading above its mark: the fold takes that file's text up to the
-/// mark, and this read skips it.
+/// lists them, whose `#+VISSUE_LEDGER:` line comes before its first heading
+/// and has text before it.
+///
+/// For files vissue writes, which carry that line ahead of the heading, this
+/// is the preamble a fold of the project takes. There are two exceptions. A
+/// file with a heading above its mark is passed over here, while the fold
+/// takes that file's text up to the mark when no earlier file has a copied
+/// preamble. A file the fold cannot parse fails the fold, while this read
+/// skips it when it cannot read that far, so a sibling whose body does not
+/// parse does not fail a show.
 ///
 /// [`load`] reads and parses every file to find it. This reads each file line
-/// by line and stops at its `#+VISSUE_LEDGER:` line, or at its first heading
-/// when it has none. A file with neither is read to its end. A file that
-/// cannot be read that far is skipped, so a sibling whose body does not parse
-/// does not fail a show.
+/// by line and stops at its `#+VISSUE_LEDGER:` line or its first heading,
+/// whichever comes first. A file with neither is read to its end. Lines are
+/// rejoined with `\n`, so on a CR LF file the text differs from the raw slice
+/// the fold takes.
 pub(crate) fn folded_preamble(issues_org: &Path) -> Option<String> {
     fs::read_dir(issues_dir(issues_org))
         .ok()?
@@ -119,16 +125,18 @@ pub(crate) fn folded_preamble(issues_org: &Path) -> Option<String> {
         .find_map(|file| preamble_head(&file))
 }
 
-/// The preamble copied into `file`. See [`preamble_head_from`].
+/// The preamble copied into `file`, or `None` when a heading sits above its
+/// `#+VISSUE_LEDGER:` line. See [`preamble_head_from`].
 fn preamble_head(file: &Path) -> Option<String> {
     preamble_head_from(std::io::BufReader::new(fs::File::open(file).ok()?))
 }
 
 /// The copied preamble at the top of `reader`, read line by line up to the
-/// `#+VISSUE_LEDGER:` line. A heading line ends the search, so a file without
-/// that line is read no further than its first heading, or to its end when it
-/// has no heading. `None` when the lines cannot be read that far or carry no
-/// preamble.
+/// `#+VISSUE_LEDGER:` line. A heading line ends the search and drops what was
+/// read, even when the mark sits lower, so the read stops at the mark or the
+/// first heading, whichever comes first, or at the end when there is neither.
+/// `None` when a heading comes first, the lines cannot be read that far, or
+/// they carry no preamble.
 fn preamble_head_from(reader: impl std::io::BufRead) -> Option<String> {
     let mut head = String::new();
     for line in reader.lines() {
@@ -1771,7 +1779,8 @@ Body two.
     }
 
     /// A shown file whose copied preamble has no `#+FILETAGS` prints the tags
-    /// the fold prints, and no Tags line when no file has them.
+    /// the fold prints, and no Tags line when no file has them, when each
+    /// file has its `#+VISSUE_LEDGER:` line before its first heading.
     #[test]
     fn a_show_without_filetags_prints_the_tags_of_the_fold() {
         let (_dir, layout) = layout_with_fixture();
@@ -1787,7 +1796,8 @@ Body two.
     }
 
     /// A heading tag on a file with no `#+FILETAGS` comes first, then any file
-    /// tags the fold takes, as Org lists them.
+    /// tags the fold takes, as Org lists them, when each file has its
+    /// `#+VISSUE_LEDGER:` line before its first heading.
     #[test]
     fn a_heading_tag_comes_before_the_file_tags_of_the_fold() {
         let (_dir, layout) = layout_with_fixture();
