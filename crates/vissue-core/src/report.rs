@@ -197,10 +197,20 @@ pub fn show(layout: &Layout, id: &str) -> Result<String> {
 pub fn show_with_secrets(layout: &Layout, id: &str, include_secrets: bool) -> Result<String> {
     let (h, board, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
-    let doc = IssueDoc::parse_file(&project, &board)?;
-    let file = doc.heading_path(&h.id);
-    let summary = crate::sealed::summary_for_issue(&board, &project, &h.id, !doc.is_sealed(&h.id))?;
-    let mut out = format_show(&doc.preamble, file, &project, &h, summary.as_ref())?;
+    // A ledger issue whose own file carries the preamble shows from that
+    // file, so a show does not fold the whole project. Any other issue
+    // shows from the fold, as before.
+    let (preamble, file, sealed) = match crate::ledger::load_one(&board, &h.id)? {
+        Some((_, file, Some(preamble))) => (preamble, file, false),
+        _ => {
+            let doc = IssueDoc::parse_file(&project, &board)?;
+            let sealed = doc.is_sealed(&h.id);
+            let file = doc.heading_path(&h.id).to_path_buf();
+            (doc.preamble, file, sealed)
+        }
+    };
+    let summary = crate::sealed::summary_for_issue(&board, &project, &h.id, !sealed)?;
+    let mut out = format_show(&preamble, &file, &project, &h, summary.as_ref())?;
     if include_secrets && let Some(ref s) = summary {
         if s.locked {
             return Err(anyhow!(
@@ -2303,6 +2313,38 @@ pub fn backlinks(layout: &Layout, target_id: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each issue of a ledger project shown from its own file prints what a
+    /// show over the folded project prints, file line included.
+    #[test]
+    fn a_show_from_the_issue_file_matches_a_show_over_the_fold() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path(), "Software");
+        let board = layout.project_issues_path("sample");
+        std::fs::create_dir_all(board.parent().unwrap()).unwrap();
+        std::fs::write(
+            &board,
+            "#+TITLE: sample issues\n#+VISSUE: 1\n#+FILETAGS: :issues:sample:noexport:\n#+TAGS: ui cli\n#+TODO: TODO STARTED BLOCKED | DONE CANCELLED\n\n* TODO [#C] First :ui:\n:PROPERTIES:\n:ID:         sample-aaaa\n:CREATED:    [2026-10-04 Sun]\n:END:\n\nBody one.\n\n* STARTED [#A] Second\n:PROPERTIES:\n:ID:         sample-bbbb\n:BLOCKED_BY: sample-aaaa\n:END:\n",
+        )
+        .unwrap();
+        crate::ledger::migrate(&layout, false).unwrap();
+        let doc = IssueDoc::parse_file("sample", &board).unwrap();
+        assert_eq!(doc.headings.len(), 2);
+        for h in &doc.headings {
+            let summary =
+                crate::sealed::summary_for_issue(&board, "sample", &h.id, !doc.is_sealed(&h.id))
+                    .unwrap();
+            let folded = format_show(
+                &doc.preamble,
+                doc.heading_path(&h.id),
+                "sample",
+                h,
+                summary.as_ref(),
+            )
+            .unwrap();
+            assert_eq!(show(&layout, &h.id).unwrap(), folded, "{}", h.id);
+        }
+    }
 
     #[test]
     fn dot_labels_escape_untrusted_issue_text() {

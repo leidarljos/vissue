@@ -61,6 +61,37 @@ pub(crate) fn ledger_file_path(issues_org: &Path, id: &str) -> PathBuf {
     issues_dir(issues_org).join(file_name(id))
 }
 
+/// One plaintext issue read from its own ledger file, without folding the
+/// rest of the project.
+///
+/// `None` when the project is not a ledger, no file carries the id's name,
+/// the file holds another id, or its records end in a tombstone. A caller
+/// then reads the whole project as before. Alongside the heading and its
+/// file comes the preamble copied into that file, if it has one.
+///
+/// # Errors
+///
+/// Returns an error if the issue's file exists but cannot be read or does
+/// not parse.
+pub(crate) fn load_one(
+    issues_org: &Path,
+    id: &str,
+) -> Result<Option<(IssueHeading, PathBuf, Option<String>)>> {
+    if !is_ledger(issues_org) {
+        return Ok(None);
+    }
+    let file = ledger_file_path(issues_org, id);
+    if !file.is_file() {
+        return Ok(None);
+    }
+    let loaded = read_file(issues_org, &file)?;
+    if loaded.tombstoned || loaded.heading.id != id {
+        return Ok(None);
+    }
+    let preamble = copied_preamble(&loaded.source);
+    Ok(Some((loaded.heading, loaded.file, preamble)))
+}
+
 pub(crate) fn write_heading_file(doc: &IssueDoc, heading: &IssueHeading) -> Result<()> {
     let rendered = heading.render();
     let (start, end) = rendered_span(&doc.preamble, &rendered);
@@ -1467,6 +1498,125 @@ Body two.
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, FIXTURE).unwrap();
         (dir, layout)
+    }
+
+    const OTHER: &str = "\
+#+TITLE: other issues
+#+VISSUE: 1
+#+TODO: TODO STARTED BLOCKED | DONE CANCELLED
+
+* TODO [#B] Elsewhere
+:PROPERTIES:
+:ID:         other-zzzz
+:END:
+";
+
+    /// Write a `sample-zzzz.org` that does not parse into the ledger of
+    /// `sample`, so a fold of the whole project fails.
+    fn break_a_sibling(layout: &Layout) {
+        let board = layout.project_issues_path("sample");
+        fs::write(
+            issues_dir(&board).join("sample-zzzz.org"),
+            "* TODO no id here\n:PROPERTIES:\n:END:\n",
+        )
+        .unwrap();
+        assert!(
+            IssueDoc::parse_file("sample", &board).is_err(),
+            "the sibling must break a fold of the project for this test to say anything"
+        );
+    }
+
+    /// A lookup reads the issue's own ledger file and no other file in the
+    /// project: a sibling that does not parse fails a fold of the project,
+    /// and does not fail the lookup. The heading is the one the fold gave.
+    #[test]
+    fn a_lookup_reads_the_issue_file_and_not_its_siblings() {
+        let (_dir, layout) = layout_with_fixture();
+        let board = layout.project_issues_path("sample");
+        migrate(&layout, false).unwrap();
+        let folded = IssueDoc::parse_file("sample", &board)
+            .unwrap()
+            .headings
+            .into_iter()
+            .find(|h| h.id == "sample-aaaa")
+            .expect("in the fold");
+        break_a_sibling(&layout);
+        let (h, path, project) = crate::store::find_by_id(&layout, "sample-aaaa")
+            .unwrap()
+            .expect("found");
+        assert_eq!(h, folded);
+        assert_eq!(path, board);
+        assert_eq!(project, "sample");
+    }
+
+    /// A show reads the issue's own file and the preamble copied into it,
+    /// so a sibling that does not parse leaves the show as it was.
+    #[test]
+    fn a_show_reads_the_issue_file_and_not_its_siblings() {
+        let (_dir, layout) = layout_with_fixture();
+        migrate(&layout, false).unwrap();
+        let shown = report::show(&layout, "sample-aaaa").unwrap();
+        break_a_sibling(&layout);
+        assert_eq!(report::show(&layout, "sample-aaaa").unwrap(), shown);
+    }
+
+    /// An id refiled out of the project it names leaves a tombstone under
+    /// its name there. The lookup reads past it and finds the live heading
+    /// in the project it moved to, as a fold of every project does.
+    #[test]
+    fn a_lookup_reads_past_a_tombstone_to_the_refiled_issue() {
+        let (_dir, layout) = layout_with_fixture();
+        let other = layout.project_issues_path("other");
+        fs::create_dir_all(other.parent().unwrap()).unwrap();
+        fs::write(&other, OTHER).unwrap();
+        migrate(&layout, false).unwrap();
+        ops::refile(&layout, "sample-aaaa", "other").unwrap();
+        let board = layout.project_issues_path("sample");
+        let file = issues_dir(&board).join(file_name("sample-aaaa"));
+        assert!(read_file(&board, &file).unwrap().tombstoned);
+        let (h, path, project) = crate::store::find_by_id(&layout, "sample-aaaa")
+            .unwrap()
+            .expect("found");
+        assert_eq!(h.title, "First");
+        assert_eq!(path, other);
+        assert_eq!(project, "other");
+        let shown = report::show(&layout, "sample-aaaa").unwrap();
+        assert!(shown.contains("Project:  other"), "{shown}");
+    }
+
+    /// An id that names one ledger project and lives in another from the
+    /// start is found by the scan. An id in another case and an id no
+    /// project holds are not found, as before.
+    #[test]
+    fn a_lookup_by_an_id_that_names_another_project_scans() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path(), "Software");
+        for (project, id) in [("home", "away-k9k9"), ("away", "away-other")] {
+            let path = layout.project_issues_path(project);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(
+                &path,
+                format!(
+                    "#+TODO: TODO STARTED BLOCKED | DONE CANCELLED\n\n* TODO [#B] Heading {id}\n:PROPERTIES:\n:ID:         {id}\n:END:\n"
+                ),
+            )
+            .unwrap();
+        }
+        migrate(&layout, false).unwrap();
+        assert!(is_ledger(&layout.project_issues_path("away")));
+        let (h, _, project) = crate::store::find_by_id(&layout, "away-k9k9")
+            .unwrap()
+            .expect("found");
+        assert_eq!(h.id, "away-k9k9");
+        assert_eq!(project, "home");
+        for missing in ["AWAY-K9K9", "away-none", "zzz-k9k9"] {
+            assert!(
+                crate::store::find_by_id(&layout, missing)
+                    .unwrap()
+                    .is_none(),
+                "{missing}"
+            );
+        }
     }
 
     #[test]

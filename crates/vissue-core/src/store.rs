@@ -1100,9 +1100,11 @@ pub fn project_selected(project: &str, filter: Option<&str>) -> bool {
 ///
 /// The project the id names, the longest project whose name and a `-` start
 /// it, is read first, so a verb about one issue on a large tracker parses one
-/// project rather than every project ahead of it in the listing. An id that
+/// project rather than every project ahead of it in the listing. When that
+/// project is a ledger, the issue's own file under its id is read first, and
+/// a live heading there answers without folding the project. An id that
 /// does not live in the project it names, such as one refiled elsewhere, is
-/// still found by reading the others in listing order.
+/// still found by reading the projects in turn.
 ///
 /// # Errors
 ///
@@ -1111,6 +1113,10 @@ pub fn find_by_id(layout: &Layout, id: &str) -> Result<Option<(IssueHeading, Pat
     let mut projects = list_projects(layout)?;
     if let Some(at) = own_project(&projects, id) {
         let own = projects.remove(at);
+        let path = layout.project_issues_path(&own);
+        if let Some((h, _, _)) = crate::ledger::load_one(&path, id)? {
+            return Ok(Some((h, path, own)));
+        }
         projects.insert(0, own);
     }
     for project in projects {
