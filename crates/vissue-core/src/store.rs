@@ -227,6 +227,10 @@ fn pass_turn(path: &Path) -> Result<()> {
 /// [`with_issues_read_lock`] on the project `id` names, or `f` unlocked when
 /// `layout` has no such project.
 ///
+/// A writer that moves `id` between places, such as a seal or an unseal,
+/// must also hold the issues lock of [`named_issues_path`], since an id
+/// refiled elsewhere lives in another project's file.
+///
 /// # Errors
 ///
 /// Returns an error if the projects cannot be listed, the lock cannot be
@@ -235,11 +239,21 @@ pub(crate) fn with_id_read_lock<R, F>(layout: &Layout, id: &str, f: F) -> Result
 where
     F: FnOnce() -> Result<R>,
 {
-    let projects = list_projects(layout)?;
-    match own_project(&projects, id) {
-        Some(at) => with_issues_read_lock(&layout.project_issues_path(&projects[at]), f),
+    match named_issues_path(layout, id)? {
+        Some(path) => with_issues_read_lock(&path, f),
         None => f(),
     }
+}
+
+/// The issues file of the project `id` names, whose lock
+/// [`with_id_read_lock`] takes, or `None` when `layout` has no such project.
+///
+/// # Errors
+///
+/// Returns an error if the projects cannot be listed.
+pub(crate) fn named_issues_path(layout: &Layout, id: &str) -> Result<Option<PathBuf>> {
+    let projects = list_projects(layout)?;
+    Ok(own_project(&projects, id).map(|at| layout.project_issues_path(&projects[at])))
 }
 
 /// Create a file through `create` and read it back from the hook that runs

@@ -30,6 +30,7 @@ use crate::ledger;
 use crate::model::IssueHeading;
 use crate::store::{
     IssueDoc, find_by_id, list_projects, replace_file_atomically, with_issues_lock,
+    with_issues_locks,
 };
 
 /// Current outer envelope and inner payload wire version.
@@ -2203,6 +2204,21 @@ fn append_missing_lines(path: &Path, lines: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// Run `f` under the issues lock of `path`, the file `id` lives in, and of the
+/// project `id` names, whose lock a show of `id` shares. After a refile the
+/// two differ.
+fn with_move_locks<R>(
+    layout: &Layout,
+    id: &str,
+    path: &Path,
+    f: impl FnOnce() -> Result<R>,
+) -> Result<R> {
+    let named = crate::store::named_issues_path(layout, id)?;
+    let mut paths = vec![path];
+    paths.extend(named.as_deref());
+    with_issues_locks(&paths, f)
+}
+
 /// Convert an existing plaintext issue into a selectively encrypted ticket.
 ///
 /// Writes a `TicketSnapshot` `.srec` chunk into `issues/<id>.sealed/` and
@@ -2223,7 +2239,7 @@ pub fn seal_issue(layout: &Layout, id: &str, scope: Option<&str>) -> Result<Stri
         .unwrap_or(&cfg.encryption.default_scope)
         .to_string();
 
-    with_issues_lock(&path, || {
+    with_move_locks(layout, id, &path, || {
         let doc = IssueDoc::parse_file(&project, &path)?;
         if doc.sealed_ids.contains(id) {
             return Err(anyhow!("{id} is already an encrypted ticket").into());
@@ -2311,7 +2327,7 @@ pub fn unseal_issue(layout: &Layout, id: &str, drop_secrets: bool) -> Result<Str
     let (_h0, path, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
 
-    with_issues_lock(&path, || {
+    with_move_locks(layout, id, &path, || {
         let Some(fold) = load_sealed_ticket(&path, &project, id)? else {
             return Err(anyhow!("{id} is not an encrypted ticket").into());
         };
@@ -3996,5 +4012,99 @@ mod tests {
             failed.first()
         );
         assert!(reads.load(Ordering::Relaxed) > 0, "no read ran");
+    }
+
+    /// A seal or unseal of an id refiled out of the project it names waits
+    /// for a reader that holds that project's shared lock, which is the lock
+    /// a text show of the id takes.
+    #[test]
+    fn a_seal_of_a_refiled_id_waits_for_a_show_on_the_named_project() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        const HELD: Duration = Duration::from_secs(2);
+        const REACH: Duration = Duration::from_secs(10);
+        let tmp = tempfile::tempdir().unwrap();
+        let xdg = tmp.path().join("xdg");
+        let cfg_file = tmp.path().join("vissue-user-config.toml");
+        let repo = tmp.path().join("refile-repo");
+        fs::create_dir_all(&xdg).unwrap();
+        fs::create_dir_all(&repo).unwrap();
+        let env = [
+            ("XDG_CONFIG_HOME", Some(xdg.to_str().unwrap())),
+            ("VISSUE_CONFIG", Some(cfg_file.to_str().unwrap())),
+            ("VISSUE_AGE_IDENTITY", None),
+            ("LJOS_AGE_IDENTITY", None),
+            ("VISSUE_AGE_IDENTITIES", None),
+            ("VISSUE_NO_DEFAULT_KEYS", None),
+        ];
+        let _g = EnvGuard::new(&env);
+        let init = init_in_repo(InitInRepoOpts {
+            cwd: Some(&repo),
+            register: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let layout = Layout::new(&init.tracker_root, IN_REPO_PREFIX);
+        let other = layout.project_issues_path("other");
+        fs::create_dir_all(other.parent().unwrap()).unwrap();
+        fs::write(&other, "#+VISSUE: 1\n#+TODO: TODO | DONE\n").unwrap();
+        let created = crate::ops::create(
+            &layout,
+            &init.project,
+            "Refiled ticket",
+            crate::ops::CreateOpts::default(),
+        )
+        .unwrap();
+        let id = created
+            .split_whitespace()
+            .find(|tok| tok.starts_with(&format!("{}-", init.project)))
+            .unwrap()
+            .trim_end_matches(':')
+            .to_string();
+        crate::ops::refile(&layout, &id, "other").unwrap();
+        let (_, resident, _) = find_by_id(&layout, &id).unwrap().unwrap();
+        assert_eq!(resident, other);
+
+        type Move = fn(&Layout, &str) -> Result<String>;
+        let moves: [(&str, Move); 2] = [
+            ("seal", |layout, id| seal_issue(layout, id, None)),
+            ("unseal", |layout, id| unseal_issue(layout, id, false)),
+        ];
+        for (name, moved) in moves {
+            let (held_tx, held_rx) = mpsc::channel();
+            let (go_tx, go_rx) = mpsc::channel::<()>();
+            let (done_tx, done_rx) = mpsc::channel();
+            let (layout, id, env) = (&layout, id.as_str(), &env);
+            let early = std::thread::scope(|s| {
+                let reader = s.spawn(move || {
+                    let _g = EnvGuard::new(env);
+                    crate::store::with_id_read_lock(layout, id, || {
+                        held_tx.send(()).unwrap();
+                        let _ = go_rx.recv_timeout(REACH);
+                        Ok(())
+                    })
+                });
+                held_rx
+                    .recv_timeout(REACH)
+                    .expect("the reader never took the lock");
+                let writer = s.spawn(move || {
+                    let _g = EnvGuard::new(env);
+                    let out = moved(layout, id);
+                    let _ = done_tx.send(());
+                    out
+                });
+                let early = done_rx.recv_timeout(HELD).is_ok();
+                go_tx.send(()).unwrap();
+                reader.join().unwrap().unwrap();
+                writer.join().unwrap().unwrap();
+                early
+            });
+            assert!(
+                !early,
+                "the {name} finished while a show held the named project's lock"
+            );
+        }
+        let shown = crate::report::show(&layout, &id).unwrap();
+        assert!(shown.contains(&format!("ID:       {id}")), "{shown}");
     }
 }
