@@ -96,6 +96,57 @@ pub(crate) fn load_one(
     Ok(Some((loaded.heading, loaded.file, preamble)))
 }
 
+/// The copied preamble of the first issue file, in the order the directory
+/// lists them, whose `#+VISSUE_LEDGER:` line comes before its first heading.
+/// That is the preamble a fold of the project takes, unless an earlier file
+/// has a heading above its mark: the fold takes that file's text up to the
+/// mark, and this read skips it.
+///
+/// [`load`] reads and parses every file to find it. This reads each file line
+/// by line and stops at its `#+VISSUE_LEDGER:` line, or at its first heading
+/// when it has none. A file with neither is read to its end. A file that
+/// cannot be read that far is skipped, so a sibling whose body does not parse
+/// does not fail a show.
+pub(crate) fn folded_preamble(issues_org: &Path) -> Option<String> {
+    fs::read_dir(issues_dir(issues_org))
+        .ok()?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| !name.starts_with('.') && name.ends_with(".org"))
+        })
+        .find_map(|file| preamble_head(&file))
+}
+
+/// The preamble copied into `file`. See [`preamble_head_from`].
+fn preamble_head(file: &Path) -> Option<String> {
+    preamble_head_from(std::io::BufReader::new(fs::File::open(file).ok()?))
+}
+
+/// The copied preamble at the top of `reader`, read line by line up to the
+/// `#+VISSUE_LEDGER:` line. A heading line ends the search, so a file without
+/// that line is read no further than its first heading, or to its end when it
+/// has no heading. `None` when the lines cannot be read that far or carry no
+/// preamble.
+fn preamble_head_from(reader: impl std::io::BufRead) -> Option<String> {
+    let mut head = String::new();
+    for line in reader.lines() {
+        let line = line.ok()?;
+        if let Some(at) = line.find(LEDGER_MARK) {
+            head.push_str(&line[..at]);
+            head.push_str(LEDGER_MARK);
+            return copied_preamble(&head);
+        }
+        if crate::org::is_headline(&line) {
+            return None;
+        }
+        head.push_str(&line);
+        head.push('\n');
+    }
+    None
+}
+
 pub(crate) fn write_heading_file(doc: &IssueDoc, heading: &IssueHeading) -> Result<()> {
     let rendered = heading.render();
     let (start, end) = rendered_span(&doc.preamble, &rendered);
@@ -1668,6 +1719,145 @@ Body two.
         assert_eq!(path, board);
         let shown = report::show(&layout, "sample-aaaa").unwrap();
         assert!(shown.contains("Title:    First on the board"), "{shown}");
+    }
+
+    /// Rewrite the `#+FILETAGS` line in the ledger file of `id`, or drop it
+    /// when `tags` is `None`. Migrate writes
+    /// `#+FILETAGS: :issues:sample:noexport:`. A later call rewrites the line
+    /// this helper already left. The rest of the copied preamble stays, so
+    /// the file still carries one.
+    fn set_filetags(layout: &Layout, id: &str, tags: Option<&str>) {
+        let file = issues_dir(&layout.project_issues_path("sample")).join(file_name(id));
+        let text = fs::read_to_string(&file).unwrap();
+        let Some(current) = text.lines().find(|line| line.starts_with("#+FILETAGS:")) else {
+            panic!("no #+FILETAGS line in {text}");
+        };
+        let line = format!("{current}\n");
+        assert_eq!(text.matches(line.as_str()).count(), 1, "{text}");
+        let new = tags.map_or_else(String::new, |tags| format!("#+FILETAGS: {tags}\n"));
+        let text = text.replacen(&line, &new, 1);
+        assert!(copied_preamble(&text).is_some(), "{text}");
+        fs::write(&file, text).unwrap();
+    }
+
+    fn tags_line(shown: &str) -> Option<&str> {
+        shown.lines().find(|line| line.starts_with("Tags:"))
+    }
+
+    /// A shown file whose copied preamble has `#+FILETAGS` prints those and
+    /// not another file's.
+    #[test]
+    fn a_show_takes_the_issue_files_own_filetags() {
+        let (_dir, layout) = layout_with_fixture();
+        migrate(&layout, false).unwrap();
+        set_filetags(&layout, "sample-aaaa", Some(":issues:sample:fromaaaa:"));
+        set_filetags(&layout, "sample-bbbb", Some(":issues:sample:frombbbb:"));
+        let shown = report::show(&layout, "sample-bbbb").unwrap();
+        assert_eq!(
+            tags_line(&shown),
+            Some("Tags:     issues, sample, frombbbb"),
+            "{shown}"
+        );
+        let shown = report::show(&layout, "sample-aaaa").unwrap();
+        assert_eq!(
+            tags_line(&shown),
+            Some("Tags:     issues, sample, fromaaaa"),
+            "{shown}"
+        );
+    }
+
+    /// The Tags line a show prints for `sample-bbbb` when its copied preamble
+    /// has no `#+FILETAGS` and `sample-aaaa` has `:fromaaaa:`: the fold's, which
+    /// has those tags only when it took the preamble of `sample-aaaa`. The
+    /// directory order decides that, so the tests read it off the fold.
+    fn fold_tags(layout: &Layout, heading_tags: &[&str]) -> Option<String> {
+        let board = layout.project_issues_path("sample");
+        let folded = IssueDoc::parse_file("sample", &board).unwrap().preamble;
+        let mut tags = heading_tags.to_vec();
+        if folded.contains(":fromaaaa:") {
+            tags.extend(["issues", "sample", "fromaaaa"]);
+        }
+        (!tags.is_empty()).then(|| format!("Tags:     {}", tags.join(", ")))
+    }
+
+    /// A shown file whose copied preamble has no `#+FILETAGS` prints the tags
+    /// the fold prints, and no Tags line when no file has them.
+    #[test]
+    fn a_show_without_filetags_prints_the_tags_of_the_fold() {
+        let (_dir, layout) = layout_with_fixture();
+        migrate(&layout, false).unwrap();
+        set_filetags(&layout, "sample-aaaa", Some(":issues:sample:fromaaaa:"));
+        set_filetags(&layout, "sample-bbbb", None);
+        let expected = fold_tags(&layout, &[]);
+        let shown = report::show(&layout, "sample-bbbb").unwrap();
+        assert_eq!(tags_line(&shown), expected.as_deref(), "{shown}");
+        set_filetags(&layout, "sample-aaaa", None);
+        let shown = report::show(&layout, "sample-bbbb").unwrap();
+        assert_eq!(tags_line(&shown), None, "{shown}");
+    }
+
+    /// A heading tag on a file with no `#+FILETAGS` comes first, then any file
+    /// tags the fold takes, as Org lists them.
+    #[test]
+    fn a_heading_tag_comes_before_the_file_tags_of_the_fold() {
+        let (_dir, layout) = layout_with_fixture();
+        migrate(&layout, false).unwrap();
+        set_filetags(&layout, "sample-aaaa", Some(":issues:sample:fromaaaa:"));
+        set_filetags(&layout, "sample-bbbb", None);
+        let file = issues_dir(&layout.project_issues_path("sample")).join(file_name("sample-bbbb"));
+        let text = fs::read_to_string(&file).unwrap();
+        let heading = "* STARTED [#A] Second\n";
+        assert_eq!(text.matches(heading).count(), 1, "{text}");
+        fs::write(
+            &file,
+            text.replacen(heading, "* STARTED [#A] Second :ui:\n", 1),
+        )
+        .unwrap();
+        let expected = fold_tags(&layout, &["ui"]);
+        let shown = report::show(&layout, "sample-bbbb").unwrap();
+        assert_eq!(tags_line(&shown), expected.as_deref(), "{shown}");
+    }
+
+    /// Siblings that fail the fold do not fail a show of a file without
+    /// `#+FILETAGS` and do not change its tags. One has no
+    /// `#+VISSUE_LEDGER:` line and bytes after its heading that are not text.
+    #[test]
+    fn a_broken_sibling_does_not_fail_a_show_without_filetags() {
+        let (_dir, layout) = layout_with_fixture();
+        migrate(&layout, false).unwrap();
+        set_filetags(&layout, "sample-aaaa", Some(":issues:sample:fromaaaa:"));
+        set_filetags(&layout, "sample-bbbb", None);
+        let expected = fold_tags(&layout, &[]);
+        break_a_sibling(&layout);
+        let board = layout.project_issues_path("sample");
+        fs::write(
+            issues_dir(&board).join("sample-0000.org"),
+            b"* TODO no id here\n:PROPERTIES:\n:END:\n\xff\xfe not text\n",
+        )
+        .unwrap();
+        assert!(IssueDoc::parse_file("sample", &board).is_err());
+        let shown = report::show(&layout, "sample-bbbb").unwrap();
+        assert_eq!(tags_line(&shown), expected.as_deref(), "{shown}");
+    }
+
+    /// A file without the `#+VISSUE_LEDGER:` line is read no further than its
+    /// first heading, and a file with it no further than that line.
+    #[test]
+    fn a_preamble_read_stops_at_the_mark_or_the_first_heading() {
+        let head = "#+TITLE: s\n#+FILETAGS: :a:\n";
+        let rest = "* TODO h\n:PROPERTIES:\n:END:\nbody\n";
+        let mut bare = std::io::Cursor::new(format!("{head}{rest}"));
+        assert_eq!(preamble_head_from(&mut bare), None);
+        assert_eq!(bare.position(), (head.len() + "* TODO h\n".len()) as u64);
+        let mut marked = std::io::Cursor::new(format!("{head}{LEDGER_MARK}\n{rest}"));
+        assert_eq!(
+            preamble_head_from(&mut marked).as_deref(),
+            Some(head.trim_end())
+        );
+        assert_eq!(
+            marked.position(),
+            (head.len() + LEDGER_MARK.len() + 1) as u64
+        );
     }
 
     #[test]

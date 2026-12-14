@@ -197,14 +197,20 @@ pub fn show(layout: &Layout, id: &str) -> Result<String> {
 pub fn show_with_secrets(layout: &Layout, id: &str, include_secrets: bool) -> Result<String> {
     let (h, board, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
-    // A ledger issue whose own file carries a preamble with `#+FILETAGS`
-    // shows from that file, so a show does not fold the whole project. Any
-    // other issue shows from the fold, as before, so its Tags line takes the
-    // file tags the fold, `show --json` and `list --tag` take.
+    // A ledger issue whose own file carries a copied preamble shows from that
+    // file, so a show does not fold the whole project. When that preamble has
+    // no `#+FILETAGS`, the show takes the copied preamble of the first issue
+    // file whose `#+VISSUE_LEDGER:` line comes before its first heading. When
+    // each file has that line first, as vissue writes them, the Tags line
+    // matches the fold and `show --json`. Any other issue shows from the fold,
+    // as before.
     let (preamble, file, sealed) = match crate::ledger::load_one(&board, &h.id)? {
-        Some((_, file, Some(preamble)))
-            if crate::org::preamble_has_keyword(&preamble, "FILETAGS") =>
-        {
+        Some((_, file, Some(preamble))) => {
+            let preamble = if crate::org::preamble_has_keyword(&preamble, "FILETAGS") {
+                preamble
+            } else {
+                crate::ledger::folded_preamble(&board).unwrap_or(preamble)
+            };
             (preamble, file, false)
         }
         _ => {
