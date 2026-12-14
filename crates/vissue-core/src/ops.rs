@@ -6,15 +6,16 @@ use crate::error::Result;
 use chrono::NaiveDate;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::config::{Layout, VissueConfig};
 use crate::error::Error;
 use crate::graph::DependencyGraph;
 use crate::model::{IssueHeading, LogEntry, today_inactive_bracket};
 use crate::store::{
-    IssueDoc, collect_org_ids, detect_project_from_ctx, detect_project_from_ctx_until, find_by_id,
-    generate_id, load_all, resolve_existing_project_case, with_issues_lock, with_issues_locks,
+    IssueDoc, collect_org_ids, collect_org_ids_under, detect_project_from_ctx,
+    detect_project_from_ctx_until, find_by_id, generate_id, load_all,
+    resolve_existing_project_case, with_issues_lock, with_issues_locks,
 };
 
 /// Resolve the project to act on. An explicit name wins; then a current
@@ -127,6 +128,8 @@ pub struct CreateOpts<'a> {
     pub extra_id_paths: &'a [PathBuf],
     /// Keep this id instead of minting one. It must be `{project}-` plus a
     /// suffix of `0-9a-z`, and it must be free in this file and in the twins.
+    /// An id that another project or a sealed directory holds, on this layout
+    /// or on a twin's, is refused too.
     pub id: Option<&'a str>,
     /// Store the new issue encrypted under `issues/<id>.sealed/` rather than
     /// in plaintext `issues.org` / `issues/<id>.org`.
@@ -218,7 +221,8 @@ pub fn create(layout: &Layout, project: &str, title: &str, opts: CreateOpts<'_>)
         return Err(anyhow!("--parent {p} does not refer to any known id").into());
     }
 
-    // Every file the mint consults is locked; with_issues_locks dedups paths.
+    // The target file and its twins are locked; with_issues_locks dedups paths.
+    // The other files the id walk reads are not.
     let mut lock_paths: Vec<PathBuf> = vec![path.clone()];
     lock_paths.extend(opts.extra_id_paths.iter().cloned());
     let lock_refs: Vec<&Path> = lock_paths.iter().map(PathBuf::as_path).collect();
@@ -234,6 +238,7 @@ pub fn create(layout: &Layout, project: &str, title: &str, opts: CreateOpts<'_>)
                 taken.extend(doc.known_ids());
             }
         }
+        taken.extend(ids_taken_anywhere(layout, &project, opts.extra_id_paths)?);
         let id = if let Some(want) = opts.id {
             validate_explicit_id(&project, want)?;
             if taken.iter().any(|seen| seen == want) {
@@ -341,10 +346,31 @@ pub fn create(layout: &Layout, project: &str, title: &str, opts: CreateOpts<'_>)
     })
 }
 
+/// Every id a new heading must not take beyond its own file: each org id and
+/// sealed id under `layout`, and under the layout of each twin file. A
+/// heading refiled to another project keeps its id, so the target project's
+/// file and its twins alone leave that id looking free.
+fn ids_taken_anywhere(layout: &Layout, project: &str, twins: &[PathBuf]) -> Result<Vec<String>> {
+    let mut ids = collect_org_ids(layout)?;
+    // A twin is `<root>/<prefix>/<project>/issues.org` on its layout, and a
+    // nested project such as `Infra/brio` adds one directory per part of its name.
+    // `Path::parent` skips a leading `./`, so that part adds none.
+    let depth = 1 + Path::new(project)
+        .components()
+        .filter(|part| !matches!(part, Component::CurDir))
+        .count();
+    for twin in twins {
+        if let Some(dir) = twin.ancestors().nth(depth) {
+            ids.extend(collect_org_ids_under(dir)?);
+        }
+    }
+    Ok(ids.into_iter().collect())
+}
+
 /// [`create`] for a projected board: a `* TODO` heading with its minted id,
 /// type, parent and tags appended to the board's inbox. The id is free in
-/// the mirror and the inbox, and a parent may be any id the corpus, the
-/// mirror or the inbox holds.
+/// the mirror, the inbox and every file the id walk reads, and a parent may
+/// be any id the corpus, the mirror or the inbox holds.
 fn create_in_inbox(
     layout: &Layout,
     board: &crate::projection::Board,
@@ -374,6 +400,7 @@ fn create_in_inbox(
             .map(str::to_string)
             .collect();
         taken.extend(opts.extra_ids.iter().cloned());
+        taken.extend(ids_taken_anywhere(layout, project, opts.extra_id_paths)?);
         if let Some(p) = opts.parent
             && !taken.iter().any(|t| t == p)
             && !collect_org_ids(layout)?.contains(p)
@@ -2583,6 +2610,7 @@ pub fn reject(layout: &Layout, src: &str, opts: RejectOpts<'_>) -> Result<String
             }
             let dst_id = if creating {
                 push_successor(
+                    dst_layout,
                     &mut doc,
                     &dst_project,
                     dst_title,
@@ -2608,6 +2636,7 @@ pub fn reject(layout: &Layout, src: &str, opts: RejectOpts<'_>) -> Result<String
             }
             let dst_id = if creating {
                 push_successor(
+                    dst_layout,
                     &mut dst_doc,
                     &dst_project,
                     dst_title,
@@ -2640,6 +2669,7 @@ fn reject_to(opts: RejectOpts<'_>) -> Result<&str> {
 }
 
 fn push_successor(
+    layout: &Layout,
     doc: &mut IssueDoc,
     project: &str,
     title: &str,
@@ -2657,6 +2687,7 @@ fn push_successor(
             taken.extend(other.known_ids());
         }
     }
+    taken.extend(ids_taken_anywhere(layout, project, extra_id_paths)?);
     let id = generate_id(project, title, &taken, cfg.issues.id_length)?;
     let mut props = BTreeMap::new();
     props.insert("ID".into(), id.clone());
@@ -3808,6 +3839,271 @@ mod tests {
             err.to_string().contains(&id),
             "taken id must be named: {err}"
         );
+    }
+
+    /// An org file of headings with every `{project}-XY` id but
+    /// `{project}-zz`, as refiles out of that project would leave it.
+    fn all_but_zz(project: &str) -> String {
+        let mut body = String::from("#+TITLE: gpridge issues\n\n");
+        let alphabet = b"0123456789abcdefghijklmnopqrstuvwxyz";
+        for a in alphabet {
+            for b in alphabet {
+                if *a == b'z' && *b == b'z' {
+                    continue;
+                }
+                let id = format!("{project}-{}{}", *a as char, *b as char);
+                body.push_str(&format!(
+                    "* TODO refiled {id}\n:PROPERTIES:\n:ID:         {id}\n:END:\n\n"
+                ));
+            }
+        }
+        body
+    }
+
+    fn write_project(layout: &Layout, project: &str, body: &str) {
+        let path = layout.project_issues_path(project);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+
+    /// An org file with one heading that has `id`.
+    fn holding(id: &str) -> String {
+        format!("* TODO held\n:PROPERTIES:\n:ID:         {id}\n:END:\n")
+    }
+
+    /// Pins the id seed on this thread, so a mint that misses a taken id
+    /// returns that id on every run and never the free one by luck.
+    struct SeedPin;
+
+    impl SeedPin {
+        fn zero() -> Self {
+            crate::process_env::override_var(crate::store::ID_SEED_ENV, Some("0"));
+            SeedPin
+        }
+    }
+
+    impl Drop for SeedPin {
+        fn drop(&mut self) {
+            crate::process_env::clear_override(crate::store::ID_SEED_ENV);
+        }
+    }
+
+    /// A refiled heading keeps its id in its new project, so the old
+    /// project cannot take that id again by name.
+    #[test]
+    fn an_id_refiled_out_of_its_project_is_not_free_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = fresh_layout(dir.path());
+        let moved = CreateOpts {
+            id: Some("sample-mpu7"),
+            ..Default::default()
+        };
+        create(&layout, "sample", "moved later", moved).unwrap();
+        refile(&layout, "sample-mpu7", "gpridge").unwrap();
+        let err = create(&layout, "sample", "second copy", moved).unwrap_err();
+        assert!(
+            err.to_string().contains("--id sample-mpu7 already exists"),
+            "{err}"
+        );
+    }
+
+    /// A twin of a nested project is one directory deeper, so the walk still
+    /// starts at the twin's projects directory and a sibling there holds the id.
+    #[test]
+    fn a_nested_project_sees_an_id_a_sibling_holds_on_a_twin_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = fresh_layout(&dir.path().join("own"));
+        let twin = fresh_layout(&dir.path().join("twin"));
+        write_project(&twin, "acme", &holding("Infra/brio-3c4d"));
+        let twins = vec![twin.project_issues_path("Infra/brio")];
+        let opts = CreateOpts {
+            id: Some("Infra/brio-3c4d"),
+            extra_id_paths: &twins,
+            ..Default::default()
+        };
+        let err = create(&own, "Infra/brio", "nested", opts).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("--id Infra/brio-3c4d already exists"),
+            "{err}"
+        );
+    }
+
+    /// The same holds when the sibling has the id only as a sealed directory.
+    #[test]
+    fn a_nested_project_sees_an_id_a_sibling_seals_on_a_twin_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = fresh_layout(&dir.path().join("own"));
+        let twin = fresh_layout(&dir.path().join("twin"));
+        let acme = twin.projects_dir().join("acme");
+        let sealed = acme.join("issues/Infra%2Fbrio-3c4d.sealed");
+        fs::create_dir_all(&sealed).unwrap();
+        fs::write(sealed.join("x.srec"), "").unwrap();
+        let twins = vec![twin.project_issues_path("Infra/brio")];
+        let opts = CreateOpts {
+            id: Some("Infra/brio-3c4d"),
+            extra_id_paths: &twins,
+            ..Default::default()
+        };
+        let err = create(&own, "Infra/brio", "nested", opts).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("--id Infra/brio-3c4d already exists"),
+            "{err}"
+        );
+    }
+
+    /// A leading `./` adds no directory, so `./Infra/brio` still walks from
+    /// the twin's projects directory and sees an id sealed four levels down.
+    #[test]
+    fn a_dot_slash_project_sees_an_id_sealed_deep_on_a_twin_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = fresh_layout(&dir.path().join("own"));
+        let twin = fresh_layout(&dir.path().join("twin"));
+        let brio = twin.project_issues_path("Infra/brio");
+        let sealed = crate::sealed::sealed_dir(&brio, "./Infra/brio-3c4d");
+        fs::create_dir_all(&sealed).unwrap();
+        fs::write(sealed.join("x.srec"), "").unwrap();
+        let twins = vec![twin.project_issues_path("./Infra/brio")];
+        let opts = CreateOpts {
+            id: Some("./Infra/brio-3c4d"),
+            extra_id_paths: &twins,
+            ..Default::default()
+        };
+        let err = create(&own, "./Infra/brio", "nested", opts).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("--id ./Infra/brio-3c4d already exists"),
+            "{err}"
+        );
+    }
+
+    /// With `id_length = 2` another project holds 1295 of the 1296
+    /// `sample-` ids, so a mint that reads the whole tracker returns the
+    /// one free id.
+    #[test]
+    fn a_mint_skips_ids_held_in_another_project() {
+        let _seed = SeedPin::zero();
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("vissue.toml"), "[issues]\nid_length = 2\n").unwrap();
+        let layout = fresh_layout(dir.path());
+        write_project(&layout, "gpridge", &all_but_zz("sample"));
+        let quiet = CreateOpts {
+            quiet: true,
+            ..Default::default()
+        };
+        let id = create(&layout, "sample", "a new one", quiet).unwrap();
+        assert_eq!(id.trim(), "sample-zz");
+    }
+
+    /// The same holds for a project on a twin layout: its twin path names
+    /// the layout, and every project there is read.
+    #[test]
+    fn a_mint_skips_ids_held_in_another_project_on_a_twin_layout() {
+        let _seed = SeedPin::zero();
+        let dir = tempfile::tempdir().unwrap();
+        let own_root = dir.path().join("own");
+        let twin_root = dir.path().join("twin");
+        fs::create_dir_all(&own_root).unwrap();
+        fs::write(own_root.join("vissue.toml"), "[issues]\nid_length = 2\n").unwrap();
+        let own = fresh_layout(&own_root);
+        let twin = fresh_layout(&twin_root);
+        write_project(&twin, "gpridge", &all_but_zz("sample"));
+        // The CLI passes the default layout first, so the twin that holds
+        // the ids is not the first path.
+        let twins = vec![
+            own.project_issues_path("sample"),
+            twin.project_issues_path("sample"),
+        ];
+        let opts = CreateOpts {
+            quiet: true,
+            extra_id_paths: &twins,
+            ..Default::default()
+        };
+        let id = create(&own, "sample", "a new one", opts).unwrap();
+        assert_eq!(id.trim(), "sample-zz");
+    }
+
+    /// A successor minted by `reject --project` skips them too.
+    #[test]
+    fn a_rejected_successor_skips_ids_held_in_another_project() {
+        let _seed = SeedPin::zero();
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("vissue.toml"), "[issues]\nid_length = 2\n").unwrap();
+        let layout = fresh_layout(dir.path());
+        write_project(&layout, "gpridge", &all_but_zz("sample"));
+        create(&layout, "other", "old approach", CreateOpts::default()).unwrap();
+        let src = only_id(&layout, "other");
+        let opts = RejectOpts {
+            project: Some("sample"),
+            title: Some("new approach"),
+            ..Default::default()
+        };
+        reject(&layout, &src, opts).unwrap();
+        assert_eq!(only_id(&layout, "sample"), "sample-zz");
+    }
+
+    /// A create into a projected board's inbox skips them too.
+    #[test]
+    fn an_inbox_mint_skips_ids_held_in_another_project() {
+        let _seed = SeedPin::zero();
+        let dir = tempfile::tempdir().unwrap();
+        let layout = fresh_layout(dir.path());
+        fs::write(
+            dir.path().join("vissue.toml"),
+            "[issues]\nid_length = 2\n\n[[projection.board]]\nproject = \"ljos\"\nsource = \"vault\"\nmirror = \"m/ljos.org\"\ninbox = \"Software/ljos/inbox.org\"\n",
+        )
+        .unwrap();
+        write_project(&layout, "gpridge", &all_but_zz("ljos"));
+        let out = create(&layout, "ljos", "an audit", CreateOpts::default()).unwrap();
+        assert_eq!(out.split_whitespace().next(), Some("ljos-zz"), "{out}");
+    }
+
+    /// A successor reads the layout of each twin path it is given.
+    #[test]
+    fn a_rejected_successor_skips_ids_held_in_another_project_on_a_twin_layout() {
+        let _seed = SeedPin::zero();
+        let dir = tempfile::tempdir().unwrap();
+        let own_root = dir.path().join("own");
+        fs::create_dir_all(&own_root).unwrap();
+        fs::write(own_root.join("vissue.toml"), "[issues]\nid_length = 2\n").unwrap();
+        let layout = fresh_layout(&own_root);
+        let twin = fresh_layout(&dir.path().join("twin"));
+        write_project(&twin, "gpridge", &all_but_zz("sample"));
+        create(&layout, "other", "old approach", CreateOpts::default()).unwrap();
+        let src = only_id(&layout, "other");
+        let twins = vec![twin.project_issues_path("sample")];
+        let opts = RejectOpts {
+            project: Some("sample"),
+            title: Some("new approach"),
+            dst_extra_id_paths: &twins,
+            ..Default::default()
+        };
+        reject(&layout, &src, opts).unwrap();
+        assert_eq!(only_id(&layout, "sample"), "sample-zz");
+    }
+
+    /// An inbox create reads the layout of each twin path it is given.
+    #[test]
+    fn an_inbox_mint_skips_ids_held_in_another_project_on_a_twin_layout() {
+        let _seed = SeedPin::zero();
+        let dir = tempfile::tempdir().unwrap();
+        let own_root = dir.path().join("own");
+        let layout = fresh_layout(&own_root);
+        fs::write(
+            own_root.join("vissue.toml"),
+            "[issues]\nid_length = 2\n\n[[projection.board]]\nproject = \"ljos\"\nsource = \"vault\"\nmirror = \"m/ljos.org\"\ninbox = \"Software/ljos/inbox.org\"\n",
+        )
+        .unwrap();
+        let twin = fresh_layout(&dir.path().join("twin"));
+        write_project(&twin, "gpridge", &all_but_zz("ljos"));
+        let twins = vec![twin.project_issues_path("ljos")];
+        let opts = CreateOpts {
+            extra_id_paths: &twins,
+            ..Default::default()
+        };
+        let out = create(&layout, "ljos", "an audit", opts).unwrap();
+        assert_eq!(out.split_whitespace().next(), Some("ljos-zz"), "{out}");
     }
 
     #[test]
