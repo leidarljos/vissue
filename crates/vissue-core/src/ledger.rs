@@ -1627,6 +1627,49 @@ Body two.
         }
     }
 
+    /// A file under one id's name that holds another id does not answer a
+    /// lookup of the name: the scan runs, and finds no such id.
+    #[test]
+    fn a_file_named_for_one_id_holding_another_does_not_answer() {
+        let (_dir, layout) = layout_with_fixture();
+        migrate(&layout, false).unwrap();
+        let board = layout.project_issues_path("sample");
+        let dir = issues_dir(&board);
+        fs::copy(
+            dir.join(file_name("sample-bbbb")),
+            dir.join(file_name("sample-cccc")),
+        )
+        .unwrap();
+        assert!(
+            crate::store::find_by_id(&layout, "sample-cccc")
+                .unwrap()
+                .is_none()
+        );
+        let (h, _, _) = crate::store::find_by_id(&layout, "sample-bbbb")
+            .unwrap()
+            .expect("found");
+        assert_eq!(h.id, "sample-bbbb");
+    }
+
+    /// Per-issue files left behind in a project without the ledger marker
+    /// are stale: the lookup and the show read the board.
+    #[test]
+    fn issue_files_without_the_marker_do_not_answer() {
+        let (_dir, layout) = layout_with_fixture();
+        migrate(&layout, false).unwrap();
+        let board = layout.project_issues_path("sample");
+        fs::remove_file(marker_path(&board)).unwrap();
+        fs::write(&board, FIXTURE.replace("] First", "] First on the board")).unwrap();
+        assert!(issues_dir(&board).join(file_name("sample-aaaa")).is_file());
+        let (h, path, _) = crate::store::find_by_id(&layout, "sample-aaaa")
+            .unwrap()
+            .expect("found");
+        assert_eq!(h.title, "First on the board");
+        assert_eq!(path, board);
+        let shown = report::show(&layout, "sample-aaaa").unwrap();
+        assert!(shown.contains("Title:    First on the board"), "{shown}");
+    }
+
     #[test]
     fn migrate_show_reads_the_per_issue_file_and_a_note_appends_to_one_file() {
         let (_dir, layout) = layout_with_fixture();
