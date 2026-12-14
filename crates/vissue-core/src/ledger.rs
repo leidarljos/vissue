@@ -66,8 +66,11 @@ pub(crate) fn ledger_file_path(issues_org: &Path, id: &str) -> PathBuf {
 ///
 /// `None` when the project is not a ledger, no file carries the id's name,
 /// the file holds another id, or its records end in a tombstone. A caller
-/// then reads the whole project as before. Alongside the heading and its
-/// file comes the preamble copied into that file, if it has one.
+/// then reads the whole project as before. A file that a seal in another
+/// process removes before it is read counts as missing: the seal wrote the
+/// sealed directory first, so the read of the whole project finds the id.
+/// Alongside the heading and its file comes the preamble copied into that
+/// file, if it has one.
 ///
 /// # Errors
 ///
@@ -81,10 +84,11 @@ pub(crate) fn load_one(
         return Ok(None);
     }
     let file = ledger_file_path(issues_org, id);
-    if !file.is_file() {
-        return Ok(None);
-    }
-    let loaded = read_file(issues_org, &file)?;
+    let source = match fs::read_to_string(&file) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        read => read.with_context(|| format!("read {}", file.display()))?,
+    };
+    let loaded = parse_loaded(issues_org, &file, source)?;
     if loaded.tombstoned || loaded.heading.id != id {
         return Ok(None);
     }
@@ -1007,6 +1011,10 @@ fn read_dir(issues_org: &Path) -> Result<Vec<Loaded>> {
 
 fn read_file(issues_org: &Path, file: &Path) -> Result<Loaded> {
     let source = fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
+    parse_loaded(issues_org, file, source)
+}
+
+fn parse_loaded(issues_org: &Path, file: &Path, source: String) -> Result<Loaded> {
     let (left, log) = split_log(&source);
     let doc = IssueDoc::parse("ledger", issues_org.to_path_buf(), left)
         .with_context(|| format!("parse {}", file.display()))?;
