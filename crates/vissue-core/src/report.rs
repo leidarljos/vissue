@@ -197,11 +197,16 @@ pub fn show(layout: &Layout, id: &str) -> Result<String> {
 pub fn show_with_secrets(layout: &Layout, id: &str, include_secrets: bool) -> Result<String> {
     let (h, board, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
-    // A ledger issue whose own file carries the preamble shows from that
-    // file, so a show does not fold the whole project. Any other issue
-    // shows from the fold, as before.
+    // A ledger issue whose own file carries a preamble with `#+FILETAGS`
+    // shows from that file, so a show does not fold the whole project. Any
+    // other issue shows from the fold, as before, so its Tags line takes the
+    // file tags the fold, `show --json` and `list --tag` take.
     let (preamble, file, sealed) = match crate::ledger::load_one(&board, &h.id)? {
-        Some((_, file, Some(preamble))) => (preamble, file, false),
+        Some((_, file, Some(preamble)))
+            if crate::org::preamble_has_keyword(&preamble, "FILETAGS") =>
+        {
+            (preamble, file, false)
+        }
         _ => {
             let doc = IssueDoc::parse_file(&project, &board)?;
             let sealed = doc.is_sealed(&h.id);
@@ -2344,6 +2349,40 @@ mod tests {
             .unwrap();
             assert_eq!(show(&layout, &h.id).unwrap(), folded, "{}", h.id);
         }
+    }
+
+    /// An issue file whose copied preamble has no `#+FILETAGS` shows over
+    /// the fold, so its Tags line takes the file tags the fold takes. Each
+    /// file in turn loses the line, so one of the turns has the fold take
+    /// the tags from the other file whatever order the directory lists.
+    #[test]
+    fn a_show_from_a_file_without_filetags_matches_a_show_over_the_fold() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path(), "Software");
+        let board = layout.project_issues_path("sample");
+        std::fs::create_dir_all(board.parent().unwrap()).unwrap();
+        std::fs::write(
+            &board,
+            "#+TITLE: sample issues\n#+VISSUE: 1\n#+FILETAGS: :issues:sample:noexport:\n#+TODO: TODO STARTED BLOCKED | DONE CANCELLED\n\n* TODO [#C] First\n:PROPERTIES:\n:ID:         sample-aaaa\n:END:\n\n* TODO [#B] Second\n:PROPERTIES:\n:ID:         sample-bbbb\n:END:\n",
+        )
+        .unwrap();
+        crate::ledger::migrate(&layout, false).unwrap();
+        let mut took_other_tags = false;
+        for id in ["sample-aaaa", "sample-bbbb"] {
+            let file = crate::ledger::ledger_file_path(&board, id);
+            let kept = std::fs::read_to_string(&file).unwrap();
+            let stripped = kept.replace("#+FILETAGS: :issues:sample:noexport:\n", "");
+            assert_ne!(stripped, kept);
+            std::fs::write(&file, stripped).unwrap();
+            let doc = IssueDoc::parse_file("sample", &board).unwrap();
+            let h = doc.headings.iter().find(|h| h.id == id).unwrap();
+            let folded =
+                format_show(&doc.preamble, doc.heading_path(id), "sample", h, None).unwrap();
+            assert_eq!(show(&layout, id).unwrap(), folded, "{id}");
+            took_other_tags |= folded.contains("Tags:     issues, sample, noexport");
+            std::fs::write(&file, kept).unwrap();
+        }
+        assert!(took_other_tags);
     }
 
     #[test]
