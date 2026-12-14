@@ -812,9 +812,9 @@ dependencies = [
 
 [[package]]
 name = "capnp"
-version = "0.27.3"
+version = "0.28.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "98216f4102645406ce4dbb0d2b3511cae502537885bae5662812ccc1fe6b04e7"
+checksum = "0afdbf49974e88c2f8f07c9f5e45117f79771bc9e7870c9963b22ec7ad709262"
 dependencies = [
  "embedded-io",
 ]
