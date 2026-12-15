@@ -2825,14 +2825,21 @@ fn first_existing_id_link(body: &str, known: &std::collections::HashSet<String>)
 pub fn normalize(layout: &Layout, project: Option<&str>, dry_run: bool) -> Result<String> {
     // A project's file can hold an id another project names, and a show of
     // that id takes the named project's lock.
-    with_all_issues_locks(layout, |_| normalize_locked(layout, project, dry_run))
+    with_all_issues_locks(layout, |locked| {
+        normalize_locked(layout, locked, project, dry_run)
+    })
 }
 
-/// [`normalize`] under the issues lock of every project.
-fn normalize_locked(layout: &Layout, project: Option<&str>, dry_run: bool) -> Result<String> {
+/// [`normalize`] under the issues lock of every project in `locked`.
+fn normalize_locked(
+    layout: &Layout,
+    locked: &[String],
+    project: Option<&str>,
+    dry_run: bool,
+) -> Result<String> {
     let projects = match project {
         Some(name) => vec![resolve_existing_project_case(layout, name)?],
-        None => crate::store::list_projects(layout)?,
+        None => locked.to_vec(),
     };
     let mut out = String::new();
     let mut files = 0usize;
