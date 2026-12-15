@@ -268,6 +268,31 @@ pub(crate) fn with_id_locks<R>(
     with_issues_locks(&all, f)
 }
 
+/// [`with_issues_locks`] on the issues file of every project in `layout`,
+/// with those projects passed to `f`.
+///
+/// A write that reads more than one project takes this before its first read
+/// and lets go after its last write. A write of one id takes the lock of the
+/// project the id names, which need not be a file the bulk write rewrites, so
+/// a lock on the rewritten files alone lets the two overlap.
+///
+/// # Errors
+///
+/// Returns an error if the projects cannot be listed or a lock cannot be
+/// taken, or whatever `f` returns.
+pub(crate) fn with_all_issues_locks<R>(
+    layout: &Layout,
+    f: impl FnOnce(&[String]) -> Result<R>,
+) -> Result<R> {
+    let projects = list_projects(layout)?;
+    let paths: Vec<PathBuf> = projects
+        .iter()
+        .map(|project| layout.project_issues_path(project))
+        .collect();
+    let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    with_issues_locks(&refs, || f(&projects))
+}
+
 /// The issues file of the project `id` names, whose lock
 /// [`with_id_read_lock`] takes, or `None` when `layout` has no such project.
 ///

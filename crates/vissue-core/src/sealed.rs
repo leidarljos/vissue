@@ -29,7 +29,8 @@ use crate::error::{Error, Result};
 use crate::ledger;
 use crate::model::IssueHeading;
 use crate::store::{
-    IssueDoc, find_by_id, list_projects, replace_file_atomically, with_id_locks, with_issues_lock,
+    IssueDoc, find_by_id, list_projects, replace_file_atomically, with_all_issues_locks,
+    with_id_locks,
 };
 
 /// Current outer envelope and inner payload wire version.
@@ -2713,22 +2714,24 @@ pub fn rekey_all(
     force: bool,
     dry_run: bool,
 ) -> Result<RekeyOutcome> {
-    let mut total = RekeyOutcome {
-        dry_run,
-        ..Default::default()
-    };
-    for project in list_projects(layout)? {
-        let issues_org = layout.project_issues_path(&project);
-        let ids = list_sealed_ids(&issues_org)?;
-        if ids.is_empty() {
-            continue;
-        }
-        with_issues_lock(&issues_org, || {
+    // A sealed id can sit in the file of another project than the one it
+    // names, and a show of that id takes the named project's lock.
+    with_all_issues_locks(layout, |projects| {
+        let mut total = RekeyOutcome {
+            dry_run,
+            ..Default::default()
+        };
+        for project in projects {
+            let issues_org = layout.project_issues_path(project);
+            let ids = list_sealed_ids(&issues_org)?;
+            if ids.is_empty() {
+                continue;
+            }
             for id in ids {
                 let piece = rekey_issue_locked(
                     layout,
                     &issues_org,
-                    &project,
+                    project,
                     &id,
                     scope_override,
                     force,
@@ -2741,10 +2744,9 @@ pub fn rekey_all(
                     total.target_fingerprint = piece.target_fingerprint;
                 }
             }
-            Ok(())
-        })?;
-    }
-    Ok(total)
+        }
+        Ok(total)
+    })
 }
 
 /// Compact `id`'s `.sealed/` directory: fold ticket ops into one fresh
@@ -4040,6 +4042,46 @@ mod tests {
                 },
             )
         })]);
+    }
+
+    /// A release of every claim one holder has waits for a reader that took
+    /// the shared lock of the project a refiled id names. The release
+    /// rewrites only the file the id lives in.
+    #[test]
+    fn a_release_of_a_holder_waits_for_a_show_of_a_refiled_id() {
+        writes_of_a_refiled_id_wait_for_a_show_on_the_named_project(&[
+            ("claim", |layout, id| {
+                crate::ops::claim_as(layout, id, false, "ada")
+            }),
+            ("release", |layout, _| {
+                crate::ops::release_holder_as(layout, "ada", None, None, false, "ada")
+            }),
+        ]);
+    }
+
+    /// A normalize waits for a reader that took the shared lock of the
+    /// project a refiled id names, when it runs on the project the id lives
+    /// in. It does not rewrite the named project.
+    #[test]
+    fn a_normalize_waits_for_a_show_of_a_refiled_id() {
+        writes_of_a_refiled_id_wait_for_a_show_on_the_named_project(&[(
+            "normalize",
+            |layout, _| crate::ops::normalize(layout, Some("other"), false),
+        )]);
+    }
+
+    /// A rekey of all ids waits for a reader that took the shared lock of
+    /// the project a refiled sealed id names. That project has no sealed id,
+    /// so the rekey rewrites nothing there.
+    #[test]
+    fn a_rekey_of_all_ids_waits_for_a_show_of_a_refiled_id() {
+        writes_of_a_refiled_id_wait_for_a_show_on_the_named_project(&[
+            ("seal", |layout, id| seal_issue(layout, id, None)),
+            ("rekey", |layout, _| {
+                rekey_all(layout, None, false, false).map(|out| format!("{out:?}"))
+            }),
+            ("unseal", |layout, id| unseal_issue(layout, id, false)),
+        ]);
     }
 
     /// Write the target record for `branch` and return its id.

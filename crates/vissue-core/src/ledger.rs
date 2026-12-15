@@ -182,21 +182,26 @@ pub(crate) fn write_heading_file(doc: &IssueDoc, heading: &IssueHeading) -> Resu
 /// Returns an error if a project file cannot be read, a heading has no usable
 /// line range, or a ledger file cannot be created.
 pub fn migrate(layout: &crate::config::Layout, dry_run: bool) -> Result<String> {
-    let projects = crate::store::list_projects(layout)?;
-    let mut report = String::new();
-    for project in projects {
-        let path = layout.project_issues_path(&project);
-        if dry_run {
-            report.push_str(&describe(&project, &path)?);
-            continue;
-        }
-        let piece = crate::store::with_issues_lock(&path, || migrate_locked(&project, &path))?;
-        report.push_str(&piece);
-    }
     if dry_run {
+        let mut report = String::new();
+        for project in crate::store::list_projects(layout)? {
+            let path = layout.project_issues_path(&project);
+            report.push_str(&describe(&project, &path)?);
+        }
         report.push_str("dry-run: wrote nothing\n");
+        return Ok(report);
     }
-    Ok(report)
+    // Every project stays locked until the last one is split, so a write of
+    // one id waits for the split of the file it lives in whichever project
+    // the id names.
+    crate::store::with_all_issues_locks(layout, |projects| {
+        let mut report = String::new();
+        for project in projects {
+            let path = layout.project_issues_path(project);
+            report.push_str(&migrate_locked(project, &path)?);
+        }
+        Ok(report)
+    })
 }
 
 /// Copy every project in `layouts` while holding their locks.
@@ -1858,6 +1863,61 @@ Body two.
             marked.position(),
             (head.len() + LEDGER_MARK.len() + 1) as u64
         );
+    }
+
+    /// A migrate keeps every project locked until its last split. While a
+    /// reader has `sample` locked, the migrate waits there and keeps `other`,
+    /// which sorts first, locked, so a show of an id in `other` waits too.
+    /// Neither board is rewritten.
+    #[test]
+    fn a_migrate_keeps_every_project_locked_until_it_is_done() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        const HELD: Duration = Duration::from_secs(2);
+        const REACH: Duration = Duration::from_secs(10);
+        let (_dir, layout) = layout_with_fixture();
+        let other = layout.project_issues_path("other");
+        fs::create_dir_all(other.parent().unwrap()).unwrap();
+        fs::write(&other, OTHER).unwrap();
+        let sample = layout.project_issues_path("sample");
+        for path in [&other, &sample] {
+            crate::store::with_issues_lock(path, || Ok(())).unwrap();
+        }
+        let (held_tx, held_rx) = mpsc::channel();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let (seen_tx, seen_rx) = mpsc::channel();
+        let (layout, other, sample) = (&layout, &other, &sample);
+        let early = thread::scope(|s| {
+            let reader = s.spawn(move || {
+                crate::store::with_issues_read_lock(sample, || {
+                    held_tx.send(()).unwrap();
+                    let _ = go_rx.recv_timeout(REACH);
+                    Ok(())
+                })
+            });
+            held_rx
+                .recv_timeout(REACH)
+                .expect("the reader never took the lock");
+            let writer = s.spawn(move || migrate(layout, false));
+            thread::sleep(HELD);
+            let probe = s.spawn(move || {
+                let out = crate::store::with_issues_read_lock(other, || Ok(()));
+                let _ = seen_tx.send(());
+                out
+            });
+            let early = seen_rx.recv_timeout(HELD).is_ok();
+            go_tx.send(()).unwrap();
+            reader.join().unwrap().unwrap();
+            writer.join().unwrap().unwrap();
+            probe.join().unwrap().unwrap();
+            early
+        });
+        assert!(
+            !early,
+            "a show of other ran while the migrate waited for sample"
+        );
+        assert!(issues_dir(other).exists(), "other was not split");
+        assert!(issues_dir(sample).exists(), "sample was not split");
     }
 
     #[test]

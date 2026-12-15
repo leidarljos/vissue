@@ -15,7 +15,7 @@ use crate::model::{IssueHeading, LogEntry, today_inactive_bracket};
 use crate::store::{
     IssueDoc, collect_org_ids, collect_org_ids_under, detect_project_from_ctx,
     detect_project_from_ctx_until, find_by_id, generate_id, load_all, named_issues_path,
-    resolve_existing_project_case, with_id_locks, with_issues_lock, with_issues_locks,
+    resolve_existing_project_case, with_all_issues_locks, with_id_locks, with_issues_locks,
 };
 
 /// Resolve the project to act on. An explicit name wins; then a current
@@ -1498,6 +1498,22 @@ pub fn release_holder_as(
     if holder.trim().is_empty() {
         return Err(anyhow!("--holder given but empty").into());
     }
+    // A claim can sit in the file of another project than the one its id
+    // names, and a show of that id takes the named project's lock.
+    with_all_issues_locks(layout, |_| {
+        release_holder_locked(layout, holder, older_than, why, dry_run, identity)
+    })
+}
+
+/// [`release_holder_as`] under the issues lock of every project.
+fn release_holder_locked(
+    layout: &Layout,
+    holder: &str,
+    older_than: Option<i64>,
+    why: Option<&str>,
+    dry_run: bool,
+    identity: &str,
+) -> Result<String> {
     let today = chrono::Local::now().date_naive();
     let why_text = {
         let folded = why.map(fold_note_text).unwrap_or_default();
@@ -1593,36 +1609,31 @@ pub fn release_holder_as(
             .1
             .push(t.id.clone());
     }
-    let paths: Vec<PathBuf> = by_path.keys().cloned().collect();
-    let path_refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
-    with_issues_locks(&path_refs, || {
-        for (path, (project, ids)) in &by_path {
-            let mut doc = IssueDoc::parse_file(project, path)?;
-            for id in ids {
-                let h = doc
-                    .headings
-                    .iter_mut()
-                    .find(|x| x.id == *id)
-                    .ok_or_else(|| Error::IssueNotFound { id: id.clone() })?;
-                if h.claimed_by() != Some(holder) {
-                    continue;
-                }
-                h.release_claim();
-                h.logbook.insert(
-                    0,
-                    LogEntry {
-                        timestamp: LogEntry::now(),
-                        from_state: None,
-                        to_state: None,
-                        note: Some(note_line.clone()),
-                        raw: None,
-                    },
-                );
+    for (path, (project, ids)) in &by_path {
+        let mut doc = IssueDoc::parse_file(project, path)?;
+        for id in ids {
+            let h = doc
+                .headings
+                .iter_mut()
+                .find(|x| x.id == *id)
+                .ok_or_else(|| Error::IssueNotFound { id: id.clone() })?;
+            if h.claimed_by() != Some(holder) {
+                continue;
             }
-            doc.write()?;
+            h.release_claim();
+            h.logbook.insert(
+                0,
+                LogEntry {
+                    timestamp: LogEntry::now(),
+                    from_state: None,
+                    to_state: None,
+                    note: Some(note_line.clone()),
+                    raw: None,
+                },
+            );
         }
-        Ok(())
-    })?;
+        doc.write()?;
+    }
     Ok(out)
 }
 
@@ -2812,6 +2823,13 @@ fn first_existing_id_link(body: &str, known: &std::collections::HashSet<String>)
 ///
 /// Returns an error if a project file cannot be read or rewritten.
 pub fn normalize(layout: &Layout, project: Option<&str>, dry_run: bool) -> Result<String> {
+    // A project's file can hold an id another project names, and a show of
+    // that id takes the named project's lock.
+    with_all_issues_locks(layout, |_| normalize_locked(layout, project, dry_run))
+}
+
+/// [`normalize`] under the issues lock of every project.
+fn normalize_locked(layout: &Layout, project: Option<&str>, dry_run: bool) -> Result<String> {
     let projects = match project {
         Some(name) => vec![resolve_existing_project_case(layout, name)?],
         None => crate::store::list_projects(layout)?,
@@ -2828,7 +2846,7 @@ pub fn normalize(layout: &Layout, project: Option<&str>, dry_run: bool) -> Resul
         files += 1;
         let before =
             std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-        let report = with_issues_lock(&path, || {
+        let report = {
             let mut doc = IssueDoc::parse_file(&project, &path)?;
             let mut moved = 0usize;
             for h in &mut doc.headings {
@@ -2842,11 +2860,11 @@ pub fn normalize(layout: &Layout, project: Option<&str>, dry_run: bool) -> Resul
                 if !dry_run {
                     doc.write()?;
                 }
-                Ok(Some((moved, after.len())))
+                Some((moved, after.len()))
             } else {
-                Ok(None)
+                None
             }
-        })?;
+        };
         headings += IssueDoc::parse(&project, path.clone(), &before)
             .map(|d| d.headings.len())
             .unwrap_or(0);
