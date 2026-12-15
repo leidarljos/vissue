@@ -4061,24 +4061,33 @@ mod tests {
 
     /// A normalize waits for a reader that took the shared lock of the
     /// project a refiled id names, when it runs on the project the id lives
-    /// in. It does not rewrite the named project.
+    /// in. A legacy key planted on the id gives it a board to rewrite, and
+    /// it does not rewrite the named project.
     #[test]
     fn a_normalize_waits_for_a_show_of_a_refiled_id() {
         writes_of_a_refiled_id_wait_for_a_show_on_the_named_project(&[(
             "normalize",
-            |layout, _| crate::ops::normalize(layout, Some("other"), false),
+            |layout, id| {
+                let (_, path, _) = find_by_id(layout, id)?.expect("the refiled id");
+                let text = fs::read_to_string(&path)?;
+                let at = text.find(":END:").expect("a property drawer");
+                let planted = format!("{}:BLOCKEDBY:  {id}-none\n{}", &text[..at], &text[at..]);
+                fs::write(&path, planted)?;
+                crate::ops::normalize(layout, Some("other"), false)
+            },
         )]);
     }
 
     /// A rekey of all ids waits for a reader that took the shared lock of
-    /// the project a refiled sealed id names. That project has no sealed id,
+    /// the project a refiled sealed id names. The forced rekey rewrites the
+    /// chunk in the file the id lives in. The named project has no sealed id,
     /// so the rekey rewrites nothing there.
     #[test]
     fn a_rekey_of_all_ids_waits_for_a_show_of_a_refiled_id() {
         writes_of_a_refiled_id_wait_for_a_show_on_the_named_project(&[
             ("seal", |layout, id| seal_issue(layout, id, None)),
             ("rekey", |layout, _| {
-                rekey_all(layout, None, false, false).map(|out| format!("{out:?}"))
+                rekey_all(layout, None, true, false).map(|out| format!("{out:?}"))
             }),
             ("unseal", |layout, id| unseal_issue(layout, id, false)),
         ]);
@@ -4186,13 +4195,14 @@ mod tests {
         crate::ops::refile(&layout, &id, "other").unwrap();
         let (_, resident, _) = find_by_id(&layout, &id).unwrap().unwrap();
         assert_eq!(resident, other);
+        let named = layout.project_issues_path(&init.project);
 
         for &(name, moved) in writes {
             let (held_tx, held_rx) = mpsc::channel();
             let (go_tx, go_rx) = mpsc::channel::<()>();
             let (done_tx, done_rx) = mpsc::channel();
-            let (layout, id, env) = (&layout, id.as_str(), &env);
-            let early = std::thread::scope(|s| {
+            let (layout, id, env, named) = (&layout, id.as_str(), &env, named.as_path());
+            let (early, locked) = std::thread::scope(|s| {
                 let reader = s.spawn(move || {
                     let _g = EnvGuard::new(env);
                     crate::store::with_id_read_lock(layout, id, || {
@@ -4206,19 +4216,38 @@ mod tests {
                     .expect("the reader never took the lock");
                 let writer = s.spawn(move || {
                     let _g = EnvGuard::new(env);
+                    let locked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                    let _clear = {
+                        let locked = std::rc::Rc::clone(&locked);
+                        let named = named.to_path_buf();
+                        crate::store::hooks::set(move |at| {
+                            if at == crate::store::hooks::At::MidWrite {
+                                locked
+                                    .borrow_mut()
+                                    .push(crate::store::issues_lock_is_held(&named));
+                            }
+                        })
+                    };
                     let out = moved(layout, id);
                     let _ = done_tx.send(());
-                    out
+                    out.map(|_| locked.take())
                 });
                 let early = done_rx.recv_timeout(HELD).is_ok();
                 go_tx.send(()).unwrap();
                 reader.join().unwrap().unwrap();
-                writer.join().unwrap().unwrap();
-                early
+                let locked = writer.join().unwrap().unwrap();
+                (early, locked)
             });
             assert!(
                 !early,
                 "the {name} finished while a show held the named project's lock"
+            );
+            // A target edit writes the target record under that record's lock
+            // first, so only the last write must hold the named project's.
+            assert_eq!(
+                locked.last(),
+                Some(&true),
+                "the {name} made its last write without the named project's lock: {locked:?}"
             );
         }
         let shown = crate::report::show(&layout, &id).unwrap();

@@ -340,6 +340,25 @@ pub(crate) fn assert_no_part_reads(create: impl Fn(&Path, &[u8]) -> Result<()>) 
     assert_eq!(fs::read(&path).unwrap(), body, "the file is not whole");
 }
 
+/// Whether a writer holds the issues lock of `path`, so a shared lock taken
+/// here through a descriptor of its own is refused. A missing lock file is
+/// not held.
+#[cfg(test)]
+pub(crate) fn issues_lock_is_held(path: &Path) -> bool {
+    let lock_path = issues_lock_path(path);
+    let Ok(file) = fs::File::open(&lock_path) else {
+        return false;
+    };
+    match fs2::FileExt::try_lock_shared(&file) {
+        Ok(()) => {
+            let _ = fs2::FileExt::unlock(&file);
+            false
+        }
+        Err(err) if err.kind() == fs2::lock_contended_error().kind() => true,
+        Err(err) => panic!("try lock {}: {err}", lock_path.display()),
+    }
+}
+
 /// Hooks a test sets on its own thread, run where a writer holds its turn,
 /// where a reader holds the shared lock, and halfway through a synced write.
 #[cfg(test)]

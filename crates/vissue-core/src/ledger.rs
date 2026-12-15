@@ -1868,7 +1868,8 @@ Body two.
     /// A migrate keeps every project locked until its last split. While a
     /// reader has `sample` locked, the migrate waits there and keeps `other`,
     /// which sorts first, locked, so a show of an id in `other` waits too.
-    /// Neither board is rewritten.
+    /// Every file the split writes is written under both locks. Neither
+    /// board is rewritten.
     #[test]
     fn a_migrate_keeps_every_project_locked_until_it_is_done() {
         use std::sync::mpsc;
@@ -1887,7 +1888,7 @@ Body two.
         let (go_tx, go_rx) = mpsc::channel::<()>();
         let (seen_tx, seen_rx) = mpsc::channel();
         let (layout, other, sample) = (&layout, &other, &sample);
-        let early = thread::scope(|s| {
+        let (early, locked) = thread::scope(|s| {
             let reader = s.spawn(move || {
                 crate::store::with_issues_read_lock(sample, || {
                     held_tx.send(()).unwrap();
@@ -1898,7 +1899,23 @@ Body two.
             held_rx
                 .recv_timeout(REACH)
                 .expect("the reader never took the lock");
-            let writer = s.spawn(move || migrate(layout, false));
+            let writer = s.spawn(move || {
+                let locked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                let _clear = {
+                    let locked = std::rc::Rc::clone(&locked);
+                    let boards = [other.clone(), sample.clone()];
+                    crate::store::hooks::set(move |at| {
+                        if at == crate::store::hooks::At::MidWrite {
+                            locked.borrow_mut().push(
+                                boards
+                                    .iter()
+                                    .all(|board| crate::store::issues_lock_is_held(board)),
+                            );
+                        }
+                    })
+                };
+                migrate(layout, false).map(|_| locked.take())
+            });
             thread::sleep(HELD);
             let probe = s.spawn(move || {
                 let out = crate::store::with_issues_read_lock(other, || Ok(()));
@@ -1908,13 +1925,17 @@ Body two.
             let early = seen_rx.recv_timeout(HELD).is_ok();
             go_tx.send(()).unwrap();
             reader.join().unwrap().unwrap();
-            writer.join().unwrap().unwrap();
+            let locked = writer.join().unwrap().unwrap();
             probe.join().unwrap().unwrap();
-            early
+            (early, locked)
         });
         assert!(
             !early,
             "a show of other ran while the migrate waited for sample"
+        );
+        assert!(
+            !locked.is_empty() && locked.iter().all(|held| *held),
+            "the migrate wrote without both project locks: {locked:?}"
         );
         assert!(issues_dir(other).exists(), "other was not split");
         assert!(issues_dir(sample).exists(), "sample was not split");
