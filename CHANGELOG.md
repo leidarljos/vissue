@@ -6,6 +6,15 @@ All notable changes to vissue are recorded here. The format follows
 
 <!-- towncrier release notes start -->
 
+## [0.27.1](https://github.com/leidarljos/vissue/releases/tag/v0.27.1) - 2026-12-16
+
+### Changed
+
+- Eliminate full-vault `collect_org_ids` walks on `create` when no `[[id:...]]` links or parents require them, and parallelize corpus ID scans with a fast `:ID:` byte pre-filter.
+- Deduplicate preamble joining, setupfile merging, and `OrgScan` passes in `IssueDoc::parse`, and parallelize per-issue ledger parsing with rayon.
+- Isolate corrupt `.srec` chunks during vault loads while keeping `verify_issue` strict.
+- Reuse indexed `CatalogService` and dependency graphs across visible projects in CLI `list`/`ready`, add a resident generation-validated catalog cache with `spawn_blocking` in `vissue-mcp`, add incremental event-driven project reloads and client read timeouts in `vissue-serve`, and fsync parent directories on atomic writes.
+
 ## [0.27.0](https://github.com/leidarljos/vissue/releases/tag/v0.27.0) - 2026-12-16
 
 ### Changed

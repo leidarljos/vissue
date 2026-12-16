@@ -23,6 +23,12 @@ pub(crate) fn setup_file_cache() -> SetupFileCache {
     std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
+pub(crate) fn current_or_new_setup_file_cache() -> SetupFileCache {
+    SETUP_FILE_CACHE
+        .with(|slot| slot.borrow().clone())
+        .unwrap_or_else(setup_file_cache)
+}
+
 pub(crate) fn with_setup_file_cache<R>(cache: &SetupFileCache, f: impl FnOnce() -> R) -> R {
     struct Restore(Option<SetupFileCache>);
 
@@ -2037,7 +2043,16 @@ pub fn org_link_edges(
     body: &str,
     known_ids: &std::collections::HashSet<&str>,
 ) -> Vec<(String, f64)> {
-    scan_org_link_edges(body, Some(known_ids))
+    let pred = |id: &str| known_ids.contains(id);
+    scan_org_link_edges(body, Some(&pred))
+}
+
+/// Declared Org-link edges in `body` whose target satisfies `is_known`.
+pub(crate) fn org_link_edges_matching(
+    body: &str,
+    is_known: &dyn Fn(&str) -> bool,
+) -> Vec<(String, f64)> {
+    scan_org_link_edges(body, Some(is_known))
 }
 
 /// Every Org-link edge written in `body`, whether or not the target is loaded.
@@ -2048,20 +2063,17 @@ pub fn org_link_edges_written(body: &str) -> Vec<(String, f64)> {
     scan_org_link_edges(body, None)
 }
 
-fn scan_org_link_edges(
-    body: &str,
-    known_ids: Option<&std::collections::HashSet<&str>>,
-) -> Vec<(String, f64)> {
+fn scan_org_link_edges(body: &str, is_known: Option<&dyn Fn(&str) -> bool>) -> Vec<(String, f64)> {
     let mut edges = Vec::new();
     let consider = |raw: &str, edges: &mut Vec<(String, f64)>| {
-        if known_ids.is_none() && raw.contains("://") {
+        if is_known.is_none() && raw.contains("://") {
             return;
         }
         let Some((id, weight)) = link_target_edge(raw) else {
             return;
         };
-        if let Some(ids) = known_ids {
-            if !ids.contains(id) {
+        if let Some(known) = is_known {
+            if !known(id) {
                 return;
             }
         } else if id.contains(':') || id.chars().any(char::is_whitespace) {

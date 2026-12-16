@@ -14,8 +14,9 @@ use crate::graph::DependencyGraph;
 use crate::model::{IssueHeading, LogEntry, today_inactive_bracket};
 use crate::store::{
     IssueDoc, collect_org_ids, collect_org_ids_under, detect_project_from_ctx,
-    detect_project_from_ctx_until, find_by_id, generate_id, load_all, named_issues_path,
-    resolve_existing_project_case, with_all_issues_locks, with_id_locks, with_issues_locks,
+    detect_project_from_ctx_until, find_by_id, find_org_ids, generate_id, load_all,
+    named_issues_path, resolve_existing_project_case, with_all_issues_locks, with_id_locks,
+    with_issues_locks,
 };
 
 /// Resolve the project to act on. An explicit name wins; then a current
@@ -209,11 +210,20 @@ pub fn create(layout: &Layout, project: &str, title: &str, opts: CreateOpts<'_>)
         .into());
     }
 
-    // Parent and body [[id:]] both need the corpus id set; scan once.
-    let known_ids = if opts.parent.is_some() || opts.body.is_some() {
-        collect_org_ids(layout)?
-    } else {
+    // Parent and body [[id:]] links only need to resolve those candidate ids.
+    // Skip the corpus walk when neither is present, and short-circuit once
+    // every candidate is found.
+    let mut wanted = std::collections::HashSet::new();
+    if let Some(p) = opts.parent {
+        wanted.insert(p.to_string());
+    }
+    if let Some(body) = opts.body {
+        collect_id_link_targets(body, &mut wanted);
+    }
+    let known_ids = if wanted.is_empty() {
         std::collections::HashSet::new()
+    } else {
+        find_org_ids(layout, &wanted)?
     };
     if let Some(p) = opts.parent
         && !known_ids.contains(p)
@@ -403,7 +413,6 @@ fn create_in_inbox(
         taken.extend(ids_taken_anywhere(layout, project, opts.extra_id_paths)?);
         if let Some(p) = opts.parent
             && !taken.iter().any(|t| t == p)
-            && !collect_org_ids(layout)?.contains(p)
         {
             return Err(anyhow!("--parent {p} does not refer to any known id").into());
         }
@@ -2790,6 +2799,27 @@ fn append_reason(h: &mut IssueHeading, text: &str, identity: &str) {
     h.body.push('\n');
     h.body.push_str(text);
     h.body.push('\n');
+}
+
+/// Collect every `[[id:XXX]]` target id referenced in `body`.
+fn collect_id_link_targets(body: &str, out: &mut std::collections::HashSet<String>) {
+    let mut rest = body;
+    while let Some(start) = rest.find("[[") {
+        let after_start = &rest[start + 2..];
+        let Some(end) = after_start.find("]]") else {
+            break;
+        };
+        let raw = &after_start[..end];
+        let target = raw.split_once("][").map_or(raw, |(target, _)| target);
+        let target = target.trim();
+        if let Some(raw_id) = target.strip_prefix("id:") {
+            let (id, _) = crate::org::split_edge_token(raw_id);
+            if !id.is_empty() {
+                out.insert(id.to_string());
+            }
+        }
+        rest = &after_start[end + 2..];
+    }
 }
 
 /// First `[[id:XXX]]` (optionally `[[id:XXX][label]]`) whose id is in `known`.

@@ -116,10 +116,53 @@ pub fn list_in(
     Ok(format_issue_rows(recs, &rows))
 }
 
+/// [`list`] over an already-built [`CatalogService`], reusing its id index and
+/// cached unblock scores across repeated per-project queries.
+///
+/// # Errors
+///
+/// Does not fail for a parsed corpus.
+pub fn list_in_service(
+    svc: &CatalogService<'_>,
+    project_filter: Option<&str>,
+    state_filter: Option<&str>,
+    ready_only: bool,
+) -> Result<String> {
+    let rows = svc.issues_rows(ListQuery {
+        project: project_filter.map(str::to_string),
+        state: state_filter.map(str::to_string),
+        ready: ready_only,
+        ..ListQuery::default()
+    })?;
+    Ok(format_rows_in_service(svc, &rows))
+}
+
 /// The text rows `list` and `ready` print, for rows a caller already narrowed.
 #[must_use]
 pub fn format_rows(recs: &[IssueRec], rows: &[IssueRow]) -> String {
     format_issue_rows(recs, rows)
+}
+
+/// The text rows `list` and `ready` print, reusing `svc`'s id index when
+/// present instead of rebuilding a lookup map per call.
+#[must_use]
+pub fn format_rows_in_service(svc: &CatalogService<'_>, rows: &[IssueRow]) -> String {
+    if !svc.is_indexed() {
+        return format_issue_rows(svc.records(), rows);
+    }
+    let mut out = String::new();
+    for row in rows {
+        let suffix = svc
+            .record_by_id(&row.id)
+            .map(|r| claim_suffix(&r.heading))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "{:<22} {:<9} [#{}]  {}{}",
+            row.id, row.state, row.priority, row.title, suffix
+        );
+    }
+    out
 }
 
 fn format_issue_rows(recs: &[IssueRec], rows: &[IssueRow]) -> String {
@@ -176,6 +219,16 @@ pub fn ready(layout: &Layout, project_filter: Option<&str>) -> Result<String> {
 pub fn ready_in(recs: &[IssueRec], project_filter: Option<&str>) -> Result<String> {
     let rows = CatalogService::from_recs(recs).ready(project_filter)?;
     Ok(format_issue_rows(recs, &rows))
+}
+
+/// [`ready`] over an already-built [`CatalogService`]; see [`list_in_service`].
+///
+/// # Errors
+///
+/// Does not fail for a parsed corpus.
+pub fn ready_in_service(svc: &CatalogService<'_>, project_filter: Option<&str>) -> Result<String> {
+    let rows = svc.ready(project_filter)?;
+    Ok(format_rows_in_service(svc, &rows))
 }
 
 /// One issue's metadata, file range, and body text.
@@ -290,12 +343,16 @@ pub fn show_all(layout: &Layout) -> Result<String> {
         let doc = IssueDoc::parse_file(&project, &board)?;
         for heading in &doc.headings {
             let file = doc.heading_path(&heading.id);
-            let summary = crate::sealed::summary_for_issue(
-                &board,
-                &project,
-                &heading.id,
-                !doc.is_sealed(&heading.id),
-            )?;
+            let summary = if crate::sealed::is_corrupt_placeholder(heading) {
+                None
+            } else {
+                crate::sealed::summary_for_issue(
+                    &board,
+                    &project,
+                    &heading.id,
+                    !doc.is_sealed(&heading.id),
+                )?
+            };
             out.push_str(&format_show(
                 &doc.preamble,
                 file,
