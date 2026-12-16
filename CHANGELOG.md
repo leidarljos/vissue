@@ -6,6 +6,13 @@ All notable changes to vissue are recorded here. The format follows
 
 <!-- towncrier release notes start -->
 
+## [0.27.2](https://github.com/leidarljos/vissue/releases/tag/v0.27.2) - 2026-12-16
+
+### Fixed
+
+- Preserve `fs::read_dir` directory order in rayon-parallel `ledger::load` so copied-preamble fallback tags match `folded_preamble` and `vissue show`.
+- Regenerate `man/vissue.1` to match the released CLI version.
+
 ## [0.27.1](https://github.com/leidarljos/vissue/releases/tag/v0.27.1) - 2026-12-16
 
 ### Changed

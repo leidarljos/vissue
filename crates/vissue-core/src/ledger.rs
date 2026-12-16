@@ -1109,7 +1109,6 @@ fn read_dir(issues_org: &Path) -> Result<Vec<Loaded>> {
         }
         paths.push(path);
     }
-    paths.sort();
     let setup_files = crate::org::current_or_new_setup_file_cache();
     paths
         .into_par_iter()
