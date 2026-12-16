@@ -19,6 +19,17 @@ use crate::views::{
 pub(crate) const BODY_EXCERPT_MAX_LINES: usize = 40;
 pub(crate) const BODY_EXCERPT_MAX_CHARS: usize = 4000;
 
+/// Build an O(1) id-to-index map over `issues` for
+/// [`CatalogService::from_recs_indexed`].
+#[must_use]
+pub fn index_by_id(issues: &[IssueRec]) -> HashMap<String, usize> {
+    let mut by_id = HashMap::with_capacity(issues.len());
+    for (idx, rec) in issues.iter().enumerate() {
+        by_id.insert(rec.heading.id.clone(), idx);
+    }
+    by_id
+}
+
 /// An owned, reusable view of one tracker corpus.
 ///
 /// Loading a snapshot reads every project once, shares parsed setup-file
@@ -29,6 +40,7 @@ pub(crate) const BODY_EXCERPT_MAX_CHARS: usize = 4000;
 #[derive(Debug)]
 pub struct CatalogSnapshot {
     issues: Vec<IssueRec>,
+    by_id: HashMap<String, usize>,
     claims: HashMap<String, String>,
 }
 
@@ -47,6 +59,7 @@ impl CatalogSnapshot {
     /// index without touching the tracker.
     #[must_use]
     pub fn from_recs(issues: Vec<IssueRec>) -> Self {
+        let by_id = index_by_id(&issues);
         let claims = issues
             .iter()
             .filter_map(|rec| {
@@ -55,7 +68,11 @@ impl CatalogSnapshot {
                     .map(|holder| (rec.heading.id.clone(), holder.to_string()))
             })
             .collect();
-        Self { issues, claims }
+        Self {
+            issues,
+            by_id,
+            claims,
+        }
     }
 
     /// Every parsed issue record, in project and file order.
@@ -86,7 +103,7 @@ impl CatalogSnapshot {
     /// Read-only catalog queries over this snapshot.
     #[must_use]
     pub fn service(&self) -> CatalogService<'_> {
-        CatalogService::from_recs(&self.issues)
+        CatalogService::from_recs_indexed(&self.issues, &self.by_id)
     }
 }
 
@@ -249,6 +266,8 @@ pub fn shared_all(layout: &Layout) -> Result<std::sync::Arc<Vec<(String, IssueHe
 pub struct CatalogService<'a> {
     issues: &'a [IssueRec],
     by_id: Option<&'a HashMap<String, usize>>,
+    unblock_scores: std::sync::OnceLock<HashMap<String, f64>>,
+    known_cache: std::sync::OnceLock<HashSet<&'a str>>,
 }
 
 impl<'a> CatalogService<'a> {
@@ -257,6 +276,8 @@ impl<'a> CatalogService<'a> {
         Self {
             issues,
             by_id: None,
+            unblock_scores: std::sync::OnceLock::new(),
+            known_cache: std::sync::OnceLock::new(),
         }
     }
 
@@ -265,7 +286,62 @@ impl<'a> CatalogService<'a> {
         Self {
             issues,
             by_id: Some(by_id),
+            unblock_scores: std::sync::OnceLock::new(),
+            known_cache: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Underlying issue records held by this service.
+    #[must_use]
+    pub fn records(&self) -> &'a [IssueRec] {
+        self.issues
+    }
+
+    /// Look up one issue record by id, using the prebuilt index when available.
+    #[must_use]
+    pub fn record_by_id(&self, id: &str) -> Option<&'a IssueRec> {
+        if let Some(index) = self.by_id {
+            if let Some(&pos) = index.get(id)
+                && let Some(found) = self.issues.get(pos)
+                && found.heading.id == id
+            {
+                return Some(found);
+            }
+            if index.len() == self.issues.len() {
+                return None;
+            }
+        }
+        self.issues.iter().find(|r| r.heading.id == id)
+    }
+
+    pub(crate) fn is_indexed(&self) -> bool {
+        self.by_id.is_some()
+    }
+
+    fn is_known_id(&self, id: &str) -> bool {
+        if let Some(index) = self.by_id
+            && index.len() == self.issues.len()
+        {
+            return index
+                .get(id)
+                .and_then(|&pos| self.issues.get(pos))
+                .is_some_and(|r| r.heading.id == id);
+        }
+        let known = self.known_cache.get_or_init(|| {
+            self.issues
+                .iter()
+                .map(|rec| rec.heading.id.as_str())
+                .collect()
+        });
+        known.contains(id)
+    }
+
+    fn unblock_scores(&self) -> &HashMap<String, f64> {
+        self.unblock_scores.get_or_init(|| {
+            DependencyGraph::from_headings(self.issues.iter().map(|rec| &rec.heading))
+                .map(|graph| graph.unblock_scores())
+                .unwrap_or_default()
+        })
     }
 
     /// Count issues matching `project` without building or sorting rows.
@@ -277,17 +353,8 @@ impl<'a> CatalogService<'a> {
             .count() as u64
     }
 
-    fn rec(&self, id: &str) -> Result<&IssueRec> {
-        if let Some(index) = self.by_id
-            && let Some(&pos) = index.get(id)
-            && let Some(found) = self.issues.get(pos)
-            && found.heading.id == id
-        {
-            return Ok(found);
-        }
-        self.issues
-            .iter()
-            .find(|r| r.heading.id == id)
+    fn rec(&self, id: &str) -> Result<&'a IssueRec> {
+        self.record_by_id(id)
             .ok_or_else(|| Error::IssueNotFound { id: id.to_string() })
     }
 
@@ -297,7 +364,69 @@ impl<'a> CatalogService<'a> {
     ///
     /// Does not fail for a parsed catalog.
     pub fn issues_rows(&self, q: ListQuery) -> Result<Vec<IssueRow>> {
-        issues_rows_from(self.issues, q)
+        let mut picked: Vec<&IssueRec> = Vec::new();
+        for rec in self.issues {
+            if project_selected(&rec.project, q.project.as_deref())
+                && q.state.as_deref().is_none_or(|s| rec.heading.state == s)
+                && (!q.ready || READY_STATES.contains(&rec.heading.state.as_str()))
+            {
+                picked.push(rec);
+            }
+        }
+        if q.ready && !picked.is_empty() {
+            let holds = Holds::of_indexed(self.issues, &picked, self.by_id);
+            picked.retain(|rec| !holds.hold(rec));
+        }
+
+        let is_known = |id: &str| self.is_known_id(id);
+        let mut rows: Vec<(char, String, String, IssueRow)> = Vec::new();
+        for rec in picked {
+            if let Some(needle) = q.query.as_deref()
+                && !list_query_matches(rec, needle)
+            {
+                continue;
+            }
+            rows.push((
+                rec.heading.priority,
+                rec.heading.state.clone(),
+                rec.heading.id.clone(),
+                issue_row(rec, &is_known),
+            ));
+        }
+        // Scores come from the whole corpus passed in, not the filtered rows: a
+        // ready issue unblocks work that is itself still blocked, and that work
+        // may sit in another project.
+        let unblock = if q.ready && rows.len() > 1 {
+            Some(self.unblock_scores())
+        } else {
+            None
+        };
+        rows.sort_by(|a, b| {
+            let by_priority = a.0.cmp(&b.0);
+            if by_priority != std::cmp::Ordering::Equal {
+                return by_priority;
+            }
+            if let Some(scores) = unblock {
+                let right = scores.get(&b.2).copied().unwrap_or(0.0);
+                let left = scores.get(&a.2).copied().unwrap_or(0.0);
+                let by_unblock = right.total_cmp(&left);
+                if by_unblock != std::cmp::Ordering::Equal {
+                    return by_unblock;
+                }
+            }
+            a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2))
+        });
+        let mut out: Vec<IssueRow> = rows.into_iter().map(|r| r.3).collect();
+        let offset = q.offset.unwrap_or(0);
+        if offset >= out.len() {
+            out.clear();
+        } else if offset > 0 {
+            out = out.split_off(offset);
+        }
+        if let Some(limit) = q.limit {
+            out.truncate(limit);
+        }
+        Ok(out)
     }
 
     /// Actionable issues: TODO or STARTED with no open blocker.
@@ -306,14 +435,11 @@ impl<'a> CatalogService<'a> {
     ///
     /// Does not fail for a parsed catalog.
     pub fn ready(&self, project: Option<&str>) -> Result<Vec<IssueRow>> {
-        issues_rows_from(
-            self.issues,
-            ListQuery {
-                project: project.map(str::to_string),
-                ready: true,
-                ..ListQuery::default()
-            },
-        )
+        self.issues_rows(ListQuery {
+            project: project.map(str::to_string),
+            ready: true,
+            ..ListQuery::default()
+        })
     }
 
     /// One issue as a detail card, including body and logbook.
@@ -322,7 +448,8 @@ impl<'a> CatalogService<'a> {
     ///
     /// Returns an error if `id` is not in the catalog.
     pub fn detail(&self, id: &str) -> Result<IssueDetail> {
-        Ok(issue_detail(self.rec(id)?, self.issues))
+        let is_known = |candidate: &str| self.is_known_id(candidate);
+        Ok(issue_detail(self.rec(id)?, &is_known))
     }
 
     /// On-disk heading range, capped. Credential-shaped text is labeled, not withheld.
@@ -449,71 +576,7 @@ impl<'a> CatalogService<'a> {
 ///
 /// Does not fail for a parsed catalog.
 pub fn issues_rows_from(issues: &[IssueRec], q: ListQuery) -> Result<Vec<IssueRow>> {
-    let mut picked: Vec<&IssueRec> = Vec::new();
-    for rec in issues {
-        if project_selected(&rec.project, q.project.as_deref())
-            && q.state.as_deref().is_none_or(|s| rec.heading.state == s)
-            && (!q.ready || READY_STATES.contains(&rec.heading.state.as_str()))
-        {
-            picked.push(rec);
-        }
-    }
-    if q.ready {
-        let holds = Holds::of(issues, &picked);
-        picked.retain(|rec| !holds.hold(rec));
-    }
-
-    let known: HashSet<&str> = issues.iter().map(|rec| rec.heading.id.as_str()).collect();
-    let mut rows: Vec<(char, String, String, IssueRow)> = Vec::new();
-    for rec in picked {
-        if let Some(needle) = q.query.as_deref()
-            && !list_query_matches(rec, needle)
-        {
-            continue;
-        }
-        rows.push((
-            rec.heading.priority,
-            rec.heading.state.clone(),
-            rec.heading.id.clone(),
-            issue_row(rec, &known),
-        ));
-    }
-    // Scores come from the whole corpus passed in, not the filtered rows: a
-    // ready issue unblocks work that is itself still blocked, and that work
-    // may sit in another project.
-    let unblock = if q.ready {
-        DependencyGraph::from_headings(issues.iter().map(|rec| &rec.heading))
-            .map(|graph| graph.unblock_scores())
-            .unwrap_or_default()
-    } else {
-        HashMap::new()
-    };
-    rows.sort_by(|a, b| {
-        let by_priority = a.0.cmp(&b.0);
-        if by_priority != std::cmp::Ordering::Equal {
-            return by_priority;
-        }
-        if q.ready {
-            let right = unblock.get(&b.2).copied().unwrap_or(0.0);
-            let left = unblock.get(&a.2).copied().unwrap_or(0.0);
-            let by_unblock = right.total_cmp(&left);
-            if by_unblock != std::cmp::Ordering::Equal {
-                return by_unblock;
-            }
-        }
-        a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2))
-    });
-    let mut out: Vec<IssueRow> = rows.into_iter().map(|r| r.3).collect();
-    let offset = q.offset.unwrap_or(0);
-    if offset >= out.len() {
-        out.clear();
-    } else if offset > 0 {
-        out = out.split_off(offset);
-    }
-    if let Some(limit) = q.limit {
-        out.truncate(limit);
-    }
-    Ok(out)
+    CatalogService::from_recs(issues).issues_rows(q)
 }
 
 /// What keeps a `ready` candidate back: an open blocker, or an open sibling
@@ -537,7 +600,11 @@ fn steps_out_of_order(rec: &IssueRec) -> bool {
 }
 
 impl<'a> Holds<'a> {
-    fn of(issues: &'a [IssueRec], candidates: &[&IssueRec]) -> Self {
+    fn of_indexed(
+        issues: &'a [IssueRec],
+        candidates: &[&IssueRec],
+        by_id: Option<&HashMap<String, usize>>,
+    ) -> Self {
         let mut blockers: HashSet<String> = HashSet::new();
         let mut parents: HashSet<&str> = HashSet::new();
         for rec in candidates {
@@ -548,24 +615,35 @@ impl<'a> Holds<'a> {
                 parents.insert(parent);
             }
         }
-        let mut open_blockers = HashSet::new();
+        let mut open_blockers: HashSet<&'a str> = HashSet::new();
         // Should an id appear twice, its last heading decides whether it is
         // `ORDERED`.
-        let mut parent_recs: HashMap<&str, &IssueRec> = HashMap::new();
+        let mut parent_recs: HashMap<&'a str, &'a IssueRec> = HashMap::new();
         if !blockers.is_empty() || !parents.is_empty() {
-            for rec in issues {
-                let id = rec.heading.id.as_str();
-                if is_open(rec) && blockers.contains(id) {
-                    open_blockers.insert(id);
-                }
-                if parents.contains(id) {
-                    parent_recs.insert(id, rec);
-                }
+            if let Some(index) = by_id
+                && index.len() == issues.len()
+            {
+                Self::resolve_from_index(
+                    issues,
+                    index,
+                    &blockers,
+                    &parents,
+                    &mut open_blockers,
+                    &mut parent_recs,
+                );
+            } else {
+                Self::resolve_by_scan(
+                    issues,
+                    &blockers,
+                    &parents,
+                    &mut open_blockers,
+                    &mut parent_recs,
+                );
             }
         }
         parent_recs
             .retain(|_, rec| crate::org::org_property_is_set(&rec.heading.properties, "ORDERED"));
-        let mut ordered: HashMap<&str, Vec<&IssueRec>> = HashMap::new();
+        let mut ordered: HashMap<&'a str, Vec<&'a IssueRec>> = HashMap::new();
         if !parent_recs.is_empty() {
             for rec in issues {
                 if let Some(parent) = rec.heading.parent()
@@ -579,6 +657,51 @@ impl<'a> Holds<'a> {
         Self {
             open_blockers,
             ordered,
+        }
+    }
+
+    fn resolve_from_index(
+        issues: &'a [IssueRec],
+        index: &HashMap<String, usize>,
+        blockers: &HashSet<String>,
+        parents: &HashSet<&str>,
+        open_blockers: &mut HashSet<&'a str>,
+        parent_recs: &mut HashMap<&'a str, &'a IssueRec>,
+    ) {
+        for id in blockers {
+            if let Some(&pos) = index.get(id.as_str())
+                && let Some(rec) = issues.get(pos)
+                && rec.heading.id == *id
+                && is_open(rec)
+            {
+                open_blockers.insert(rec.heading.id.as_str());
+            }
+        }
+        for &parent_id in parents {
+            if let Some(&pos) = index.get(parent_id)
+                && let Some(rec) = issues.get(pos)
+                && rec.heading.id == parent_id
+            {
+                parent_recs.insert(rec.heading.id.as_str(), rec);
+            }
+        }
+    }
+
+    fn resolve_by_scan(
+        issues: &'a [IssueRec],
+        blockers: &HashSet<String>,
+        parents: &HashSet<&str>,
+        open_blockers: &mut HashSet<&'a str>,
+        parent_recs: &mut HashMap<&'a str, &'a IssueRec>,
+    ) {
+        for rec in issues {
+            let id = rec.heading.id.as_str();
+            if is_open(rec) && blockers.contains(id) {
+                open_blockers.insert(id);
+            }
+            if parents.contains(id) {
+                parent_recs.insert(id, rec);
+            }
         }
     }
 
@@ -608,10 +731,10 @@ impl<'a> Holds<'a> {
 
 /// Non-default importance on the heading's declared edges.
 ///
-/// Org links count only when the target is an id in `known`.
+/// Org links count only when the target satisfies `is_known`.
 fn edge_weights_of(
     heading: &IssueHeading,
-    known: &HashSet<&str>,
+    is_known: &dyn Fn(&str) -> bool,
 ) -> std::collections::BTreeMap<String, std::collections::BTreeMap<String, crate::views::EdgeWeight>>
 {
     let mut out = std::collections::BTreeMap::new();
@@ -635,7 +758,7 @@ fn edge_weights_of(
             put(kind, id, weight);
         }
     }
-    for (id, weight) in crate::org::org_link_edges(&heading.body, known) {
+    for (id, weight) in crate::org::org_link_edges_matching(&heading.body, is_known) {
         put("org_link", &id, weight);
     }
     out
@@ -655,7 +778,7 @@ fn list_query_matches(rec: &IssueRec, needle: &str) -> bool {
         .any(|(k, v)| k.to_lowercase().contains(&needle) || v.to_lowercase().contains(&needle))
 }
 
-fn issue_row(rec: &IssueRec, known: &HashSet<&str>) -> IssueRow {
+fn issue_row(rec: &IssueRec, is_known: &dyn Fn(&str) -> bool) -> IssueRow {
     IssueRow {
         id: rec.heading.id.clone(),
         state: rec.heading.state.clone(),
@@ -666,7 +789,7 @@ fn issue_row(rec: &IssueRec, known: &HashSet<&str>) -> IssueRow {
         claimed_by: rec.heading.claimed_by().map(str::to_string),
         claimed_at: rec.heading.claimed_at().map(str::to_string),
         parent: rec.heading.parent().map(str::to_string),
-        edge_weights: edge_weights_of(&rec.heading, known),
+        edge_weights: edge_weights_of(&rec.heading, is_known),
     }
 }
 
@@ -683,8 +806,7 @@ fn issues_org_from_rec_path(path: &std::path::Path) -> std::path::PathBuf {
     path.to_path_buf()
 }
 
-fn issue_detail(rec: &IssueRec, corpus: &[IssueRec]) -> IssueDetail {
-    let known: HashSet<&str> = corpus.iter().map(|r| r.heading.id.as_str()).collect();
+fn issue_detail(rec: &IssueRec, is_known: &dyn Fn(&str) -> bool) -> IssueDetail {
     let issues_org = issues_org_from_rec_path(&rec.path);
     let sealed = crate::sealed::summary_for_issue(
         &issues_org,
@@ -706,7 +828,7 @@ fn issue_detail(rec: &IssueRec, corpus: &[IssueRec]) -> IssueDetail {
         tags: rec.tag_settings.all_tags(&rec.heading.tags()),
         blocked_by: rec.heading.blocked_by(),
         parent: rec.heading.parent().map(str::to_string),
-        edge_weights: edge_weights_of(&rec.heading, &known),
+        edge_weights: edge_weights_of(&rec.heading, is_known),
         claimed_by: rec.heading.claimed_by().map(str::to_string),
         claimed_at: rec.heading.claimed_at().map(str::to_string),
         file: format!(

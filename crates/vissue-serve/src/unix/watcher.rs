@@ -43,6 +43,9 @@ const COALESCE_MS: u64 = 200;
 /// At 250 ms the median tick costs 0.46% of a core on Linux and 3.01% on macOS.
 /// The slowest wait is then 499.929 ms on Linux and 632.918 ms on macOS, 500.071 and 367.082 ms under the second.
 const GEN_POLL_MS: u64 = 250;
+/// Maximum number of new events inspected when narrowing a generation bump to
+/// dirty projects; bursts above this cap fall back to a full reload.
+const EVENT_READ_LIMIT: usize = 256;
 
 struct Pending {
     last_signal: Instant,
@@ -72,6 +75,7 @@ pub async fn run(state: Arc<OwnerState>) -> Result<()> {
     watcher.watch(&projects_dir, RecursiveMode::Recursive)?;
 
     let mut last_gen = events::generation(&state.layout);
+    let mut last_event_seq = last_gen;
     let mut last_mtimes = collect_mtimes(&state.layout);
     let mut published = state.snapshot().revision;
     let mut pending: Option<Pending> = None;
@@ -111,15 +115,18 @@ pub async fn run(state: Arc<OwnerState>) -> Result<()> {
                 let mut full = false;
                 if generation != last_gen {
                     last_gen = generation;
-                    full = true;
+                    if let Some((ev_projects, _)) =
+                        dirty_projects_from_events(&state.layout, last_event_seq, generation)
+                    {
+                        dirty.extend(ev_projects);
+                    } else {
+                        full = true;
+                    }
                 }
                 if mtimes != last_mtimes {
-                    for (project, stamp) in &mtimes {
-                        if last_mtimes.get(project) != Some(stamp) {
-                            dirty.insert(project.clone());
-                        }
-                    }
-                    if mtimes.len() != last_mtimes.len() {
+                    let (mtime_dirty, structural) = diff_mtimes(&last_mtimes, &mtimes);
+                    dirty.extend(mtime_dirty);
+                    if structural {
                         full = true;
                     }
                     last_mtimes = mtimes;
@@ -134,9 +141,16 @@ pub async fn run(state: Arc<OwnerState>) -> Result<()> {
             }
             _ = sleep_optional(wait) => {
                 if let Some(job) = pending.take() {
-                    rebuild(&state, job.dirty, job.full, &mut published).await;
-                    last_gen = events::generation(&state.layout);
-                    last_mtimes = collect_mtimes(&state.layout);
+                    rebuild(
+                        &state,
+                        job.dirty,
+                        job.full,
+                        &mut published,
+                        &mut last_event_seq,
+                        &mut last_mtimes,
+                    )
+                    .await;
+                    last_gen = events::generation(&state.layout).max(last_event_seq);
                 }
             }
         }
@@ -195,6 +209,59 @@ fn collect_mtimes(layout: &Layout) -> HashMap<String, Option<SystemTime>> {
     out
 }
 
+fn diff_mtimes(
+    prev: &HashMap<String, Option<SystemTime>>,
+    curr: &HashMap<String, Option<SystemTime>>,
+) -> (HashSet<String>, bool) {
+    let mut dirty = HashSet::new();
+    for (project, stamp) in curr {
+        if prev.get(project) != Some(stamp) {
+            dirty.insert(project.clone());
+        }
+    }
+    for project in prev.keys() {
+        if !curr.contains_key(project) {
+            dirty.insert(project.clone());
+        }
+    }
+    let structural = curr.len() != prev.len() || curr.keys().any(|k| !prev.contains_key(k));
+    (dirty, structural)
+}
+
+/// Narrow a generation bump to dirty project names using `.vault-events.jsonl`.
+///
+/// Returns `None` (forcing a full reload) if no new events were logged, the
+/// read hit [`EVENT_READ_LIMIT`], a debounced write advanced `.vault-events.gen`
+/// beyond the last logged sequence, or any event lacks a project name.
+fn dirty_projects_from_events(
+    layout: &Layout,
+    last_event_seq: u64,
+    current_gen: u64,
+) -> Option<(HashSet<String>, u64)> {
+    if current_gen <= last_event_seq {
+        return None;
+    }
+    let evs = events::since_in(
+        &events::events_dir(layout),
+        last_event_seq,
+        EVENT_READ_LIMIT,
+    )
+    .ok()?;
+    if evs.is_empty() || evs.len() >= EVENT_READ_LIMIT {
+        return None;
+    }
+    let max_seq = evs.last().map_or(last_event_seq, |e| e.seq);
+    if max_seq < current_gen {
+        return None;
+    }
+    let mut projects = HashSet::new();
+    for ev in &evs {
+        let project = ev.project.as_deref().filter(|p| !p.is_empty())?;
+        projects.insert(project.to_string());
+    }
+    Some((projects, max_seq))
+}
+
 /// Reload what `dirty` and `full` name and broadcast what changed.
 ///
 /// An event is not proof of a change: macOS can deliver writes made just
@@ -207,12 +274,36 @@ fn collect_mtimes(layout: &Layout) -> HashMap<String, Option<SystemTime>> {
 /// be what this loop last broadcast (`published`): a write through the
 /// server refreshes it without a broadcast, and the rebuild its events cause
 /// here is how other clients hear of that write.
-async fn rebuild(state: &OwnerState, dirty: HashSet<String>, full: bool, published: &mut u64) {
+async fn rebuild(
+    state: &OwnerState,
+    mut dirty: HashSet<String>,
+    full: bool,
+    published: &mut u64,
+    last_event_seq: &mut u64,
+    last_mtimes: &mut HashMap<String, Option<SystemTime>>,
+) {
     let Ok(permit) = state.reload_sem.acquire().await else {
         return;
     };
     let layout = state.layout.clone();
-    let do_full = full || dirty.is_empty();
+    let pre_gen = events::generation(&layout);
+    let pre_mtimes = collect_mtimes(&layout);
+    let (mtime_dirty, _) = diff_mtimes(last_mtimes, &pre_mtimes);
+    dirty.extend(mtime_dirty);
+
+    let (do_full, next_event_seq) = if pre_gen > *last_event_seq {
+        if let Some((ev_projects, max_seq)) =
+            dirty_projects_from_events(&layout, *last_event_seq, pre_gen)
+        {
+            dirty.extend(ev_projects);
+            (dirty.is_empty(), max_seq)
+        } else {
+            (true, pre_gen)
+        }
+    } else {
+        (full || dirty.is_empty(), *last_event_seq)
+    };
+
     let dirty_vec: Vec<String> = {
         let mut v: Vec<String> = dirty.into_iter().collect();
         v.sort();
@@ -238,6 +329,8 @@ async fn rebuild(state: &OwnerState, dirty: HashSet<String>, full: bool, publish
     let Ok(Ok(reload)) = loaded else {
         return;
     };
+    *last_event_seq = next_event_seq;
+    *last_mtimes = pre_mtimes;
     let note = {
         let mut guard = state.catalog.write().unwrap_or_else(|p| p.into_inner());
         let settled =

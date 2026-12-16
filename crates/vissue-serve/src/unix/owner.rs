@@ -7,6 +7,7 @@ use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use anyhow::{Context, anyhow};
 
@@ -418,20 +419,47 @@ pub(super) fn log_path(socket: &Path) -> PathBuf {
     }
 }
 
+/// Default idle read timeout before a client completes `initialize`.
+const DEFAULT_HANDSHAKE_READ_TIMEOUT_SECS: u64 = 60;
+/// Environment override for the pre-handshake read timeout in seconds (`0` disables).
+const READ_TIMEOUT_ENV: &str = "VISSUE_SERVE_READ_TIMEOUT_SECS";
+
+fn client_read_timeout() -> Option<Duration> {
+    match std::env::var(READ_TIMEOUT_ENV) {
+        Ok(raw) => match raw.trim().parse::<u64>() {
+            Ok(0) => None,
+            Ok(secs) => Some(Duration::from_secs(secs)),
+            Err(_) => Some(Duration::from_secs(DEFAULT_HANDSHAKE_READ_TIMEOUT_SECS)),
+        },
+        Err(_) => Some(Duration::from_secs(DEFAULT_HANDSHAKE_READ_TIMEOUT_SECS)),
+    }
+}
+
 fn handle_client(stream: StdUnixStream, state: &OwnerState) {
     let cloned = match stream.try_clone() {
         Ok(s) => s,
         Err(_) => return,
     };
+    let _ = cloned.set_read_timeout(client_read_timeout());
     let mut reader = BufReader::new(cloned);
     let writer = Arc::new(Mutex::new(stream));
     let mut session = Session { agent: None };
     let mut sink_id: Option<u64> = None;
+    let mut timeout_cleared = false;
     loop {
         let (payload, framing) = match read_message(&mut reader) {
             Ok(v) => v,
             Err(FrameError::Incomplete) => break,
-            Err(FrameError::Io(err)) if err.kind() == io::ErrorKind::UnexpectedEof => break,
+            Err(FrameError::Io(err))
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::UnexpectedEof
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                break;
+            }
             Err(_) => {
                 let _ = write_locked(
                     &writer,
@@ -505,6 +533,13 @@ fn handle_client(stream: StdUnixStream, state: &OwnerState) {
             }
         };
         let out = dispatch_ex(state, &mut session, &req);
+        if !timeout_cleared && session.agent.is_some() {
+            // Once initialized, the client is a live notification-bus
+            // subscriber (TUI/HUD/watch clients may stay idle while waiting
+            // for `vault/changed`), so drop the handshake read timeout.
+            let _ = reader.get_ref().set_read_timeout(None);
+            timeout_cleared = true;
+        }
         if let Some(resp) = out.response {
             let _ = write_locked(&writer, &resp, framing);
         }

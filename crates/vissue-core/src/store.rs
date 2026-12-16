@@ -107,6 +107,22 @@ pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.sync_all()
 }
 
+/// Best-effort fsync of the parent directory of `path`, so a rename or hard
+/// link that published `path` is durable against a power loss.
+#[cfg(unix)]
+fn sync_parent_dir(path: &Path) {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if let Ok(dir) = fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_parent_dir(_path: &Path) {}
+
 /// Replace `path` with `body` through a flushed temporary and a rename.
 ///
 /// For generated output a reader shares, which is a mirror: a plain write
@@ -131,6 +147,7 @@ pub fn replace_file_atomically(path: &Path, body: &str) -> Result<()> {
             .with_context(|| format!("rename {} -> {}", tmp.display(), path.display()))
             .map_err(crate::error::Error::from);
     }
+    sync_parent_dir(path);
     Ok(())
 }
 
@@ -174,7 +191,9 @@ pub(crate) fn create_file_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     let _ = fs::remove_file(&tmp);
     linked
         .with_context(|| format!("create {}", path.display()))
-        .map_err(crate::error::Error::from)
+        .map_err(crate::error::Error::from)?;
+    sync_parent_dir(path);
+    Ok(())
 }
 
 /// Run `f` under a shared lock on the issues lock of `path`.
@@ -598,13 +617,24 @@ impl IssueDoc {
         self.locked_sealed_ids.remove(id);
     }
 
-    /// Refuse mutations to an encrypted ticket when no decryption key is loaded.
+    /// Refuse mutations to an encrypted ticket when no decryption key is loaded
+    /// or its sealed chunks are corrupt.
     ///
     /// # Errors
     ///
-    /// Returns an error if `id` is locked.
+    /// Returns an error if `id` is locked or corrupt.
     pub(crate) fn ensure_writable(&self, id: &str) -> Result<()> {
         if self.locked_sealed_ids.contains(id) {
+            if self
+                .headings
+                .iter()
+                .any(|h| h.id == id && crate::sealed::is_corrupt_placeholder(h))
+            {
+                return Err(anyhow!(
+                    "{id} has a corrupt sealed record; run `vissue secret verify {id}` before editing it"
+                )
+                .into());
+            }
             let scope = self
                 .sealed_scopes
                 .get(id)
@@ -674,18 +704,26 @@ impl IssueDoc {
     /// not a failed parse.
     pub fn parse(project: &str, path: PathBuf, content: &str) -> Result<Self> {
         let lines: Vec<&str> = content.lines().collect();
-        let preamble_end = {
+        // One OrgScan pass records the preamble boundary and every top-level
+        // headline outside greater blocks and Babel results.
+        let mut preamble_end = lines.len();
+        let mut top_level_headlines: Vec<usize> = Vec::new();
+        {
             let mut nest = OrgScan::new();
-            lines
-                .iter()
-                .position(|line| {
-                    if nest.observe(line) {
-                        return false;
+            for (i, line) in lines.iter().enumerate() {
+                if nest.observe(line) {
+                    continue;
+                }
+                if is_headline(line) {
+                    if preamble_end == lines.len() {
+                        preamble_end = i;
                     }
-                    is_headline(line)
-                })
-                .unwrap_or(lines.len())
-        };
+                    if is_top_level_headline(line) {
+                        top_level_headlines.push(i);
+                    }
+                }
+            }
+        }
         let raw_preamble = if preamble_end == 0 {
             String::new()
         } else {
@@ -695,66 +733,70 @@ impl IssueDoc {
         // Single pass over settings + file lines with no intermediate Vec copy.
         let (keywords, sequence) =
             todo_settings_from_iter(settings.lines().chain(lines.iter().copied()));
-        // Single OrgScan pass finds both `first_heading` and every valid
-        // top-level issue headline outside blocks and Babel results.
-        let mut headline_at = vec![false; lines.len()];
-        let mut first_heading = lines.len();
-        {
-            let mut nest = OrgScan::new();
-            for (i, line) in lines.iter().enumerate() {
-                if nest.observe(line) {
-                    continue;
-                }
-                if is_vissue_headline(&lines, i, &keywords) {
-                    headline_at[i] = true;
-                    if first_heading == lines.len() {
-                        first_heading = i;
-                    }
-                }
-            }
-        }
-        let preamble = if first_heading == 0 {
-            default_preamble(project)
+        let issue_positions: Vec<usize> = top_level_headlines
+            .iter()
+            .copied()
+            .filter(|&i| is_vissue_headline(&lines, i, &keywords))
+            .collect();
+        let first_heading = issue_positions.first().copied().unwrap_or(lines.len());
+        let (preamble, tag_settings) = if first_heading == 0 {
+            let pre = default_preamble(project);
+            let tags = tag_settings_from_preamble(&pre);
+            (pre, tags)
+        } else if first_heading == preamble_end {
+            let tags = tag_settings_from_preamble(&settings);
+            (raw_preamble, tags)
         } else {
-            lines[..first_heading].join("\n").trim_end().to_string()
+            let pre = lines[..first_heading].join("\n").trim_end().to_string();
+            let tags = if lines[preamble_end..first_heading]
+                .iter()
+                .any(|line| line.trim_start().starts_with("#+"))
+            {
+                tag_settings_from_preamble(&crate::org::merge_setupfile_settings(
+                    &pre,
+                    path.parent(),
+                ))
+            } else {
+                tag_settings_from_preamble(&settings)
+            };
+            (pre, tags)
         };
         // Once, not once per heading: the spec is a property of the file.
         let default_priority = crate::org::priorities_from_preamble(&settings).default;
-        let mut headings = Vec::new();
-        let mut after = Vec::new();
-        let mut i = first_heading;
-        while i < lines.len() {
-            if !headline_at[i] {
-                i += 1;
-                continue;
-            }
-            let (heading, body_end) = parse_heading(&lines, i, &keywords, default_priority)
-                .with_context(|| format!("at {}:{}", path.display(), i + 1))?;
+        let mut headings = Vec::with_capacity(issue_positions.len());
+        let mut after = Vec::with_capacity(issue_positions.len());
+        let mut pos_idx = 0usize;
+        while pos_idx < issue_positions.len() {
+            let start = issue_positions[pos_idx];
+            let (heading, body_end) = parse_heading(
+                &lines,
+                start,
+                &keywords,
+                default_priority,
+                &top_level_headlines,
+            )
+            .with_context(|| format!("at {}:{}", path.display(), start + 1))?;
             headings.push(heading);
-            i = body_end;
-            let inter_start = i;
-            let mut nest = OrgScan::new();
-            while i < lines.len() {
-                if !nest.observe(lines[i]) && headline_at[i] {
-                    break;
-                }
-                i += 1;
+            pos_idx += 1;
+            while pos_idx < issue_positions.len() && issue_positions[pos_idx] < body_end {
+                pos_idx += 1;
             }
-            let raw = lines[inter_start..i].join("\n");
-            after.push(if raw.trim().is_empty() {
-                String::new()
+            let next_issue = issue_positions.get(pos_idx).copied().unwrap_or(lines.len());
+            if body_end >= next_issue {
+                after.push(String::new());
             } else {
-                raw.trim_start_matches('\n').to_string()
-            });
+                let raw = lines[body_end..next_issue].join("\n");
+                after.push(if raw.trim().is_empty() {
+                    String::new()
+                } else {
+                    raw.trim_start_matches('\n').to_string()
+                });
+            }
         }
-        let parent = path.parent().map(std::path::Path::to_path_buf);
         Ok(IssueDoc {
             project: project.to_string(),
             path,
-            tag_settings: tag_settings_from_preamble(&crate::org::merge_setupfile_settings(
-                &preamble,
-                parent.as_deref(),
-            )),
+            tag_settings,
             preamble,
             keywords: sequence,
             headings,
@@ -987,6 +1029,7 @@ impl IssueDoc {
                 .with_context(|| format!("rename {} -> {}", tmp.display(), self.path.display()))
                 .map_err(crate::error::Error::from);
         }
+        sync_parent_dir(&self.path);
         self.announce_write();
         Ok(())
     }
@@ -1137,6 +1180,7 @@ fn parse_heading(
     start: usize,
     keywords: &[String],
     default_priority: char,
+    top_level_headlines: &[usize],
 ) -> Result<(IssueHeading, usize)> {
     let header = lines[start];
     let stripped = header
@@ -1246,14 +1290,11 @@ fn parse_heading(
     }
 
     let body_start = i;
-    let mut body_end = body_start;
-    let mut nest = OrgScan::new();
-    while body_end < lines.len() {
-        if !nest.observe(lines[body_end]) && is_top_level_headline(lines[body_end]) {
-            break;
-        }
-        body_end += 1;
-    }
+    let next_top = top_level_headlines.partition_point(|&idx| idx < body_start);
+    let body_end = top_level_headlines
+        .get(next_top)
+        .copied()
+        .unwrap_or(lines.len());
     let body = lines[body_start..body_end]
         .join("\n")
         .trim_matches('\n')
@@ -1659,6 +1700,32 @@ fn project_name_in_ctx(dir: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
+fn collect_org_paths(dir: &Path) -> Vec<PathBuf> {
+    walkdir::WalkDir::new(dir)
+        .into_iter()
+        .filter_entry(|e| !is_skipped_dir(e))
+        .filter_map(std::result::Result::ok)
+        .filter(|entry| {
+            entry.file_type().is_file()
+                && entry.path().extension().and_then(|s| s.to_str()) == Some("org")
+        })
+        .map(walkdir::DirEntry::into_path)
+        .collect()
+}
+
+fn read_org_ids_from_path(path: &Path, acc: &mut std::collections::HashSet<String>) -> Result<()> {
+    let content = match fs::read_to_string(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        read => read.with_context(|| format!("read {}", path.display()))?,
+    };
+    for id in org_ids(&content) {
+        if !crate::org::is_gcal_event_id(id) {
+            acc.insert(id.to_string());
+        }
+    }
+    Ok(())
+}
+
 /// Look for `wanted` among every `:ID:` under the layout prefix, including
 /// design documents and notes, and stop once every requested id has been
 /// seen. Returns the subset that exists.
@@ -1673,6 +1740,9 @@ pub fn find_org_ids(
     layout: &Layout,
     wanted: &std::collections::HashSet<String>,
 ) -> Result<std::collections::HashSet<String>> {
+    use rayon::prelude::*;
+    use std::sync::atomic::AtomicBool;
+
     let mut found = std::collections::HashSet::new();
     if wanted.is_empty() {
         return Ok(found);
@@ -1681,33 +1751,39 @@ pub fn find_org_ids(
     if !dir.exists() {
         return Ok(found);
     }
-    for entry in walkdir::WalkDir::new(&dir)
-        .into_iter()
-        .filter_entry(|e| !is_skipped_dir(e))
-    {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(_) => continue,
+    let paths = collect_org_paths(&dir);
+    let shared_found = Mutex::new(std::collections::HashSet::new());
+    let all_found = AtomicBool::new(false);
+    paths.into_par_iter().try_for_each(|path| -> Result<()> {
+        if all_found.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let content = match fs::read_to_string(&path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            read => read.with_context(|| format!("read {}", path.display()))?,
         };
-        if !entry.file_type().is_file()
-            || entry.path().extension().and_then(|s| s.to_str()) != Some("org")
-        {
-            continue;
-        }
-        let content = fs::read_to_string(entry.path())
-            .with_context(|| format!("read {}", entry.path().display()))?;
+        let mut local_hits = Vec::new();
         for id in org_ids(&content) {
-            if crate::org::is_gcal_event_id(id) {
-                continue;
-            }
-            if wanted.contains(id) {
-                found.insert(id.to_string());
-                if found.len() == wanted.len() {
-                    return Ok(found);
-                }
+            if !crate::org::is_gcal_event_id(id) && wanted.contains(id) {
+                local_hits.push(id.to_string());
             }
         }
-    }
+        if !local_hits.is_empty() {
+            let mut guard = shared_found
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.extend(local_hits);
+            if guard.len() == wanted.len() {
+                all_found.store(true, Ordering::Relaxed);
+            }
+        }
+        Ok(())
+    })?;
+    found.extend(
+        shared_found
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
     if found.len() < wanted.len() {
         for id in crate::sealed::list_sealed_ids_under(&dir)? {
             if wanted.contains(&id) {
@@ -1741,40 +1817,52 @@ pub fn collect_org_ids(layout: &Layout) -> Result<std::collections::HashSet<Stri
 /// Returns an error if an org file under `dir` cannot be read for any
 /// other reason.
 pub fn collect_org_ids_under(dir: &Path) -> Result<std::collections::HashSet<String>> {
+    use rayon::prelude::*;
+
     let mut ids = std::collections::HashSet::new();
     if !dir.exists() {
         return Ok(ids);
     }
     ids.extend(crate::sealed::list_sealed_ids_under(dir)?);
-    for entry in walkdir::WalkDir::new(dir)
-        .into_iter()
-        .filter_entry(|e| !is_skipped_dir(e))
-    {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        if !entry.file_type().is_file()
-            || entry.path().extension().and_then(|s| s.to_str()) != Some("org")
-        {
-            continue;
+    let paths = collect_org_paths(dir);
+
+    #[cfg(test)]
+    if BEFORE_ID_READ.with(|hook| hook.borrow().is_some()) {
+        for path in paths {
+            BEFORE_ID_READ.with(|hook| {
+                if let Some(hook) = hook.borrow_mut().as_mut() {
+                    hook(&path);
+                }
+            });
+            read_org_ids_from_path(&path, &mut ids)?;
         }
-        #[cfg(test)]
-        BEFORE_ID_READ.with(|hook| {
+        AFTER_ORG_WALK.with(|hook| {
             if let Some(hook) = hook.borrow_mut().as_mut() {
-                hook(entry.path());
+                hook(dir);
             }
         });
-        let content = match fs::read_to_string(entry.path()) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            read => read.with_context(|| format!("read {}", entry.path().display()))?,
-        };
-        for id in org_ids(&content) {
-            if !crate::org::is_gcal_event_id(id) {
-                ids.insert(id.to_string());
-            }
-        }
+        ids.extend(crate::sealed::list_sealed_ids_under(dir)?);
+        return Ok(ids);
     }
+
+    let org_found = paths
+        .into_par_iter()
+        .try_fold(
+            std::collections::HashSet::<String>::new,
+            |mut acc, path| -> Result<std::collections::HashSet<String>> {
+                read_org_ids_from_path(&path, &mut acc)?;
+                Ok(acc)
+            },
+        )
+        .try_reduce(std::collections::HashSet::new, |mut a, mut b| {
+            if a.len() < b.len() {
+                std::mem::swap(&mut a, &mut b);
+            }
+            a.extend(b);
+            Ok(a)
+        })?;
+    ids.extend(org_found);
+
     #[cfg(test)]
     AFTER_ORG_WALK.with(|hook| {
         if let Some(hook) = hook.borrow_mut().as_mut() {
@@ -1820,6 +1908,13 @@ fn org_id_property_value(line: &str) -> Option<&str> {
 /// a headline, its planning line, or beside the drawers clustered there; a
 /// `:PROPERTIES:` block further down is prose.
 pub(crate) fn org_ids(content: &str) -> impl Iterator<Item = &str> {
+    // Fast prefilter: `org_id_property_value` only matches literal `:ID:`, so
+    // files without it cannot define any id and need not run `OrgScan`.
+    let lines = if content.contains(":ID:") {
+        content.lines()
+    } else {
+        "".lines()
+    };
     // The top of a file is a drawer site: org reads a file-level drawer there.
     let mut at_drawer_site = true;
     let mut in_drawer = false;
@@ -1829,7 +1924,7 @@ pub(crate) fn org_ids(content: &str) -> impl Iterator<Item = &str> {
     let mut under_headline = false;
     let mut nest = OrgScan::new();
 
-    content.lines().filter_map(move |line| {
+    lines.filter_map(move |line| {
         let trimmed = line.trim();
 
         if in_drawer {
