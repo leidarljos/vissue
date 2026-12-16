@@ -567,7 +567,10 @@ impl Router {
 }
 
 fn lookup_in(layout: &Layout, id: &str) -> Result<Option<RouteHit>> {
-    match store::find_by_id(layout, id)? {
+    // A seal or unseal moves the issue between files under its project's
+    // issues lock, so the lookup reads before or after it.
+    let found = store::with_id_read_lock(layout, id, || store::find_by_id(layout, id))?;
+    match found {
         Some((heading, path, project)) => Ok(Some(RouteHit {
             layout: layout.clone(),
             project,

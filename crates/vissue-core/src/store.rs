@@ -30,50 +30,80 @@ static WRITE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const ID_ALPHABET: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
 
+/// The issues lock of one path, held alone, and its turn lock.
+///
+/// The turn lock is taken first and held until the issues lock is let go.
+/// A reader passes through the turn lock before it asks for the shared issues
+/// lock, so a reader that arrives while a writer waits queues behind that
+/// writer, and readers that keep coming cannot hold the issues lock forever.
 struct CrossProcessLock {
     file: fs::File,
+    turn: fs::File,
 }
 
 impl CrossProcessLock {
     fn acquire(path: &Path) -> Result<Self> {
+        let turn_path = issues_turn_path(path);
+        let turn = open_lock_file(&turn_path)?;
+        lock_retrying(&turn_path, || turn.lock_exclusive())?;
+        #[cfg(test)]
+        hooks::run(hooks::At::WriterTurn);
         let lock_path = issues_lock_path(path);
-        if let Some(parent) = lock_path.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("create lock parent {}", parent.display()))?;
-        }
-        let file = fs::OpenOptions::new()
-            .create(true)
-            .read(true)
-            .append(true)
-            .open(&lock_path)
-            .with_context(|| format!("open lock {}", lock_path.display()))?;
-        loop {
-            match file.lock_exclusive() {
-                Ok(()) => break,
-                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(err) => {
-                    return Err(err)
-                        .with_context(|| format!("lock {}", lock_path.display()))
-                        .map_err(crate::error::Error::from);
-                }
-            }
-        }
-        Ok(Self { file })
+        let file = open_lock_file(&lock_path)?;
+        lock_retrying(&lock_path, || file.lock_exclusive())?;
+        Ok(Self { file, turn })
     }
 }
 
 impl Drop for CrossProcessLock {
     fn drop(&mut self) {
         let _ = fs2::FileExt::unlock(&self.file);
+        let _ = fs2::FileExt::unlock(&self.turn);
+    }
+}
+
+/// Open the lock file at `lock_path` for a writer, creating it and its
+/// directory.
+fn open_lock_file(lock_path: &Path) -> Result<fs::File> {
+    if let Some(parent) = lock_path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("create lock parent {}", parent.display()))?;
+    }
+    fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(lock_path)
+        .with_context(|| format!("open lock {}", lock_path.display()))
+        .map_err(crate::error::Error::from)
+}
+
+/// Run `lock` until it takes the lock, again when a signal interrupts the
+/// wait.
+fn lock_retrying(lock_path: &Path, lock: impl Fn() -> std::io::Result<()>) -> Result<()> {
+    loop {
+        match lock() {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) => {
+                return Err(err)
+                    .with_context(|| format!("lock {}", lock_path.display()))
+                    .map_err(crate::error::Error::from);
+            }
+        }
     }
 }
 
 /// Write `bytes` and flush them to the device, so the caller may rename the
 /// file knowing the contents are durable.
-fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     let mut file = fs::File::create(path)?;
-    file.write_all(bytes)?;
+    let (head, tail) = bytes.split_at(bytes.len() / 2);
+    file.write_all(head)?;
+    #[cfg(test)]
+    hooks::run(hooks::At::MidWrite);
+    file.write_all(tail)?;
     file.sync_all()
 }
 
@@ -88,18 +118,7 @@ fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Returns an error if the parent directory cannot be created, the temporary
 /// cannot be written, or the rename cannot publish it.
 pub fn replace_file_atomically(path: &Path, body: &str) -> Result<()> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
-    fs::create_dir_all(&parent).with_context(|| format!("create {}", parent.display()))?;
-    let seq = WRITE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let base = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("output");
-    let tmp = parent.join(format!(".{}.tmp.{}-{}", base, std::process::id(), seq));
+    let tmp = temp_beside(path)?;
     if let Err(e) = write_synced(&tmp, body.as_bytes()) {
         let _ = fs::remove_file(&tmp);
         return Err(e)
@@ -115,9 +134,294 @@ pub fn replace_file_atomically(path: &Path, body: &str) -> Result<()> {
     Ok(())
 }
 
+/// A temporary path in the directory of `path`, which this creates. Its name
+/// starts with a dot and ends in a number, so no reader takes it for an org
+/// file or a sealed chunk.
+fn temp_beside(path: &Path) -> Result<PathBuf> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    fs::create_dir_all(&parent).with_context(|| format!("create {}", parent.display()))?;
+    let seq = WRITE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let base = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("output");
+    Ok(parent.join(format!(".{}.tmp.{}-{}", base, std::process::id(), seq)))
+}
+
+/// Create `path` with `bytes` through a flushed temporary and a hard link.
+///
+/// A reader sees no file or the whole file, never the empty or partial one a
+/// create and a write leave between them. Like `create_new`, this fails when
+/// `path` exists.
+///
+/// # Errors
+///
+/// Returns an error if the directory cannot be created, the temporary cannot
+/// be written, or `path` exists or cannot be linked.
+pub(crate) fn create_file_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = temp_beside(path)?;
+    if let Err(e) = write_synced(&tmp, bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e)
+            .with_context(|| format!("write temp {}", tmp.display()))
+            .map_err(crate::error::Error::from);
+    }
+    let linked = fs::hard_link(&tmp, path);
+    let _ = fs::remove_file(&tmp);
+    linked
+        .with_context(|| format!("create {}", path.display()))
+        .map_err(crate::error::Error::from)
+}
+
+/// Run `f` under a shared lock on the issues lock of `path`.
+///
+/// [`with_issues_lock`] holds that lock alone for a whole write, such as a
+/// seal or an unseal that moves an issue between its org file and its sealed
+/// chunks, so `f` reads before or after the write and never during it.
+/// Readers share the lock. Before it asks for the lock, a read takes and lets
+/// go the turn lock a writer holds while it waits, so a read that arrives
+/// after a waiting writer runs after that writer. A read never creates either
+/// lock file: when the issues lock is missing or cannot be opened, `f` runs
+/// unlocked, and a missing turn lock is passed.
+///
+/// Do not call this while this thread holds [`with_issues_lock`] on the same
+/// path, since the read waits for that one.
+///
+/// # Errors
+///
+/// Returns an error if a lock cannot be taken, or if `f` itself fails.
+pub(crate) fn with_issues_read_lock<R, F>(path: &Path, f: F) -> Result<R>
+where
+    F: FnOnce() -> Result<R>,
+{
+    let lock_path = issues_lock_path(path);
+    let Ok(file) = fs::File::open(&lock_path) else {
+        return f();
+    };
+    pass_turn(path)?;
+    lock_retrying(&lock_path, || file.lock_shared())?;
+    #[cfg(test)]
+    hooks::run(hooks::At::ReaderLocked);
+    let out = f();
+    let _ = fs2::FileExt::unlock(&file);
+    out
+}
+
+/// Take the turn lock of `path` and let it go at once. A writer holds it from
+/// before it asks for the issues lock until it lets that go, so this waits
+/// out every writer already waiting.
+fn pass_turn(path: &Path) -> Result<()> {
+    let turn_path = issues_turn_path(path);
+    let Ok(turn) = fs::File::open(&turn_path) else {
+        return Ok(());
+    };
+    lock_retrying(&turn_path, || turn.lock_exclusive())?;
+    let _ = fs2::FileExt::unlock(&turn);
+    Ok(())
+}
+
+/// [`with_issues_read_lock`] on the project `id` names, or `f` unlocked when
+/// `layout` has no such project.
+///
+/// A writer of `id` must also hold the issues lock of [`named_issues_path`],
+/// since an id refiled elsewhere lives in another project's file.
+/// [`with_id_locks`] takes both.
+///
+/// # Errors
+///
+/// Returns an error if the projects cannot be listed, the lock cannot be
+/// taken, or `f` itself fails.
+pub(crate) fn with_id_read_lock<R, F>(layout: &Layout, id: &str, f: F) -> Result<R>
+where
+    F: FnOnce() -> Result<R>,
+{
+    match named_issues_path(layout, id)? {
+        Some(path) => with_issues_read_lock(&path, f),
+        None => f(),
+    }
+}
+
+/// [`with_issues_locks`] on `paths` and on the issues file of the project
+/// `id` names, whose lock a show of `id` shares.
+///
+/// A writer of `id` holds this, not only the lock of the file `id` lives in.
+/// After a refile that file belongs to another project, and a show of `id`
+/// could read it while the writer is part way through.
+///
+/// # Errors
+///
+/// Returns an error if the projects cannot be listed or a lock cannot be
+/// taken, or whatever `f` returns.
+pub(crate) fn with_id_locks<R>(
+    layout: &Layout,
+    id: &str,
+    paths: &[&Path],
+    f: impl FnOnce() -> Result<R>,
+) -> Result<R> {
+    let named = named_issues_path(layout, id)?;
+    let mut all = paths.to_vec();
+    all.extend(named.as_deref());
+    with_issues_locks(&all, f)
+}
+
+/// [`with_issues_locks`] on the issues file of every project in `layout`,
+/// with those projects passed to `f`.
+///
+/// A write that reads more than one project takes this before its first read
+/// and lets go after its last write. A write of one id takes the lock of the
+/// project the id names, which need not be a file the bulk write rewrites, so
+/// a lock on the rewritten files alone lets the two overlap.
+///
+/// # Errors
+///
+/// Returns an error if the projects cannot be listed or a lock cannot be
+/// taken, or whatever `f` returns.
+pub(crate) fn with_all_issues_locks<R>(
+    layout: &Layout,
+    f: impl FnOnce(&[String]) -> Result<R>,
+) -> Result<R> {
+    let projects = list_projects(layout)?;
+    let paths: Vec<PathBuf> = projects
+        .iter()
+        .map(|project| layout.project_issues_path(project))
+        .collect();
+    let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    with_issues_locks(&refs, || f(&projects))
+}
+
+/// The issues file of the project `id` names, whose lock
+/// [`with_id_read_lock`] takes, or `None` when `layout` has no such project.
+///
+/// # Errors
+///
+/// Returns an error if the projects cannot be listed.
+pub(crate) fn named_issues_path(layout: &Layout, id: &str) -> Result<Option<PathBuf>> {
+    let projects = list_projects(layout)?;
+    Ok(own_project(&projects, id).map(|at| layout.project_issues_path(&projects[at])))
+}
+
+/// Create a file through `create` and read it back from the hook that runs
+/// once `write_synced` has written half its bytes. Panic if that read finds
+/// the file there, whole or in part, or the file is not whole at the end.
+#[cfg(test)]
+pub(crate) fn assert_no_part_reads(create: impl Fn(&Path, &[u8]) -> Result<()>) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("000.srec");
+    let body: Vec<u8> = (0..4096u32).map(|n| (n % 251) as u8).collect();
+    let seen: Rc<RefCell<Vec<Option<usize>>>> = Rc::default();
+    let clear = {
+        let path = path.clone();
+        let seen = Rc::clone(&seen);
+        hooks::set(move |at| {
+            if at == hooks::At::MidWrite {
+                let read = fs::read(&path).ok().map(|read| read.len());
+                seen.borrow_mut().push(read);
+            }
+        })
+    };
+    let made = create(&path, &body);
+    drop(clear);
+    if let Err(err) = made {
+        panic!("create: {err:#}");
+    }
+    let seen = seen.borrow();
+    assert!(!seen.is_empty(), "the write never reached its midpoint");
+    assert!(
+        seen.iter().all(Option::is_none),
+        "a reader saw a part of a file: {seen:?} of {} bytes",
+        body.len()
+    );
+    assert_eq!(fs::read(&path).unwrap(), body, "the file is not whole");
+}
+
+/// Whether a writer holds the issues lock of `path`, so a shared lock taken
+/// here through a descriptor of its own is refused. A missing lock file is
+/// not held.
+#[cfg(test)]
+pub(crate) fn issues_lock_is_held(path: &Path) -> bool {
+    let lock_path = issues_lock_path(path);
+    let Ok(file) = fs::File::open(&lock_path) else {
+        return false;
+    };
+    match fs2::FileExt::try_lock_shared(&file) {
+        Ok(()) => {
+            let _ = fs2::FileExt::unlock(&file);
+            false
+        }
+        Err(err) if err.kind() == fs2::lock_contended_error().kind() => true,
+        Err(err) => panic!("try lock {}: {err}", lock_path.display()),
+    }
+}
+
+/// Hooks a test sets on its own thread, run where a writer holds its turn,
+/// where a reader holds the shared lock, and halfway through a synced write.
+#[cfg(test)]
+pub(crate) mod hooks {
+    use std::cell::RefCell;
+
+    /// Where a hook runs.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum At {
+        /// A writer holds the turn lock and has not yet asked for the issues
+        /// lock.
+        WriterTurn,
+        /// A reader holds the shared issues lock and has not yet read.
+        ReaderLocked,
+        /// `write_synced` has written the first half of its bytes.
+        MidWrite,
+    }
+
+    type Hook = Box<dyn FnMut(At)>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// Run `hook` at each point this thread reaches, until the returned
+    /// guard drops.
+    pub(crate) fn set(hook: impl FnMut(At) + 'static) -> Clear {
+        HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+        Clear
+    }
+
+    /// Run this thread's hook, if it has one. The hook is taken out while it
+    /// runs, so it may do anything but set another.
+    pub(crate) fn run(at: At) {
+        let taken = HOOK.with(|slot| slot.borrow_mut().take());
+        if let Some(mut hook) = taken {
+            hook(at);
+            HOOK.with(|slot| *slot.borrow_mut() = Some(hook));
+        }
+    }
+
+    /// Clears the hook when dropped, so a panic does not leave it set.
+    pub(crate) struct Clear;
+
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            HOOK.with(|slot| slot.borrow_mut().take());
+        }
+    }
+}
+
 fn issues_lock_path(path: &Path) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
     s.push(".lock");
+    PathBuf::from(s)
+}
+
+/// The turn lock beside the issues lock of `path`. Its name ends in `.lock`,
+/// so the `*.lock` ignore line keeps it out of git with the issues lock, and
+/// `vissue merge-driver --install` untracks it with the issues lock.
+fn issues_turn_path(path: &Path) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(".turn.lock");
     PathBuf::from(s)
 }
 
@@ -137,9 +441,13 @@ fn process_mutex_for(path: &Path) -> Arc<Mutex<()>> {
 /// Without this, parallel creates race on the temporary file rename and lose
 /// updates: the last writer wins and peers see a vanished temporary.
 ///
+/// The writer takes the turn lock of `path` before the issues lock and holds
+/// both, so a reader that arrives while the writer waits runs after it (see
+/// `with_issues_read_lock`).
+///
 /// # Errors
 ///
-/// Returns an error if the lock file cannot be created or acquired, or if `f`
+/// Returns an error if a lock file cannot be created or acquired, or if `f`
 /// itself fails.
 pub fn with_issues_lock<R, F>(path: &Path, f: F) -> Result<R>
 where
@@ -1100,9 +1408,11 @@ pub fn project_selected(project: &str, filter: Option<&str>) -> bool {
 ///
 /// The project the id names, the longest project whose name and a `-` start
 /// it, is read first, so a verb about one issue on a large tracker parses one
-/// project rather than every project ahead of it in the listing. An id that
+/// project rather than every project ahead of it in the listing. When that
+/// project is a ledger, the issue's own file under its id is read first, and
+/// a live heading there answers without folding the project. An id that
 /// does not live in the project it names, such as one refiled elsewhere, is
-/// still found by reading the others in listing order.
+/// still found by reading the projects in turn.
 ///
 /// # Errors
 ///
@@ -1111,6 +1421,10 @@ pub fn find_by_id(layout: &Layout, id: &str) -> Result<Option<(IssueHeading, Pat
     let mut projects = list_projects(layout)?;
     if let Some(at) = own_project(&projects, id) {
         let own = projects.remove(at);
+        let path = layout.project_issues_path(&own);
+        if let Some((h, _, _)) = crate::ledger::load_one(&path, id)? {
+            return Ok(Some((h, path, own)));
+        }
         projects.insert(0, own);
     }
     for project in projects {
@@ -1408,22 +1722,30 @@ pub fn find_org_ids(
 ///
 /// # Errors
 ///
-/// Returns an error if an org file under the prefix cannot be read.
+/// Returns an error if an org file under the prefix cannot be read for any
+/// reason other than the file being gone.
 pub fn collect_org_ids(layout: &Layout) -> Result<std::collections::HashSet<String>> {
     collect_org_ids_under(&layout.projects_dir())
 }
 
 /// Every `:ID:` value in any org file under `dir`, and every sealed id
-/// there. A missing `dir` holds none.
+/// there. A missing `dir` holds none. An org file that is gone by the time
+/// it is read is skipped. The sealed ids are read before and after the org
+/// files: a seal writes the sealed directory before it removes
+/// `issues/<id>.org`, and an unseal writes `issues/<id>.org` before it
+/// removes the sealed chunks, so an id that moves either way while the walk
+/// runs is still counted.
 ///
 /// # Errors
 ///
-/// Returns an error if an org file under `dir` cannot be read.
+/// Returns an error if an org file under `dir` cannot be read for any
+/// other reason.
 pub fn collect_org_ids_under(dir: &Path) -> Result<std::collections::HashSet<String>> {
     let mut ids = std::collections::HashSet::new();
     if !dir.exists() {
         return Ok(ids);
     }
+    ids.extend(crate::sealed::list_sealed_ids_under(dir)?);
     for entry in walkdir::WalkDir::new(dir)
         .into_iter()
         .filter_entry(|e| !is_skipped_dir(e))
@@ -1437,16 +1759,45 @@ pub fn collect_org_ids_under(dir: &Path) -> Result<std::collections::HashSet<Str
         {
             continue;
         }
-        let content = fs::read_to_string(entry.path())
-            .with_context(|| format!("read {}", entry.path().display()))?;
+        #[cfg(test)]
+        BEFORE_ID_READ.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook(entry.path());
+            }
+        });
+        let content = match fs::read_to_string(entry.path()) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            read => read.with_context(|| format!("read {}", entry.path().display()))?,
+        };
         for id in org_ids(&content) {
             if !crate::org::is_gcal_event_id(id) {
                 ids.insert(id.to_string());
             }
         }
     }
+    #[cfg(test)]
+    AFTER_ORG_WALK.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(dir);
+        }
+    });
     ids.extend(crate::sealed::list_sealed_ids_under(dir)?);
     Ok(ids)
+}
+
+#[cfg(test)]
+type BeforeIdReadHook = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Runs on each org file the id walk is about to read, so a test can
+    /// remove the file between the listing and the read.
+    static BEFORE_ID_READ: std::cell::RefCell<Option<BeforeIdReadHook>> =
+        const { std::cell::RefCell::new(None) };
+    /// Runs once the id walk has read the org files and before it reads the
+    /// sealed ids again, so a test can unseal an issue in between.
+    static AFTER_ORG_WALK: std::cell::RefCell<Option<BeforeIdReadHook>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 fn is_skipped_dir(entry: &walkdir::DirEntry) -> bool {
@@ -1542,6 +1893,90 @@ mod tests {
         format!(
             "{TODO_HEADER}\n\n* TODO [#B] Heading {id}\n:PROPERTIES:\n:ID:         {id}\n:END:\n"
         )
+    }
+
+    /// Clears [`BEFORE_ID_READ`] when dropped, so a panic inside the hook
+    /// does not leave it set on this thread.
+    struct ClearIdReadHook;
+
+    impl Drop for ClearIdReadHook {
+        fn drop(&mut self) {
+            BEFORE_ID_READ.with(|hook| hook.borrow_mut().take());
+        }
+    }
+
+    /// A seal writes the sealed directory and then removes
+    /// `issues/<id>.org`. When that lands between the walk listing the file
+    /// and reading it, the walk skips the file and still counts the id from
+    /// the sealed directory it reads afterwards.
+    #[test]
+    fn an_org_file_sealed_away_mid_walk_keeps_its_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let issues = dir.path().join("acme/issues");
+        fs::create_dir_all(&issues).unwrap();
+        fs::write(issues.join("acme-kept.org"), board("acme-kept")).unwrap();
+        fs::write(issues.join("acme-gone.org"), board("acme-gone")).unwrap();
+        let _clear = ClearIdReadHook;
+        BEFORE_ID_READ.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|path: &Path| {
+                if path.file_name() == Some(std::ffi::OsStr::new("acme-gone.org")) {
+                    let sealed = path.with_file_name("acme-gone.sealed");
+                    fs::create_dir_all(&sealed).unwrap();
+                    fs::write(sealed.join("x.srec"), "").unwrap();
+                    fs::remove_file(path).unwrap();
+                }
+            }));
+        });
+        let ids = collect_org_ids_under(dir.path()).unwrap();
+        assert!(ids.contains("acme-kept"), "{ids:?}");
+        assert!(ids.contains("acme-gone"), "{ids:?}");
+    }
+
+    /// Clears [`AFTER_ORG_WALK`] when dropped, so a panic inside the hook
+    /// does not leave it set on this thread.
+    struct ClearOrgWalkHook;
+
+    impl Drop for ClearOrgWalkHook {
+        fn drop(&mut self) {
+            AFTER_ORG_WALK.with(|hook| hook.borrow_mut().take());
+        }
+    }
+
+    /// An unseal writes `issues/<id>.org` and then removes the sealed
+    /// chunks. When the org file lands after the walk listed the directory
+    /// and the chunks are gone before the sealed ids are read again, the id
+    /// still counts from the sealed ids read before the org files.
+    #[test]
+    fn an_issue_unsealed_mid_walk_keeps_its_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let issues = dir.path().join("acme/issues");
+        fs::create_dir_all(&issues).unwrap();
+        fs::write(issues.join("acme-kept.org"), board("acme-kept")).unwrap();
+        let sealed = issues.join("acme-back.sealed");
+        fs::create_dir_all(&sealed).unwrap();
+        fs::write(sealed.join("x.srec"), "").unwrap();
+        let _clear = ClearOrgWalkHook;
+        AFTER_ORG_WALK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |_: &Path| {
+                fs::write(sealed.with_file_name("acme-back.org"), board("acme-back")).unwrap();
+                fs::remove_dir_all(&sealed).unwrap();
+            }));
+        });
+        let ids = collect_org_ids_under(dir.path()).unwrap();
+        assert!(ids.contains("acme-kept"), "{ids:?}");
+        assert!(ids.contains("acme-back"), "{ids:?}");
+    }
+
+    /// Only a file that is gone is skipped; one that cannot be read as text
+    /// still fails the walk.
+    #[test]
+    fn an_org_file_that_is_not_text_still_fails_the_walk() {
+        let dir = tempfile::tempdir().unwrap();
+        let issues = dir.path().join("acme/issues");
+        fs::create_dir_all(&issues).unwrap();
+        fs::write(issues.join("acme-bad.org"), [0xff, 0xfe]).unwrap();
+        let err = collect_org_ids_under(dir.path()).unwrap_err();
+        assert!(err.to_string().contains("acme-bad.org"), "{err}");
     }
 
     fn write_project(root: &std::path::Path, project: &str, text: &str) {
@@ -2629,5 +3064,173 @@ mod tests {
         let other = other.expect("a subject may hold a zero byte");
         assert_eq!(other, "a-q183");
         assert!(!other.contains('\0'));
+    }
+
+    #[test]
+    fn a_created_file_is_never_read_in_part() {
+        assert_no_part_reads(create_file_atomically);
+    }
+
+    #[test]
+    fn a_created_file_does_not_replace_one_that_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.org");
+        create_file_atomically(&path, b"first").unwrap();
+        assert!(create_file_atomically(&path, b"second").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+        let left: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(left.len(), 1, "a temporary was left behind");
+    }
+
+    /// How long a read gets to finish while a writer holds the issues lock or
+    /// waits for it. A read that waits cannot finish in that time, and one
+    /// that does not wait finishes in milliseconds.
+    const HELD: std::time::Duration = std::time::Duration::from_secs(2);
+
+    /// How long a test waits for a thread to reach a point it signals.
+    const REACH: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// A tracker with one project, `acme`, holding one issue, `acme-1a2b`.
+    fn one_issue() -> (tempfile::TempDir, Layout) {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path(), "Software");
+        let board = layout.project_issues_path("acme");
+        fs::create_dir_all(board.parent().unwrap()).unwrap();
+        fs::write(
+            &board,
+            "#+VISSUE: 1\n#+TODO: TODO | DONE\n\n\
+             * TODO Work\n:PROPERTIES:\n:ID: acme-1a2b\n:END:\n",
+        )
+        .unwrap();
+        (dir, layout)
+    }
+
+    /// Hold the issues lock of `board` on one thread, start `read` on
+    /// another, and say whether `read` finished before the writer let go.
+    /// `read` must succeed once it has.
+    fn finishes_under_a_writer(board: &Path, read: impl FnOnce() -> Result<()> + Send) -> bool {
+        use std::sync::mpsc;
+        let (held_tx, held_rx) = mpsc::channel();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::scope(|s| {
+            let writer = s.spawn(move || {
+                with_issues_lock(board, || {
+                    held_tx.send(()).unwrap();
+                    let _ = go_rx.recv_timeout(REACH);
+                    Ok(())
+                })
+            });
+            held_rx
+                .recv_timeout(REACH)
+                .expect("the writer never took the lock");
+            let reader = s.spawn(move || {
+                let out = read();
+                let _ = done_tx.send(());
+                out
+            });
+            let early = done_rx.recv_timeout(HELD).is_ok();
+            go_tx.send(()).unwrap();
+            writer.join().unwrap().unwrap();
+            reader.join().unwrap().unwrap();
+            early
+        })
+    }
+
+    /// A text show waits for a writer that holds the issues lock of its
+    /// project, as a seal or an unseal holds it while it moves the issue.
+    #[test]
+    fn a_show_waits_for_a_writer_on_its_project() {
+        let (_dir, layout) = one_issue();
+        let board = layout.project_issues_path("acme");
+        let early = finishes_under_a_writer(&board, || {
+            let text = crate::report::show(&layout, "acme-1a2b")?;
+            assert!(text.contains("ID:       acme-1a2b"), "{text}");
+            Ok(())
+        });
+        assert!(
+            !early,
+            "the show finished while a writer held the issues lock"
+        );
+    }
+
+    /// The router lookup that `vissue show` runs first waits the same way.
+    #[test]
+    fn a_lookup_waits_for_a_writer_on_its_project() {
+        let (_dir, layout) = one_issue();
+        let board = layout.project_issues_path("acme");
+        let early = finishes_under_a_writer(&board, || {
+            let router = crate::router::Router::unrouted(layout.clone());
+            let hit = router.find_by_id("acme-1a2b")?;
+            assert_eq!(hit.project, "acme");
+            Ok(())
+        });
+        assert!(
+            !early,
+            "the lookup finished while a writer held the issues lock"
+        );
+    }
+
+    /// A reader that arrives while a writer waits for the issues lock runs
+    /// after that writer, so readers that keep coming cannot starve it.
+    #[test]
+    fn a_waiting_writer_goes_before_a_reader_that_comes_after_it() {
+        use std::sync::mpsc;
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("acme/issues.org");
+        with_issues_lock(&board, || Ok(())).unwrap();
+        let order = Mutex::new(Vec::new());
+        let (first_in_tx, first_in_rx) = mpsc::channel();
+        let (first_go_tx, first_go_rx) = mpsc::channel::<()>();
+        let (turn_tx, turn_rx) = mpsc::channel();
+        let (second_tx, second_rx) = mpsc::channel();
+        let (board, log) = (&board, &order);
+        let early = std::thread::scope(|s| {
+            let first = s.spawn(move || {
+                let _clear = hooks::set(move |at| {
+                    if at == hooks::At::ReaderLocked {
+                        first_in_tx.send(()).unwrap();
+                        let _ = first_go_rx.recv_timeout(REACH);
+                    }
+                });
+                with_issues_read_lock(board, || Ok(()))
+            });
+            first_in_rx
+                .recv_timeout(REACH)
+                .expect("the first reader never took the lock");
+            let writer = s.spawn(move || {
+                let _clear = hooks::set(move |at| {
+                    if at == hooks::At::WriterTurn {
+                        let _ = turn_tx.send(());
+                    }
+                });
+                with_issues_lock(board, || {
+                    log.lock().unwrap().push("writer");
+                    Ok(())
+                })
+            });
+            turn_rx
+                .recv_timeout(REACH)
+                .expect("the writer never took its turn");
+            let second = s.spawn(move || {
+                let out = with_issues_read_lock(board, || {
+                    log.lock().unwrap().push("reader");
+                    Ok(())
+                });
+                let _ = second_tx.send(());
+                out
+            });
+            let early = second_rx.recv_timeout(HELD).is_ok();
+            first_go_tx.send(()).unwrap();
+            first.join().unwrap().unwrap();
+            writer.join().unwrap().unwrap();
+            second.join().unwrap().unwrap();
+            early
+        });
+        assert!(
+            !early,
+            "a reader that came after a waiting writer went first"
+        );
+        assert_eq!(order.into_inner().unwrap(), ["writer", "reader"]);
     }
 }

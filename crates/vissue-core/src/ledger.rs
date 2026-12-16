@@ -61,6 +61,100 @@ pub(crate) fn ledger_file_path(issues_org: &Path, id: &str) -> PathBuf {
     issues_dir(issues_org).join(file_name(id))
 }
 
+/// One plaintext issue read from its own ledger file, without folding the
+/// rest of the project.
+///
+/// `None` when the project is not a ledger, no file carries the id's name,
+/// the file holds another id, or its records end in a tombstone. A caller
+/// then reads the whole project as before. A file that a seal in another
+/// process removes before it is read counts as missing: the seal wrote the
+/// sealed directory first, so the read of the whole project finds the id.
+/// Alongside the heading and its file comes the preamble copied into that
+/// file, if it has one.
+///
+/// # Errors
+///
+/// Returns an error if the issue's file exists but cannot be read or does
+/// not parse.
+pub(crate) fn load_one(
+    issues_org: &Path,
+    id: &str,
+) -> Result<Option<(IssueHeading, PathBuf, Option<String>)>> {
+    if !is_ledger(issues_org) {
+        return Ok(None);
+    }
+    let file = ledger_file_path(issues_org, id);
+    let source = match fs::read_to_string(&file) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        read => read.with_context(|| format!("read {}", file.display()))?,
+    };
+    let loaded = parse_loaded(issues_org, &file, source)?;
+    if loaded.tombstoned || loaded.heading.id != id {
+        return Ok(None);
+    }
+    let preamble = copied_preamble(&loaded.source);
+    Ok(Some((loaded.heading, loaded.file, preamble)))
+}
+
+/// The copied preamble of the first issue file, in the order the directory
+/// lists them, whose `#+VISSUE_LEDGER:` line comes before its first heading
+/// and has text before it.
+///
+/// For files vissue writes, which carry that line ahead of the heading, this
+/// is the preamble a fold of the project takes. There are two exceptions. A
+/// file with a heading above its mark is passed over here, while the fold
+/// takes that file's text up to the mark when no earlier file has a copied
+/// preamble. A file the fold cannot parse fails the fold, while this read
+/// skips it when it cannot read that far, so a sibling whose body does not
+/// parse does not fail a show.
+///
+/// [`load`] reads and parses every file to find it. This reads each file line
+/// by line and stops at its `#+VISSUE_LEDGER:` line or its first heading,
+/// whichever comes first. A file with neither is read to its end. Lines are
+/// rejoined with `\n`, so on a CR LF file the text differs from the raw slice
+/// the fold takes.
+pub(crate) fn folded_preamble(issues_org: &Path) -> Option<String> {
+    fs::read_dir(issues_dir(issues_org))
+        .ok()?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| !name.starts_with('.') && name.ends_with(".org"))
+        })
+        .find_map(|file| preamble_head(&file))
+}
+
+/// The preamble copied into `file`, or `None` when a heading sits above its
+/// `#+VISSUE_LEDGER:` line. See [`preamble_head_from`].
+fn preamble_head(file: &Path) -> Option<String> {
+    preamble_head_from(std::io::BufReader::new(fs::File::open(file).ok()?))
+}
+
+/// The copied preamble at the top of `reader`, read line by line up to the
+/// `#+VISSUE_LEDGER:` line. A heading line ends the search and drops what was
+/// read, even when the mark sits lower, so the read stops at the mark or the
+/// first heading, whichever comes first, or at the end when there is neither.
+/// `None` when a heading comes first, the lines cannot be read that far, or
+/// they carry no preamble.
+fn preamble_head_from(reader: impl std::io::BufRead) -> Option<String> {
+    let mut head = String::new();
+    for line in reader.lines() {
+        let line = line.ok()?;
+        if let Some(at) = line.find(LEDGER_MARK) {
+            head.push_str(&line[..at]);
+            head.push_str(LEDGER_MARK);
+            return copied_preamble(&head);
+        }
+        if crate::org::is_headline(&line) {
+            return None;
+        }
+        head.push_str(&line);
+        head.push('\n');
+    }
+    None
+}
+
 pub(crate) fn write_heading_file(doc: &IssueDoc, heading: &IssueHeading) -> Result<()> {
     let rendered = heading.render();
     let (start, end) = rendered_span(&doc.preamble, &rendered);
@@ -88,30 +182,35 @@ pub(crate) fn write_heading_file(doc: &IssueDoc, heading: &IssueHeading) -> Resu
 /// Returns an error if a project file cannot be read, a heading has no usable
 /// line range, or a ledger file cannot be created.
 pub fn migrate(layout: &crate::config::Layout, dry_run: bool) -> Result<String> {
-    let projects = crate::store::list_projects(layout)?;
-    let mut report = String::new();
-    for project in projects {
-        let path = layout.project_issues_path(&project);
-        if dry_run {
-            report.push_str(&describe(&project, &path)?);
-            continue;
-        }
-        let piece = crate::store::with_issues_lock(&path, || migrate_locked(&project, &path))?;
-        report.push_str(&piece);
-    }
     if dry_run {
+        let mut report = String::new();
+        for project in crate::store::list_projects(layout)? {
+            let path = layout.project_issues_path(&project);
+            report.push_str(&describe(&project, &path)?);
+        }
         report.push_str("dry-run: wrote nothing\n");
+        return Ok(report);
     }
-    Ok(report)
+    // Every project stays locked until the last one is split, so a write of
+    // one id waits for the split of the file it lives in whichever project
+    // the id names.
+    crate::store::with_all_issues_locks(layout, |projects| {
+        let mut report = String::new();
+        for project in projects {
+            let path = layout.project_issues_path(project);
+            report.push_str(&migrate_locked(project, &path)?);
+        }
+        Ok(report)
+    })
 }
 
 /// Copy every project in `layouts` while holding their locks.
 ///
-/// `show` reads without the lock, so a note that lands after one project's
-/// show and before that project's copy changes the later show. This holds
-/// every project lock first, writes `dir/before.txt`, runs a dry-run, copies,
-/// folds nothing (a board move under the lock is an error), and writes
-/// `dir/after.txt`.
+/// [`crate::report::show_all`] reads without the lock, so a note that lands
+/// after one project's show and before that project's copy changes the later
+/// show. This holds every project lock first, writes `dir/before.txt`, runs a
+/// dry-run, copies, folds nothing (a board move under the lock is an error),
+/// and writes `dir/after.txt`.
 ///
 /// # Errors
 ///
@@ -976,6 +1075,10 @@ fn read_dir(issues_org: &Path) -> Result<Vec<Loaded>> {
 
 fn read_file(issues_org: &Path, file: &Path) -> Result<Loaded> {
     let source = fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
+    parse_loaded(issues_org, file, source)
+}
+
+fn parse_loaded(issues_org: &Path, file: &Path, source: String) -> Result<Loaded> {
     let (left, log) = split_log(&source);
     let doc = IssueDoc::parse("ledger", issues_org.to_path_buf(), left)
         .with_context(|| format!("parse {}", file.display()))?;
@@ -1384,20 +1487,10 @@ fn append_record(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// A reader sees the new file whole or not at all, so a show never reads an
+/// empty `issues/<id>.org` while an unseal writes it back.
 fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .with_context(|| format!("create {}", path.display()))?;
-    file.write_all(bytes)
-        .with_context(|| format!("write {}", path.display()))?;
-    file.sync_all()
-        .with_context(|| format!("sync {}", path.display()))?;
-    Ok(())
+    crate::store::create_file_atomically(path, bytes)
 }
 
 pub(crate) fn issues_dir(issues_org: &Path) -> PathBuf {
@@ -1467,6 +1560,385 @@ Body two.
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, FIXTURE).unwrap();
         (dir, layout)
+    }
+
+    const OTHER: &str = "\
+#+TITLE: other issues
+#+VISSUE: 1
+#+TODO: TODO STARTED BLOCKED | DONE CANCELLED
+
+* TODO [#B] Elsewhere
+:PROPERTIES:
+:ID:         other-zzzz
+:END:
+";
+
+    /// Write a `sample-zzzz.org` that does not parse into the ledger of
+    /// `sample`, so a fold of the whole project fails.
+    fn break_a_sibling(layout: &Layout) {
+        let board = layout.project_issues_path("sample");
+        fs::write(
+            issues_dir(&board).join("sample-zzzz.org"),
+            "* TODO no id here\n:PROPERTIES:\n:END:\n",
+        )
+        .unwrap();
+        assert!(
+            IssueDoc::parse_file("sample", &board).is_err(),
+            "the sibling must break a fold of the project for this test to say anything"
+        );
+    }
+
+    /// A lookup reads the issue's own ledger file and no other file in the
+    /// project: a sibling that does not parse fails a fold of the project,
+    /// and does not fail the lookup. The heading is the one the fold gave.
+    #[test]
+    fn a_lookup_reads_the_issue_file_and_not_its_siblings() {
+        let (_dir, layout) = layout_with_fixture();
+        let board = layout.project_issues_path("sample");
+        migrate(&layout, false).unwrap();
+        let folded = IssueDoc::parse_file("sample", &board)
+            .unwrap()
+            .headings
+            .into_iter()
+            .find(|h| h.id == "sample-aaaa")
+            .expect("in the fold");
+        break_a_sibling(&layout);
+        let (h, path, project) = crate::store::find_by_id(&layout, "sample-aaaa")
+            .unwrap()
+            .expect("found");
+        assert_eq!(h, folded);
+        assert_eq!(path, board);
+        assert_eq!(project, "sample");
+    }
+
+    /// A show reads the issue's own file and the preamble copied into it,
+    /// so a sibling that does not parse leaves the show as it was.
+    #[test]
+    fn a_show_reads_the_issue_file_and_not_its_siblings() {
+        let (_dir, layout) = layout_with_fixture();
+        migrate(&layout, false).unwrap();
+        let shown = report::show(&layout, "sample-aaaa").unwrap();
+        break_a_sibling(&layout);
+        assert_eq!(report::show(&layout, "sample-aaaa").unwrap(), shown);
+    }
+
+    /// An id refiled out of the project it names leaves a tombstone under
+    /// its name there. The lookup reads past it and finds the live heading
+    /// in the project it moved to, as a fold of every project does.
+    #[test]
+    fn a_lookup_reads_past_a_tombstone_to_the_refiled_issue() {
+        let (_dir, layout) = layout_with_fixture();
+        let other = layout.project_issues_path("other");
+        fs::create_dir_all(other.parent().unwrap()).unwrap();
+        fs::write(&other, OTHER).unwrap();
+        migrate(&layout, false).unwrap();
+        ops::refile(&layout, "sample-aaaa", "other").unwrap();
+        let board = layout.project_issues_path("sample");
+        let file = issues_dir(&board).join(file_name("sample-aaaa"));
+        assert!(read_file(&board, &file).unwrap().tombstoned);
+        let (h, path, project) = crate::store::find_by_id(&layout, "sample-aaaa")
+            .unwrap()
+            .expect("found");
+        assert_eq!(h.title, "First");
+        assert_eq!(path, other);
+        assert_eq!(project, "other");
+        let shown = report::show(&layout, "sample-aaaa").unwrap();
+        assert!(shown.contains("Project:  other"), "{shown}");
+    }
+
+    /// An id that names one ledger project and lives in another from the
+    /// start is found by the scan. An id in another case and an id no
+    /// project holds are not found, as before.
+    #[test]
+    fn a_lookup_by_an_id_that_names_another_project_scans() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path(), "Software");
+        for (project, id) in [("home", "away-k9k9"), ("away", "away-other")] {
+            let path = layout.project_issues_path(project);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(
+                &path,
+                format!(
+                    "#+TODO: TODO STARTED BLOCKED | DONE CANCELLED\n\n* TODO [#B] Heading {id}\n:PROPERTIES:\n:ID:         {id}\n:END:\n"
+                ),
+            )
+            .unwrap();
+        }
+        migrate(&layout, false).unwrap();
+        assert!(is_ledger(&layout.project_issues_path("away")));
+        let (h, _, project) = crate::store::find_by_id(&layout, "away-k9k9")
+            .unwrap()
+            .expect("found");
+        assert_eq!(h.id, "away-k9k9");
+        assert_eq!(project, "home");
+        for missing in ["AWAY-K9K9", "away-none", "zzz-k9k9"] {
+            assert!(
+                crate::store::find_by_id(&layout, missing)
+                    .unwrap()
+                    .is_none(),
+                "{missing}"
+            );
+        }
+    }
+
+    /// A file under one id's name that holds another id does not answer a
+    /// lookup of the name: the scan runs, and finds no such id.
+    #[test]
+    fn a_file_named_for_one_id_holding_another_does_not_answer() {
+        let (_dir, layout) = layout_with_fixture();
+        migrate(&layout, false).unwrap();
+        let board = layout.project_issues_path("sample");
+        let dir = issues_dir(&board);
+        fs::copy(
+            dir.join(file_name("sample-bbbb")),
+            dir.join(file_name("sample-cccc")),
+        )
+        .unwrap();
+        assert!(
+            crate::store::find_by_id(&layout, "sample-cccc")
+                .unwrap()
+                .is_none()
+        );
+        let (h, _, _) = crate::store::find_by_id(&layout, "sample-bbbb")
+            .unwrap()
+            .expect("found");
+        assert_eq!(h.id, "sample-bbbb");
+    }
+
+    /// Per-issue files left behind in a project without the ledger marker
+    /// are stale: the lookup and the show read the board.
+    #[test]
+    fn issue_files_without_the_marker_do_not_answer() {
+        let (_dir, layout) = layout_with_fixture();
+        migrate(&layout, false).unwrap();
+        let board = layout.project_issues_path("sample");
+        fs::remove_file(marker_path(&board)).unwrap();
+        fs::write(&board, FIXTURE.replace("] First", "] First on the board")).unwrap();
+        assert!(issues_dir(&board).join(file_name("sample-aaaa")).is_file());
+        let (h, path, _) = crate::store::find_by_id(&layout, "sample-aaaa")
+            .unwrap()
+            .expect("found");
+        assert_eq!(h.title, "First on the board");
+        assert_eq!(path, board);
+        let shown = report::show(&layout, "sample-aaaa").unwrap();
+        assert!(shown.contains("Title:    First on the board"), "{shown}");
+    }
+
+    /// Rewrite the `#+FILETAGS` line in the ledger file of `id`, or drop it
+    /// when `tags` is `None`. Migrate writes
+    /// `#+FILETAGS: :issues:sample:noexport:`. A later call rewrites the line
+    /// this helper already left. The rest of the copied preamble stays, so
+    /// the file still carries one.
+    fn set_filetags(layout: &Layout, id: &str, tags: Option<&str>) {
+        let file = issues_dir(&layout.project_issues_path("sample")).join(file_name(id));
+        let text = fs::read_to_string(&file).unwrap();
+        let Some(current) = text.lines().find(|line| line.starts_with("#+FILETAGS:")) else {
+            panic!("no #+FILETAGS line in {text}");
+        };
+        let line = format!("{current}\n");
+        assert_eq!(text.matches(line.as_str()).count(), 1, "{text}");
+        let new = tags.map_or_else(String::new, |tags| format!("#+FILETAGS: {tags}\n"));
+        let text = text.replacen(&line, &new, 1);
+        assert!(copied_preamble(&text).is_some(), "{text}");
+        fs::write(&file, text).unwrap();
+    }
+
+    fn tags_line(shown: &str) -> Option<&str> {
+        shown.lines().find(|line| line.starts_with("Tags:"))
+    }
+
+    /// A shown file whose copied preamble has `#+FILETAGS` prints those and
+    /// not another file's.
+    #[test]
+    fn a_show_takes_the_issue_files_own_filetags() {
+        let (_dir, layout) = layout_with_fixture();
+        migrate(&layout, false).unwrap();
+        set_filetags(&layout, "sample-aaaa", Some(":issues:sample:fromaaaa:"));
+        set_filetags(&layout, "sample-bbbb", Some(":issues:sample:frombbbb:"));
+        let shown = report::show(&layout, "sample-bbbb").unwrap();
+        assert_eq!(
+            tags_line(&shown),
+            Some("Tags:     issues, sample, frombbbb"),
+            "{shown}"
+        );
+        let shown = report::show(&layout, "sample-aaaa").unwrap();
+        assert_eq!(
+            tags_line(&shown),
+            Some("Tags:     issues, sample, fromaaaa"),
+            "{shown}"
+        );
+    }
+
+    /// The Tags line a show prints for `sample-bbbb` when its copied preamble
+    /// has no `#+FILETAGS` and `sample-aaaa` has `:fromaaaa:`: the fold's, which
+    /// has those tags only when it took the preamble of `sample-aaaa`. The
+    /// directory order decides that, so the tests read it off the fold.
+    fn fold_tags(layout: &Layout, heading_tags: &[&str]) -> Option<String> {
+        let board = layout.project_issues_path("sample");
+        let folded = IssueDoc::parse_file("sample", &board).unwrap().preamble;
+        let mut tags = heading_tags.to_vec();
+        if folded.contains(":fromaaaa:") {
+            tags.extend(["issues", "sample", "fromaaaa"]);
+        }
+        (!tags.is_empty()).then(|| format!("Tags:     {}", tags.join(", ")))
+    }
+
+    /// A shown file whose copied preamble has no `#+FILETAGS` prints the tags
+    /// the fold prints, and no Tags line when no file has them, when each
+    /// file has its `#+VISSUE_LEDGER:` line before its first heading.
+    #[test]
+    fn a_show_without_filetags_prints_the_tags_of_the_fold() {
+        let (_dir, layout) = layout_with_fixture();
+        migrate(&layout, false).unwrap();
+        set_filetags(&layout, "sample-aaaa", Some(":issues:sample:fromaaaa:"));
+        set_filetags(&layout, "sample-bbbb", None);
+        let expected = fold_tags(&layout, &[]);
+        let shown = report::show(&layout, "sample-bbbb").unwrap();
+        assert_eq!(tags_line(&shown), expected.as_deref(), "{shown}");
+        set_filetags(&layout, "sample-aaaa", None);
+        let shown = report::show(&layout, "sample-bbbb").unwrap();
+        assert_eq!(tags_line(&shown), None, "{shown}");
+    }
+
+    /// A heading tag on a file with no `#+FILETAGS` comes first, then any file
+    /// tags the fold takes, as Org lists them, when each file has its
+    /// `#+VISSUE_LEDGER:` line before its first heading.
+    #[test]
+    fn a_heading_tag_comes_before_the_file_tags_of_the_fold() {
+        let (_dir, layout) = layout_with_fixture();
+        migrate(&layout, false).unwrap();
+        set_filetags(&layout, "sample-aaaa", Some(":issues:sample:fromaaaa:"));
+        set_filetags(&layout, "sample-bbbb", None);
+        let file = issues_dir(&layout.project_issues_path("sample")).join(file_name("sample-bbbb"));
+        let text = fs::read_to_string(&file).unwrap();
+        let heading = "* STARTED [#A] Second\n";
+        assert_eq!(text.matches(heading).count(), 1, "{text}");
+        fs::write(
+            &file,
+            text.replacen(heading, "* STARTED [#A] Second :ui:\n", 1),
+        )
+        .unwrap();
+        let expected = fold_tags(&layout, &["ui"]);
+        let shown = report::show(&layout, "sample-bbbb").unwrap();
+        assert_eq!(tags_line(&shown), expected.as_deref(), "{shown}");
+    }
+
+    /// Siblings that fail the fold do not fail a show of a file without
+    /// `#+FILETAGS` and do not change its tags. One has no
+    /// `#+VISSUE_LEDGER:` line and bytes after its heading that are not text.
+    #[test]
+    fn a_broken_sibling_does_not_fail_a_show_without_filetags() {
+        let (_dir, layout) = layout_with_fixture();
+        migrate(&layout, false).unwrap();
+        set_filetags(&layout, "sample-aaaa", Some(":issues:sample:fromaaaa:"));
+        set_filetags(&layout, "sample-bbbb", None);
+        let expected = fold_tags(&layout, &[]);
+        break_a_sibling(&layout);
+        let board = layout.project_issues_path("sample");
+        fs::write(
+            issues_dir(&board).join("sample-0000.org"),
+            b"* TODO no id here\n:PROPERTIES:\n:END:\n\xff\xfe not text\n",
+        )
+        .unwrap();
+        assert!(IssueDoc::parse_file("sample", &board).is_err());
+        let shown = report::show(&layout, "sample-bbbb").unwrap();
+        assert_eq!(tags_line(&shown), expected.as_deref(), "{shown}");
+    }
+
+    /// A file without the `#+VISSUE_LEDGER:` line is read no further than its
+    /// first heading, and a file with it no further than that line.
+    #[test]
+    fn a_preamble_read_stops_at_the_mark_or_the_first_heading() {
+        let head = "#+TITLE: s\n#+FILETAGS: :a:\n";
+        let rest = "* TODO h\n:PROPERTIES:\n:END:\nbody\n";
+        let mut bare = std::io::Cursor::new(format!("{head}{rest}"));
+        assert_eq!(preamble_head_from(&mut bare), None);
+        assert_eq!(bare.position(), (head.len() + "* TODO h\n".len()) as u64);
+        let mut marked = std::io::Cursor::new(format!("{head}{LEDGER_MARK}\n{rest}"));
+        assert_eq!(
+            preamble_head_from(&mut marked).as_deref(),
+            Some(head.trim_end())
+        );
+        assert_eq!(
+            marked.position(),
+            (head.len() + LEDGER_MARK.len() + 1) as u64
+        );
+    }
+
+    /// A migrate keeps every project locked until its last split. While a
+    /// reader has `sample` locked, the migrate waits there and keeps `other`,
+    /// which sorts first, locked, so a show of an id in `other` waits too.
+    /// Every file the split writes is written under both locks. Neither
+    /// board is rewritten.
+    #[test]
+    fn a_migrate_keeps_every_project_locked_until_it_is_done() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        const HELD: Duration = Duration::from_secs(2);
+        const REACH: Duration = Duration::from_secs(10);
+        let (_dir, layout) = layout_with_fixture();
+        let other = layout.project_issues_path("other");
+        fs::create_dir_all(other.parent().unwrap()).unwrap();
+        fs::write(&other, OTHER).unwrap();
+        let sample = layout.project_issues_path("sample");
+        for path in [&other, &sample] {
+            crate::store::with_issues_lock(path, || Ok(())).unwrap();
+        }
+        let (held_tx, held_rx) = mpsc::channel();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let (seen_tx, seen_rx) = mpsc::channel();
+        let (layout, other, sample) = (&layout, &other, &sample);
+        let (early, locked) = thread::scope(|s| {
+            let reader = s.spawn(move || {
+                crate::store::with_issues_read_lock(sample, || {
+                    held_tx.send(()).unwrap();
+                    let _ = go_rx.recv_timeout(REACH);
+                    Ok(())
+                })
+            });
+            held_rx
+                .recv_timeout(REACH)
+                .expect("the reader never took the lock");
+            let writer = s.spawn(move || {
+                let locked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                let _clear = {
+                    let locked = std::rc::Rc::clone(&locked);
+                    let boards = [other.clone(), sample.clone()];
+                    crate::store::hooks::set(move |at| {
+                        if at == crate::store::hooks::At::MidWrite {
+                            locked.borrow_mut().push(
+                                boards
+                                    .iter()
+                                    .all(|board| crate::store::issues_lock_is_held(board)),
+                            );
+                        }
+                    })
+                };
+                migrate(layout, false).map(|_| locked.take())
+            });
+            thread::sleep(HELD);
+            let probe = s.spawn(move || {
+                let out = crate::store::with_issues_read_lock(other, || Ok(()));
+                let _ = seen_tx.send(());
+                out
+            });
+            let early = seen_rx.recv_timeout(HELD).is_ok();
+            go_tx.send(()).unwrap();
+            reader.join().unwrap().unwrap();
+            let locked = writer.join().unwrap().unwrap();
+            probe.join().unwrap().unwrap();
+            (early, locked)
+        });
+        assert!(
+            !early,
+            "a show of other ran while the migrate waited for sample"
+        );
+        assert!(
+            !locked.is_empty() && locked.iter().all(|held| *held),
+            "the migrate wrote without both project locks: {locked:?}"
+        );
+        assert!(issues_dir(other).exists(), "other was not split");
+        assert!(issues_dir(sample).exists(), "sample was not split");
     }
 
     #[test]
@@ -1950,5 +2422,10 @@ Body two.
             }
         }
         out
+    }
+
+    #[test]
+    fn a_new_issue_file_is_never_read_in_part() {
+        crate::store::assert_no_part_reads(write_new);
     }
 }

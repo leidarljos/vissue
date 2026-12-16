@@ -14,8 +14,8 @@ use crate::graph::DependencyGraph;
 use crate::model::{IssueHeading, LogEntry, today_inactive_bracket};
 use crate::store::{
     IssueDoc, collect_org_ids, collect_org_ids_under, detect_project_from_ctx,
-    detect_project_from_ctx_until, find_by_id, generate_id, load_all,
-    resolve_existing_project_case, with_issues_lock, with_issues_locks,
+    detect_project_from_ctx_until, find_by_id, generate_id, load_all, named_issues_path,
+    resolve_existing_project_case, with_all_issues_locks, with_id_locks, with_issues_locks,
 };
 
 /// Resolve the project to act on. An explicit name wins; then a current
@@ -608,7 +608,7 @@ pub fn update(
 pub fn retag(layout: &Layout, id: &str, add: &[String], remove: &[String]) -> Result<Vec<String>> {
     let (_h0, path, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
-    with_issues_lock(&path, || {
+    with_id_locks(layout, id, &[&path], || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
         doc.ensure_writable(id)?;
         let h = doc
@@ -800,7 +800,7 @@ pub fn update_as_pred(
     let (_h0, path, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
 
-    let (transition, changed) = with_issues_lock(&path, || {
+    let (transition, changed) = with_id_locks(layout, id, &[&path], || {
         // Read the graph inside the lock. Built before it, the check answers
         // for a corpus a peer may already have moved on from.
         let graph = if block_add.is_some() {
@@ -1299,7 +1299,7 @@ pub fn resolve_terminal(layout: &Layout, id: &str, state: &str) -> Result<String
     let identity = crate::config::identity(layout);
     let (_h0, path, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
-    let from = with_issues_lock(&path, || {
+    let from = with_id_locks(layout, id, &[&path], || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
         doc.ensure_writable(id)?;
         let h = doc
@@ -1367,7 +1367,7 @@ pub fn claim_as(layout: &Layout, id: &str, force: bool, identity: &str) -> Resul
     let (_h0, path, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
 
-    let report = with_issues_lock(&path, || {
+    let report = with_id_locks(layout, id, &[&path], || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
         doc.ensure_writable(id)?;
         let h = doc
@@ -1498,6 +1498,22 @@ pub fn release_holder_as(
     if holder.trim().is_empty() {
         return Err(anyhow!("--holder given but empty").into());
     }
+    // A claim can sit in the file of another project than the one its id
+    // names, and a show of that id takes the named project's lock.
+    with_all_issues_locks(layout, |_| {
+        release_holder_locked(layout, holder, older_than, why, dry_run, identity)
+    })
+}
+
+/// [`release_holder_as`] under the issues lock of every project.
+fn release_holder_locked(
+    layout: &Layout,
+    holder: &str,
+    older_than: Option<i64>,
+    why: Option<&str>,
+    dry_run: bool,
+    identity: &str,
+) -> Result<String> {
     let today = chrono::Local::now().date_naive();
     let why_text = {
         let folded = why.map(fold_note_text).unwrap_or_default();
@@ -1593,36 +1609,31 @@ pub fn release_holder_as(
             .1
             .push(t.id.clone());
     }
-    let paths: Vec<PathBuf> = by_path.keys().cloned().collect();
-    let path_refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
-    with_issues_locks(&path_refs, || {
-        for (path, (project, ids)) in &by_path {
-            let mut doc = IssueDoc::parse_file(project, path)?;
-            for id in ids {
-                let h = doc
-                    .headings
-                    .iter_mut()
-                    .find(|x| x.id == *id)
-                    .ok_or_else(|| Error::IssueNotFound { id: id.clone() })?;
-                if h.claimed_by() != Some(holder) {
-                    continue;
-                }
-                h.release_claim();
-                h.logbook.insert(
-                    0,
-                    LogEntry {
-                        timestamp: LogEntry::now(),
-                        from_state: None,
-                        to_state: None,
-                        note: Some(note_line.clone()),
-                        raw: None,
-                    },
-                );
+    for (path, (project, ids)) in &by_path {
+        let mut doc = IssueDoc::parse_file(project, path)?;
+        for id in ids {
+            let h = doc
+                .headings
+                .iter_mut()
+                .find(|x| x.id == *id)
+                .ok_or_else(|| Error::IssueNotFound { id: id.clone() })?;
+            if h.claimed_by() != Some(holder) {
+                continue;
             }
-            doc.write()?;
+            h.release_claim();
+            h.logbook.insert(
+                0,
+                LogEntry {
+                    timestamp: LogEntry::now(),
+                    from_state: None,
+                    to_state: None,
+                    note: Some(note_line.clone()),
+                    raw: None,
+                },
+            );
         }
-        Ok(())
-    })?;
+        doc.write()?;
+    }
     Ok(out)
 }
 
@@ -1656,7 +1667,7 @@ pub fn note(layout: &Layout, id: &str, text: &str) -> Result<String> {
     }
     let (_h0, path, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
-    with_issues_lock(&path, || {
+    with_id_locks(layout, id, &[&path], || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
         doc.ensure_writable(id)?;
         let h = doc
@@ -1705,7 +1716,7 @@ pub fn append_body_as(layout: &Layout, id: &str, text: &str, identity: &str) -> 
     }
     let (_h0, path, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
-    with_issues_lock(&path, || {
+    with_id_locks(layout, id, &[&path], || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
         doc.ensure_writable(id)?;
         let h = doc
@@ -1843,7 +1854,7 @@ pub fn vote_with(
     if identity.trim().is_empty() {
         return Err(anyhow!("a ballot needs an identity to file it under").into());
     }
-    with_issues_lock(&path, || {
+    with_id_locks(layout, id, &[&path], || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
         doc.ensure_writable(id)?;
         let h = doc
@@ -1900,7 +1911,7 @@ pub fn vote_with(
 pub fn withdraw(layout: &Layout, id: &str, identity: &str) -> Result<String> {
     let (_h, path, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
-    let withdrawn = with_issues_lock(&path, || {
+    let withdrawn = with_id_locks(layout, id, &[&path], || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
         doc.ensure_writable(id)?;
         let h = doc
@@ -2281,7 +2292,7 @@ pub fn deed(layout: &Layout, id: &str, add: &[String], remove: &[String]) -> Res
             .into());
         }
     }
-    with_issues_lock(&path, || {
+    with_id_locks(layout, id, &[&path], || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
         doc.ensure_writable(id)?;
         let h = doc
@@ -2506,7 +2517,7 @@ pub fn refile_to(
     if src_path == target_path {
         return Ok(format!("{id} already in {to_project}; nothing to do\n"));
     }
-    with_issues_locks(&[&src_path, &target_path], || {
+    with_id_locks(layout, id, &[&src_path, &target_path], || {
         let mut src_doc = IssueDoc::parse_file(&src_project, &src_path)?;
         src_doc.ensure_writable(id)?;
         if crate::sealed::sealed_dir(&src_path, id).is_dir() {
@@ -2598,8 +2609,14 @@ pub fn reject(layout: &Layout, src: &str, opts: RejectOpts<'_>) -> Result<String
 
     // The twins the mint consults are locked too, or the reservation is read
     // outside the lock that guards the write and a peer can mint the same id.
+    // The projects `src` and an existing destination name are locked as
+    // `with_id_locks` would, since a show of either id shares that lock.
     let mut lock_paths: Vec<PathBuf> = vec![src_path.clone(), dst_path.clone()];
     lock_paths.extend(opts.dst_extra_id_paths.iter().cloned());
+    lock_paths.extend(named_issues_path(layout, src)?);
+    if let Some(to) = opts.to {
+        lock_paths.extend(named_issues_path(dst_layout, to)?);
+    }
     let lock_refs: Vec<&Path> = lock_paths.iter().map(PathBuf::as_path).collect();
     let (dst_id, old_state, new_state) = with_issues_locks(&lock_refs, || {
         if src_path == dst_path {
@@ -2806,9 +2823,23 @@ fn first_existing_id_link(body: &str, known: &std::collections::HashSet<String>)
 ///
 /// Returns an error if a project file cannot be read or rewritten.
 pub fn normalize(layout: &Layout, project: Option<&str>, dry_run: bool) -> Result<String> {
+    // A project's file can hold an id another project names, and a show of
+    // that id takes the named project's lock.
+    with_all_issues_locks(layout, |locked| {
+        normalize_locked(layout, locked, project, dry_run)
+    })
+}
+
+/// [`normalize`] under the issues lock of every project in `locked`.
+fn normalize_locked(
+    layout: &Layout,
+    locked: &[String],
+    project: Option<&str>,
+    dry_run: bool,
+) -> Result<String> {
     let projects = match project {
         Some(name) => vec![resolve_existing_project_case(layout, name)?],
-        None => crate::store::list_projects(layout)?,
+        None => locked.to_vec(),
     };
     let mut out = String::new();
     let mut files = 0usize;
@@ -2822,7 +2853,7 @@ pub fn normalize(layout: &Layout, project: Option<&str>, dry_run: bool) -> Resul
         files += 1;
         let before =
             std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-        let report = with_issues_lock(&path, || {
+        let report = {
             let mut doc = IssueDoc::parse_file(&project, &path)?;
             let mut moved = 0usize;
             for h in &mut doc.headings {
@@ -2836,11 +2867,11 @@ pub fn normalize(layout: &Layout, project: Option<&str>, dry_run: bool) -> Resul
                 if !dry_run {
                     doc.write()?;
                 }
-                Ok(Some((moved, after.len())))
+                Some((moved, after.len()))
             } else {
-                Ok(None)
+                None
             }
-        })?;
+        };
         headings += IssueDoc::parse(&project, path.clone(), &before)
             .map(|d| d.headings.len())
             .unwrap_or(0);

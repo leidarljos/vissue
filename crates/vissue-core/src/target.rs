@@ -587,7 +587,7 @@ fn retarget(layout: &Layout, id: &str, edit: &TargetEdit) -> Result<String> {
     require_target(layout, &to)?;
     let (_heading, path, project) = store::find_by_id(layout, id)?
         .ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
-    store::with_issues_lock(&path, || {
+    store::with_id_locks(layout, id, &[&path], || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
         let heading = heading_mut(&mut doc, id)?;
         let mut listed = target_list(heading);
@@ -621,7 +621,7 @@ fn edit_issue(layout: &Layout, id: &str, edit: &TargetEdit) -> Result<String> {
     }
     let (_heading, path, project) = store::find_by_id(layout, id)?
         .ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
-    store::with_issues_lock(&path, || {
+    store::with_id_locks(layout, id, &[&path], || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
         let heading = heading_mut(&mut doc, id)?;
         let mut listed = target_list(heading);

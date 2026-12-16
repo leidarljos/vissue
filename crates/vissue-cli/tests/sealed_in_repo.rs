@@ -639,6 +639,32 @@ fn public_key_only_append_and_key_absent_degradation() {
     assert_eq!(got, "ci-secret-42");
 }
 
+/// A plaintext ticket with an attached secret shows its own file, and the
+/// Sealed line names attached secrets there, not an encrypted ticket. Once
+/// sealed it is one; once unsealed its secrets are attached again.
+#[test]
+fn show_names_attached_secrets_across_a_seal_and_an_unseal() {
+    let env = TestEnv::new();
+    env.init_in_repo("secops");
+    let id = env
+        .vissue_ok(&["create", "--quiet", "Database migration"])
+        .trim()
+        .to_string();
+    env.vissue_ok(&["secret", "add", &id, "db-pass", "--value", "v1-pass"]);
+    let attached = "Sealed:   attached secrets [unlocked]";
+    let shown = env.vissue_ok(&["show", &id]);
+    assert!(shown.contains(attached), "{shown}");
+    env.vissue_ok(&["seal", &id]);
+    let shown = env.vissue_ok(&["show", &id]);
+    assert!(
+        shown.contains("Sealed:   encrypted ticket [unlocked]"),
+        "{shown}"
+    );
+    env.vissue_ok(&["unseal", &id]);
+    let shown = env.vissue_ok(&["show", &id]);
+    assert!(shown.contains(attached), "{shown}");
+}
+
 #[test]
 fn seal_unseal_revoke_rekey_compact_and_tamper_detection() {
     let env = TestEnv::new();
