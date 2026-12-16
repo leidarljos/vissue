@@ -10,6 +10,11 @@ _DOCS = Path(__file__).resolve().parent
 _ROOT = _DOCS.parent.parent
 sys.path.insert(0, str(_DOCS / "_ext"))
 sys.path.insert(0, str(_ROOT / "scripts"))
+_SIBLING_SPHINX_OOKCITE = (
+    _ROOT.parents[1] / "TurtleTech-ehf" / "ookcite-ssg" / "packages" / "sphinx-ookcite" / "src"
+)
+if _SIBLING_SPHINX_OOKCITE.is_dir():
+    sys.path.insert(0, str(_SIBLING_SPHINX_OOKCITE))
 
 import versions  # noqa: E402
 
@@ -23,7 +28,13 @@ extensions = [
     "sphinx.ext.mathjax",
     "sphinx_copybutton",
     "site_meta",
+    "sphinx_ookcite",
 ]
+
+ookcite_collections = {
+    "dag": "Jtd6OVj5WL6W",
+    "surface": "Jhs4BKqzRkP-",
+}
 
 templates_path = ["_templates"]
 exclude_patterns: list[str] = []

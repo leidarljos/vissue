@@ -1,0 +1,41 @@
+#+title: References
+#+description: Literature backing vissue's DAG model, Org-mode store, and HUD surfaces.
+#+options: toc:nil num:nil
+
+#+begin_export rst
+References
+==========
+
+Cite vissue
+-----------
+
+.. ookcite-cite::
+   :cff: ../../CITATION.cff
+   :collection: dag
+
+Issue DAGs and Distributed Tracking
+-----------------------------------
+
+Papers and technical reports on directed acyclic issue graphs, plain-text
+stores, and distributed consensus workflows.
+
+.. ookcite-collection:: dag
+   :group: year
+   :facets: true
+
+.. ookcite-bib:: dag
+   :collapsed: true
+
+Surface Design and Human-Computer Interaction
+---------------------------------------------
+
+Literature informing the summonable HUD overlay, keyboard navigation, and
+low-friction status surfaces.
+
+.. ookcite-collection:: surface
+   :group: year
+   :facets: true
+
+.. ookcite-bib:: surface
+   :collapsed: true
+#+end_export
