@@ -6,6 +6,33 @@ All notable changes to vissue are recorded here. The format follows
 
 <!-- towncrier release notes start -->
 
+## [0.27.0](https://github.com/leidarljos/vissue/releases/tag/v0.27.0) - 2026-12-16
+
+### Changed
+
+- Lookups in a per-issue ledger project now stop at the issue's own file. That file answers when it has a live heading for the id. Text `vissue show` then prints from that file when it carries a copied preamble. The lookup reads the projects in turn, as before, when that file is missing, names another id, or ends in a tombstone. Each of these still reads the whole project: `note`, `claim`, `refile`, a close through `vissue update --state DONE`, `vissue show --json` and `vissue show --org`. Show text matches the old output when the issue files carry the same copied preamble, and when the shown file has no copied preamble, since that show still folds. It also matches when the shown file's copied preamble has no `#+FILETAGS` and each issue file has its `#+VISSUE_LEDGER:` line before its first heading, as vissue writes them. The show then takes the copied preamble of the first issue file in directory order that has one. To find it the show reads each file up to its `#+VISSUE_LEDGER:` line or its first heading, whichever comes first, and parses none of them. A file with neither is read to its end. The search passes over a file whose heading sits above its `#+VISSUE_LEDGER:` line. The fold does not pass over that file, but uses it only when no earlier file has a copied preamble. When the search finds nothing, the shown file keeps its own copied preamble. The Tags line takes the shown file's own `#+FILETAGS` when its copied preamble has that line, even when that preamble differs from the others. A sibling file that does not parse no longer fails a lookup that the issue's own file answers, or a text show of a file that carries a copied preamble. Nor does it fail `vissue secret add`, `secret revoke`, `secret rekey` of one id or `secret compact`, which use the same lookup, when that file has the live heading.
+
+### Fixed
+
+- A release of every claim one holder has, `vissue normalize`,
+  `vissue secret rekey` of all ids and `vissue migrate-ledger` now lock
+  every project before they read.
+  They keep those locks until they finish.
+  A `vissue migrate-ledger --dry-run` still reads without a lock.
+  A `vissue release --dry-run` now takes every exclusive lock, where it
+  took none before.
+  A release used to lock the files it rewrote, all at once.
+  `vissue normalize` locked one board at a time, even a board it left
+  unchanged.
+  The other two locked one project board at a time.
+  So `vissue show` of a refiled issue did not wait for them, and a write
+  to one issue in another project could land in the middle.
+- `vissue create` no longer fails when a seal in another project removes an issue file while the create reads the ids in use. The id of that issue stays taken.
+- `vissue create` no longer hands out the id of an issue that another process unseals while the create reads the ids in use, and no longer fails when that unseal removes the sealed directory during the read.
+- `vissue create` no longer mints the id of a heading refiled to another project. The reused id made `vissue check` report a duplicate, and a lookup returned the new heading instead of the refiled one. A create, an inbox create and a `reject --project` successor now skip every id in the tracker and in its twin trackers, nested projects included.
+- `vissue show` waits for a seal or unseal of its issue in another process, so it no longer fails or misses the issue. It also waits when the issue was refiled out of the project its id names. There it also waits for a write to that issue alone, such as a note, claim, update, target edit or refile. A writer waiting for the lock also goes before shows that start after it, so a stream of shows cannot hold it off. Vissue now writes a new issue file or sealed chunk to a temporary file beside it and links it into place, so no reader sees one in part. `vissue merge-driver --install` also untracks the new `issues.org.turn.lock` files and the `targets.org` lock files, as it does the other lock files.
+
+
 ## [0.26.0](https://github.com/leidarljos/vissue/releases/tag/v0.26.0) - 2026-12-08
 
 ### Added

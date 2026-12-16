@@ -1,1 +1,0 @@
-`vissue create` no longer hands out the id of an issue that another process unseals while the create reads the ids in use, and no longer fails when that unseal removes the sealed directory during the read.

@@ -1,1 +1,0 @@
-`vissue create` no longer mints the id of a heading refiled to another project. The reused id made `vissue check` report a duplicate, and a lookup returned the new heading instead of the refiled one. A create, an inbox create and a `reject --project` successor now skip every id in the tracker and in its twin trackers, nested projects included.
