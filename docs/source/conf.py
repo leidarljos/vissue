@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -29,7 +30,7 @@ exclude_patterns: list[str] = []
 
 html_theme = "shibuya"
 html_static_path = ["_static"]
-html_baseurl = "https://leidarljos.github.io/vissue/"
+html_baseurl = os.environ.get("SPHINX_BASEURL", "https://leidarljos.github.io/vissue/")
 html_favicon = "_static/favicon.svg"
 html_logo = "_static/mark.svg"
 html_title = "vissue"

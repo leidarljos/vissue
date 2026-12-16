@@ -1,6 +1,24 @@
 <meta name="theme-color" content="#F6F2E8" media="(prefers-color-scheme: light)" />
 <meta name="theme-color" content="#33302A" media="(prefers-color-scheme: dark)" />
 <meta name="color-scheme" content="dark light" />
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "vissue",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Cross-platform",
+  "url": "{{ vi_baseurl|default('https://leidarljos.github.io/vissue/', true)|e }}",
+  "codeRepository": "https://github.com/leidarljos/vissue",
+  "description": "Org-mode issue tracker with dependency graphs, votes, and consensus settlement.",
+  "author": {
+    "@type": "Person",
+    "name": "Rohit Goswami",
+    "url": "https://rgoswami.me/"
+  }
+}
+</script>
 <!-- Antics analytics -->
 <script defer src="https://antics-api.turtletech.us/antics.js" data-token="e201856c16134da9b17200b12b57e320"></script>
 <script>window.antics=window.antics||{event:function(){}};document.addEventListener('click',function(e){var a=e.target.closest('a');if(a&&a.hostname&&a.hostname!==location.hostname)antics.event('Outbound Link',{url:a.href});});</script>
+<script defer src="{{ pathto('_static/sembr.js', 1) }}"></script>
