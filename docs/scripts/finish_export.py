@@ -28,6 +28,8 @@ PAGES = [
     "emacs",
     "org-syntax",
     "ecosystem",
+    "seat",
+    "references",
 ]
 
 TOCTREE = """

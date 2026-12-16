@@ -73,4 +73,5 @@ Wire a coding seat through =ljos-mcp= on the [[file:harness.org][Harness]] how-t
    org-syntax
    ecosystem
    seat
+   references
 #+end_export

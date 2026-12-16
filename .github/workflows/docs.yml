@@ -4,13 +4,16 @@ on:
   push:
     branches: [main]
     paths: ["docs/**", ".github/workflows/docs.yml"]
+  pull_request:
+    branches: [main]
+    paths: ["docs/**", ".github/workflows/docs.yml"]
   workflow_dispatch:
 
 # Each job names what it needs; nothing is granted workflow-wide.
 permissions: {}
 
 concurrency:
-  group: pages
+  group: pages-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -33,6 +36,15 @@ jobs:
       - run: bash docs/scripts/export_org_to_rst.sh
       - run: python -m pip install -q -r docs/requirements.txt
       - run: sphinx-build -b html -n -W docs/source docs/build
+      - name: Stage Cloudflare Pages artifact with custom domain sitemap
+        run: |
+          cp -a docs/build docs/build-cf
+          python3 scripts/stage_docs_seo.py docs/source docs/build-cf https://vissue.rgoswami.me/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: vissue-cf-docs
+          path: docs/build-cf
+          retention-days: 7
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
         with:
           enablement: true
@@ -41,7 +53,9 @@ jobs:
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
         with:
           path: docs/build
+
   deploy:
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -53,3 +67,31 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+
+  deploy-cloudflare-pages:
+    if: ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && github.repository == 'leidarljos/vissue'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Download Cloudflare Pages artifact
+        if: env.CF_TOKEN != '' && env.CF_ACCOUNT != ''
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: vissue-cf-docs
+          path: docs/build-cf
+
+      - name: Deploy to Cloudflare Pages
+        if: env.CF_TOKEN != '' && env.CF_ACCOUNT != ''
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy docs/build-cf --project-name=vissue-docs --branch=main
