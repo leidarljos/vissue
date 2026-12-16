@@ -461,15 +461,26 @@ impl VerifyReport {
     }
 }
 
-/// Whether `heading` is a synthesized read-only placeholder for a locked
-/// encrypted ticket whose decryption key is not present on this machine.
+/// Whether `heading` is a synthesized read-only placeholder for a locked or
+/// corrupt encrypted ticket that cannot be read locally.
 #[must_use]
 pub fn is_locked_placeholder(heading: &IssueHeading) -> bool {
     heading.state == LOCKED_STATE
         && heading
             .properties
             .get(LOCKED_PROP)
-            .is_some_and(|v| v == "locked")
+            .is_some_and(|v| v == "locked" || v == "corrupt")
+}
+
+/// Whether `heading` is a synthesized read-only placeholder for a sealed
+/// ticket whose `.srec` chunk(s) failed integrity or parse checks.
+#[must_use]
+pub fn is_corrupt_placeholder(heading: &IssueHeading) -> bool {
+    heading.state == LOCKED_STATE
+        && heading
+            .properties
+            .get(LOCKED_PROP)
+            .is_some_and(|v| v == "corrupt")
 }
 
 /// Build the read-only placeholder heading surfaced when an encrypted-only
@@ -499,6 +510,42 @@ pub fn locked_placeholder_heading(id: &str, scope: &str, record_count: usize) ->
         line_start: 1,
         line_end: 1,
     }
+}
+
+/// Build the read-only placeholder heading surfaced when a sealed ticket has a
+/// corrupt `.srec` record, so one broken ticket never aborts loading the vault.
+#[must_use]
+pub(crate) fn corrupt_placeholder_heading(id: &str, record_count: usize) -> IssueHeading {
+    let mut properties = BTreeMap::new();
+    properties.insert("ID".to_string(), id.to_string());
+    properties.insert(LOCKED_PROP.to_string(), "corrupt".to_string());
+    properties.insert(SCOPE_PROP.to_string(), "corrupt".to_string());
+    IssueHeading {
+        id: id.to_string(),
+        title: format!("[corrupt sealed ticket; {record_count} record(s)]"),
+        state: LOCKED_STATE.to_string(),
+        priority: 'C',
+        properties,
+        org_tags: Vec::new(),
+        statistics: None,
+        property_order: vec![
+            "ID".to_string(),
+            LOCKED_PROP.to_string(),
+            SCOPE_PROP.to_string(),
+        ],
+        extra_drawers: Vec::new(),
+        body: String::new(),
+        logbook: Vec::new(),
+        line_start: 1,
+        line_end: 1,
+    }
+}
+
+/// Best-effort count of `.srec` files in `id`'s sealed directory.
+pub(crate) fn count_srec_files(issues_org: &Path, id: &str) -> usize {
+    list_srec_files(&sealed_dir(issues_org, id))
+        .map(|files| files.len())
+        .unwrap_or(0)
 }
 
 /// Path to `<project>/issues/<encoded-id>.sealed/`.

@@ -13,7 +13,7 @@ use vissue_core::mirror::{self, Format};
 use vissue_core::ops::{self, CreateOpts, RejectOpts, UpdatePred};
 use vissue_core::router::Router;
 use vissue_core::target::{self, TargetEdit};
-use vissue_core::views::{ClaimRow, IssueDetail, IssueRec, IssueRow, SearchHit};
+use vissue_core::views::{ClaimRow, IssueDetail, IssueRec, IssueRow, ListQuery, SearchHit};
 use vissue_core::{agent, events, report};
 
 /// A structured answer (`structuredContent` plus its text), or the protocol's error.
@@ -24,14 +24,126 @@ fn structured<T, E: std::fmt::Display>(result: Result<T, E>) -> Result<Json<T>, 
 }
 
 use crate::tools::*;
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::SystemTime;
+
+type FileStamp = (Option<SystemTime>, u64);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProjectStamp {
+    project: String,
+    board: Option<FileStamp>,
+    ledger_summary: Option<(usize, u64, Option<SystemTime>)>,
+}
+
+#[derive(Debug, Clone)]
+struct CachedCatalog {
+    generation: u64,
+    mtimes: Vec<ProjectStamp>,
+    issues: Arc<Vec<IssueRec>>,
+    by_id: Arc<HashMap<String, usize>>,
+}
+
+impl CachedCatalog {
+    fn service(&self) -> CatalogService<'_> {
+        CatalogService::from_recs_indexed(&self.issues, &self.by_id)
+    }
+}
 
 /// The tool router is built by `#[tool_handler]` through `Self::tool_router()`,
-/// so the server carries the default layout and the user-level project router.
+/// so the server carries the default layout, the user-level project router,
+/// and a generation/mtime-validated resident catalog cache.
 #[derive(Clone)]
 pub struct VissueServer {
     layout: Layout,
     router: Router,
+    cache: Arc<RwLock<HashMap<PathBuf, CachedCatalog>>>,
+}
+
+async fn run_blocking<T, F>(f: F) -> Result<T, McpError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, McpError> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| McpError::internal_error(format!("blocking task failed: {e}"), None))?
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok(), meta.len()))
+}
+
+fn bump_mtime(max_mtime: &mut Option<SystemTime>, candidate: Option<SystemTime>) {
+    if let Some(mt) = candidate
+        && max_mtime.is_none_or(|cur| mt > cur)
+    {
+        *max_mtime = Some(mt);
+    }
+}
+
+fn stamp_sealed_dir(
+    dir: &Path,
+    count: &mut usize,
+    total_len: &mut u64,
+    max_mtime: &mut Option<SystemTime>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if let Ok(meta) = entry.metadata() {
+            *count += 1;
+            *total_len = total_len.wrapping_add(meta.len());
+            bump_mtime(max_mtime, meta.modified().ok());
+        }
+    }
+}
+
+fn stamp_issues_dir(dir: &Path) -> (usize, u64, Option<SystemTime>) {
+    let mut count = 0usize;
+    let mut total_len = 0u64;
+    let mut max_mtime = std::fs::metadata(dir).ok().and_then(|m| m.modified().ok());
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            count += 1;
+            total_len = total_len.wrapping_add(meta.len());
+            bump_mtime(&mut max_mtime, meta.modified().ok());
+            let p = entry.path();
+            if meta.is_dir() && p.extension().and_then(|s| s.to_str()) == Some("sealed") {
+                stamp_sealed_dir(&p, &mut count, &mut total_len, &mut max_mtime);
+            }
+        }
+    }
+    (count, total_len, max_mtime)
+}
+
+fn collect_mtimes(layout: &Layout) -> Vec<ProjectStamp> {
+    let Ok(projects) = vissue_core::store::list_projects(layout) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(projects.len());
+    for project in projects {
+        let path = layout.project_issues_path(&project);
+        let board = file_stamp(&path);
+        let ledger_summary = path
+            .parent()
+            .map(|p| p.join("issues"))
+            .filter(|p| p.is_dir())
+            .map(|dir| stamp_issues_dir(&dir));
+        out.push(ProjectStamp {
+            project,
+            board,
+            ledger_summary,
+        });
+    }
+    out
 }
 
 /// Which list a completion request is asking for.
@@ -92,7 +204,11 @@ impl VissueServer {
     pub fn from_env() -> anyhow::Result<Self> {
         let layout = Layout::resolve(None, None)?;
         let router = Router::load(layout.clone())?;
-        Ok(Self { layout, router })
+        Ok(Self {
+            layout,
+            router,
+            cache: Arc::new(RwLock::new(HashMap::new())),
+        })
     }
 
     #[cfg(test)]
@@ -100,10 +216,20 @@ impl VissueServer {
         Self {
             router: Router::unrouted(layout.clone()),
             layout,
+            cache: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
     fn layout_for_id(&self, id: &str) -> vissue_core::Result<Layout> {
+        if self.router.unique_layouts().len() == 1
+            && let Some(cat) = self.valid_cached_catalog(&self.layout)
+        {
+            return if cat.by_id.contains_key(id) {
+                Ok(self.layout.clone())
+            } else {
+                Err(Error::IssueNotFound { id: id.to_string() })
+            };
+        }
         Ok(self.router.find_by_id(id)?.layout)
     }
 
@@ -164,12 +290,16 @@ impl VissueServer {
         )
     )]
     async fn vissue_projects(&self) -> Result<CallToolResult, McpError> {
-        text(self.router.visible_projects().map(|ps| {
-            format!(
-                "{}\n",
-                ps.into_iter().map(|p| p.key).collect::<Vec<_>>().join("\n")
-            )
-        }))
+        let server = self.clone();
+        run_blocking(move || {
+            text(server.router.visible_projects().map(|ps| {
+                format!(
+                    "{}\n",
+                    ps.into_iter().map(|p| p.key).collect::<Vec<_>>().join("\n")
+                )
+            }))
+        })
+        .await
     }
 
     #[tool(
@@ -180,19 +310,22 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<ListArgs>,
     ) -> Result<Json<Vec<IssueRow>>, McpError> {
-        structured(list_rows(
-            &self.router,
-            args.project.as_deref(),
-            args.state.as_deref(),
-            false,
-            narrow(
-                args.unclaimed,
-                args.claimed_by,
-                args.parent,
-                args.tag,
-                args.limit,
-            ),
-        ))
+        let server = self.clone();
+        run_blocking(move || {
+            structured(server.list_rows_cached(
+                args.project.as_deref(),
+                args.state.as_deref(),
+                false,
+                narrow(
+                    args.unclaimed,
+                    args.claimed_by,
+                    args.parent,
+                    args.tag,
+                    args.limit,
+                ),
+            ))
+        })
+        .await
     }
 
     #[tool(
@@ -207,19 +340,22 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<ReadyArgs>,
     ) -> Result<Json<Vec<IssueRow>>, McpError> {
-        structured(list_rows(
-            &self.router,
-            args.project.as_deref(),
-            None,
-            true,
-            narrow(
-                args.unclaimed,
-                args.claimed_by,
-                args.parent,
-                args.tag,
-                args.limit,
-            ),
-        ))
+        let server = self.clone();
+        run_blocking(move || {
+            structured(server.list_rows_cached(
+                args.project.as_deref(),
+                None,
+                true,
+                narrow(
+                    args.unclaimed,
+                    args.claimed_by,
+                    args.parent,
+                    args.tag,
+                    args.limit,
+                ),
+            ))
+        })
+        .await
     }
 
     #[tool(
@@ -234,10 +370,15 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<IdArgs>,
     ) -> Result<Json<IssueDetail>, McpError> {
-        structured(
-            self.layout_for_id(&args.issue_id)
-                .and_then(|layout| agent::show_detail(&layout, &args.issue_id)),
-        )
+        let server = self.clone();
+        run_blocking(move || {
+            structured(
+                server
+                    .cached_catalog_for_id(&args.issue_id)
+                    .and_then(|(_, cat)| cat.service().detail(&args.issue_id)),
+            )
+        })
+        .await
     }
 
     #[tool(
@@ -254,21 +395,27 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<CreateArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(create_routed(
-            &self.router,
-            &args.project,
-            &args.title,
-            CreateOpts {
-                priority: priority_char(args.priority.as_ref()),
-                issue_type: args.issue_type.as_deref(),
-                tags: args.tags.as_deref(),
-                parent: args.parent.as_deref(),
-                body: args.body.as_deref(),
-                deadline: args.deadline.as_deref(),
-                scheduled: args.scheduled.as_deref(),
-                ..Default::default()
-            },
-        ))
+        let server = self.clone();
+        run_blocking(move || {
+            let res = create_routed(
+                &server.router,
+                &args.project,
+                &args.title,
+                CreateOpts {
+                    priority: priority_char(args.priority.as_ref()),
+                    issue_type: args.issue_type.as_deref(),
+                    tags: args.tags.as_deref(),
+                    parent: args.parent.as_deref(),
+                    body: args.body.as_deref(),
+                    deadline: args.deadline.as_deref(),
+                    scheduled: args.scheduled.as_deref(),
+                    ..Default::default()
+                },
+            );
+            server.invalidate_cache();
+            text(res)
+        })
+        .await
     }
 
     #[tool(
@@ -285,22 +432,31 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<RejectArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(self.layout_for_id(&args.issue_id).and_then(|layout| {
-            let dest =
-                self.reject_destination(&layout, args.to.as_deref(), args.project.as_deref())?;
-            ops::reject(
-                &layout,
-                &args.issue_id,
-                RejectOpts {
-                    to: args.to.as_deref(),
-                    project: dest.project.as_deref(),
-                    title: args.title.as_deref(),
-                    reason: args.reason.as_deref(),
-                    dst_layout: Some(&dest.layout),
-                    dst_extra_id_paths: &dest.extra_id_paths,
-                },
-            )
-        }))
+        let server = self.clone();
+        run_blocking(move || {
+            let res = server.layout_for_id(&args.issue_id).and_then(|layout| {
+                let dest = server.reject_destination(
+                    &layout,
+                    args.to.as_deref(),
+                    args.project.as_deref(),
+                )?;
+                ops::reject(
+                    &layout,
+                    &args.issue_id,
+                    RejectOpts {
+                        to: args.to.as_deref(),
+                        project: dest.project.as_deref(),
+                        title: args.title.as_deref(),
+                        reason: args.reason.as_deref(),
+                        dst_layout: Some(&dest.layout),
+                        dst_extra_id_paths: &dest.extra_id_paths,
+                    },
+                )
+            });
+            server.invalidate_cache();
+            text(res)
+        })
+        .await
     }
 
     #[tool(
@@ -317,10 +473,15 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<ResolveArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(
-            self.layout_for_id(&args.issue_id)
-                .and_then(|layout| ops::resolve_terminal(&layout, &args.issue_id, &args.state)),
-        )
+        let server = self.clone();
+        run_blocking(move || {
+            let res = server
+                .layout_for_id(&args.issue_id)
+                .and_then(|layout| ops::resolve_terminal(&layout, &args.issue_id, &args.state));
+            server.invalidate_cache();
+            text(res)
+        })
+        .await
     }
 
     #[tool(
@@ -337,31 +498,36 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<UpdateArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let outcome = self.layout_for_id(&args.issue_id).and_then(|layout| {
-            ops::update_weighted(
-                &layout,
-                &args.issue_id,
-                args.state.as_deref(),
-                priority_char(args.priority.as_ref()),
-                args.block.as_deref(),
-                args.unblock.as_deref(),
-                UpdatePred {
-                    if_state: args.if_state.as_deref(),
-                    if_gen: args.if_gen,
-                },
-                ops::Weighting {
-                    weight: args.weight,
-                    edge: args.edge.as_deref(),
-                },
-            )
-        });
-        text(outcome.map(|o| {
-            let mut s = o.report;
-            for hint in o.hints {
-                s.push_str(&format!("[hint] {hint}\n"));
-            }
-            s
-        }))
+        let server = self.clone();
+        run_blocking(move || {
+            let outcome = server.layout_for_id(&args.issue_id).and_then(|layout| {
+                ops::update_weighted(
+                    &layout,
+                    &args.issue_id,
+                    args.state.as_deref(),
+                    priority_char(args.priority.as_ref()),
+                    args.block.as_deref(),
+                    args.unblock.as_deref(),
+                    UpdatePred {
+                        if_state: args.if_state.as_deref(),
+                        if_gen: args.if_gen,
+                    },
+                    ops::Weighting {
+                        weight: args.weight,
+                        edge: args.edge.as_deref(),
+                    },
+                )
+            });
+            server.invalidate_cache();
+            text(outcome.map(|o| {
+                let mut s = o.report;
+                for hint in o.hints {
+                    s.push_str(&format!("[hint] {hint}\n"));
+                }
+                s
+            }))
+        })
+        .await
     }
 
     #[tool(
@@ -378,11 +544,15 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<ClaimArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(
-            self.layout_for_id(&args.issue_id).and_then(|layout| {
+        let server = self.clone();
+        run_blocking(move || {
+            let res = server.layout_for_id(&args.issue_id).and_then(|layout| {
                 agent::claim(&layout, &args.issue_id, args.force.unwrap_or(false))
-            }),
-        )
+            });
+            server.invalidate_cache();
+            text(res)
+        })
+        .await
     }
 
     #[tool(
@@ -399,13 +569,22 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<ReleaseArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(ops::release_holder(
-            &self.layout,
-            &args.holder,
-            args.older_than,
-            args.why.as_deref(),
-            args.dry_run.unwrap_or(false),
-        ))
+        let server = self.clone();
+        run_blocking(move || {
+            let dry_run = args.dry_run.unwrap_or(false);
+            let res = ops::release_holder(
+                &server.layout,
+                &args.holder,
+                args.older_than,
+                args.why.as_deref(),
+                dry_run,
+            );
+            if !dry_run {
+                server.invalidate_cache();
+            }
+            text(res)
+        })
+        .await
     }
 
     #[tool(
@@ -422,10 +601,15 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<AppendArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(
-            self.layout_for_id(&args.issue_id)
-                .and_then(|layout| ops::append_body(&layout, &args.issue_id, &args.text)),
-        )
+        let server = self.clone();
+        run_blocking(move || {
+            let res = server
+                .layout_for_id(&args.issue_id)
+                .and_then(|layout| ops::append_body(&layout, &args.issue_id, &args.text));
+            server.invalidate_cache();
+            text(res)
+        })
+        .await
     }
 
     #[tool(
@@ -442,10 +626,15 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<NoteArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(
-            self.layout_for_id(&args.issue_id)
-                .and_then(|layout| ops::note(&layout, &args.issue_id, &args.text)),
-        )
+        let server = self.clone();
+        run_blocking(move || {
+            let res = server
+                .layout_for_id(&args.issue_id)
+                .and_then(|layout| ops::note(&layout, &args.issue_id, &args.text));
+            server.invalidate_cache();
+            text(res)
+        })
+        .await
     }
 
     #[tool(
@@ -462,18 +651,27 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<VoteArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(self.layout_for_id(&args.issue_id).and_then(|layout| {
-            let who = vissue_core::config::identity(&layout);
-            ops::vote_with(
-                &layout,
-                &args.issue_id,
-                args.choice.as_deref(),
-                &who,
-                None,
-                None,
-                args.rev.as_deref(),
-            )
-        }))
+        let server = self.clone();
+        run_blocking(move || {
+            let is_write = args.choice.is_some();
+            let res = server.layout_for_id(&args.issue_id).and_then(|layout| {
+                let who = vissue_core::config::identity(&layout);
+                ops::vote_with(
+                    &layout,
+                    &args.issue_id,
+                    args.choice.as_deref(),
+                    &who,
+                    None,
+                    None,
+                    args.rev.as_deref(),
+                )
+            });
+            if is_write {
+                server.invalidate_cache();
+            }
+            text(res)
+        })
+        .await
     }
 
     #[tool(
@@ -490,36 +688,42 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<TargetArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let edit = TargetEdit {
-            issue: args.issue_id.clone(),
-            repo: args.repo,
-            branch: args.branch,
-            mode: args.mode,
-            lease: args.lease,
-            quorum: args.quorum,
-            landers: args.landers,
-            checks: args.checks.unwrap_or_default(),
-            owned: args.owned,
-            fork: args.fork,
-            mirrors: args.mirrors.unwrap_or_default(),
-            add: args.add.unwrap_or_default(),
-            remove: args.remove.unwrap_or_default(),
-            from: args.from,
-            to: args.to,
-            land_target: args.land_target,
-            org: args.org.unwrap_or(false),
-        };
-        let layout = match &edit.issue {
-            Some(id) => match self.layout_for_id(id) {
-                Ok(layout) => layout,
-                // apply checks the fields before it reports a missing issue,
-                // which is the order issue/target uses.
-                Err(Error::IssueNotFound { .. }) => self.layout.clone(),
-                Err(err) => return target_result(Err(err)),
-            },
-            None => self.layout.clone(),
-        };
-        target_result(target::apply(&layout, &edit))
+        let server = self.clone();
+        run_blocking(move || {
+            let edit = TargetEdit {
+                issue: args.issue_id.clone(),
+                repo: args.repo,
+                branch: args.branch,
+                mode: args.mode,
+                lease: args.lease,
+                quorum: args.quorum,
+                landers: args.landers,
+                checks: args.checks.unwrap_or_default(),
+                owned: args.owned,
+                fork: args.fork,
+                mirrors: args.mirrors.unwrap_or_default(),
+                add: args.add.unwrap_or_default(),
+                remove: args.remove.unwrap_or_default(),
+                from: args.from,
+                to: args.to,
+                land_target: args.land_target,
+                org: args.org.unwrap_or(false),
+            };
+            let layout = match &edit.issue {
+                Some(id) => match server.layout_for_id(id) {
+                    Ok(layout) => layout,
+                    // apply checks the fields before it reports a missing issue,
+                    // which is the order issue/target uses.
+                    Err(Error::IssueNotFound { .. }) => server.layout.clone(),
+                    Err(err) => return target_result(Err(err)),
+                },
+                None => server.layout.clone(),
+            };
+            let res = target::apply(&layout, &edit);
+            server.invalidate_cache();
+            target_result(res)
+        })
+        .await
     }
 
     #[tool(
@@ -536,12 +740,20 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<DeedArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let add = args.add.unwrap_or_default();
-        let remove = args.remove.unwrap_or_default();
-        text(
-            self.layout_for_id(&args.issue_id)
-                .and_then(|layout| ops::deed(&layout, &args.issue_id, &add, &remove)),
-        )
+        let server = self.clone();
+        run_blocking(move || {
+            let add = args.add.unwrap_or_default();
+            let remove = args.remove.unwrap_or_default();
+            let is_write = !add.is_empty() || !remove.is_empty();
+            let res = server
+                .layout_for_id(&args.issue_id)
+                .and_then(|layout| ops::deed(&layout, &args.issue_id, &add, &remove));
+            if is_write {
+                server.invalidate_cache();
+            }
+            text(res)
+        })
+        .await
     }
 
     #[tool(
@@ -556,14 +768,21 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<RecallArgs>,
     ) -> Result<CallToolResult, McpError> {
-        json_rows(self.layout_for_id(&args.issue_id).and_then(|layout| {
-            let recs = catalog::load_recs(&layout)?;
-            CatalogService::from_recs(&recs).recall(
-                &args.issue_id,
-                args.depth.unwrap_or(RECALL_DEFAULT_DEPTH),
-                args.excerpts.unwrap_or(false),
+        let server = self.clone();
+        run_blocking(move || {
+            json_rows(
+                server
+                    .cached_catalog_for_id(&args.issue_id)
+                    .and_then(|(_, cat)| {
+                        cat.service().recall(
+                            &args.issue_id,
+                            args.depth.unwrap_or(RECALL_DEFAULT_DEPTH),
+                            args.excerpts.unwrap_or(false),
+                        )
+                    }),
             )
-        }))
+        })
+        .await
     }
 
     #[tool(
@@ -578,14 +797,18 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<ConsensusArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let children = args.children.unwrap_or(false);
-        text(self.layout_for_id(&args.issue_id).and_then(|layout| {
-            if children {
-                report::plan_consensus(&layout, &args.issue_id)
-            } else {
-                report::consensus(&layout, &args.issue_id)
-            }
-        }))
+        let server = self.clone();
+        run_blocking(move || {
+            let children = args.children.unwrap_or(false);
+            text(server.layout_for_id(&args.issue_id).and_then(|layout| {
+                if children {
+                    report::plan_consensus(&layout, &args.issue_id)
+                } else {
+                    report::consensus(&layout, &args.issue_id)
+                }
+            }))
+        })
+        .await
     }
 
     #[tool(
@@ -604,11 +827,11 @@ impl VissueServer {
             project,
             json: _accepted,
         } = args;
-        json_rows(claims_rows(
-            &self.router,
-            holder.as_deref(),
-            project.as_deref(),
-        ))
+        let server = self.clone();
+        run_blocking(move || {
+            json_rows(server.claims_rows_cached(holder.as_deref(), project.as_deref()))
+        })
+        .await
     }
 
     #[tool(
@@ -623,11 +846,17 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<AgendaArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(report::agenda(
-            &self.layout,
-            args.days.unwrap_or(14),
-            args.project.as_deref(),
-        ))
+        let server = self.clone();
+        run_blocking(move || {
+            text(server.cached_catalog(&server.layout).and_then(|cat| {
+                report::agenda_in(
+                    &cat.issues,
+                    args.days.unwrap_or(14),
+                    args.project.as_deref(),
+                )
+            }))
+        })
+        .await
     }
 
     #[tool(
@@ -644,10 +873,14 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<FoldArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text({
-            let pref = self.router.route(&args.project);
-            ops::fold(&pref.layout, std::path::Path::new(&args.file), &pref.dir)
+        let server = self.clone();
+        run_blocking(move || {
+            let pref = server.router.route(&args.project);
+            let res = ops::fold(&pref.layout, Path::new(&args.file), &pref.dir);
+            server.invalidate_cache();
+            text(res)
         })
+        .await
     }
 
     #[tool(
@@ -658,12 +891,18 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<CountArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(report::count(
-            &self.layout,
-            args.project.as_deref(),
-            args.state.as_deref(),
-            args.ready.unwrap_or(false),
-        ))
+        let server = self.clone();
+        run_blocking(move || {
+            text(server.cached_catalog(&server.layout).and_then(|cat| {
+                report::count_in(
+                    &cat.issues,
+                    args.project.as_deref(),
+                    args.state.as_deref(),
+                    args.ready.unwrap_or(false),
+                )
+            }))
+        })
+        .await
     }
 
     #[tool(
@@ -678,13 +917,15 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<SearchArgs>,
     ) -> Result<CallToolResult, McpError> {
-        json_rows(search_rows(
-            &self.router,
-            &self.layout,
-            &args.query,
-            args.limit.unwrap_or(SEARCH_DEFAULT_LIMIT),
-            args.project.as_deref(),
-        ))
+        let server = self.clone();
+        run_blocking(move || {
+            json_rows(server.search_rows_cached(
+                &args.query,
+                args.limit.unwrap_or(SEARCH_DEFAULT_LIMIT),
+                args.project.as_deref(),
+            ))
+        })
+        .await
     }
 
     #[tool(
@@ -699,15 +940,19 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<RelatedArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(self.layout_for_id(&args.issue_id).and_then(|layout| {
-            report::related(
-                &layout,
-                &args.issue_id,
-                args.depth.unwrap_or(2),
-                args.limit.unwrap_or(20),
-                args.format.as_deref().unwrap_or("text"),
-            )
-        }))
+        let server = self.clone();
+        run_blocking(move || {
+            text(server.layout_for_id(&args.issue_id).and_then(|layout| {
+                report::related(
+                    &layout,
+                    &args.issue_id,
+                    args.depth.unwrap_or(2),
+                    args.limit.unwrap_or(20),
+                    args.format.as_deref().unwrap_or("text"),
+                )
+            }))
+        })
+        .await
     }
 
     #[tool(
@@ -722,10 +967,15 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<IdArgs>,
     ) -> Result<CallToolResult, McpError> {
-        json_rows(self.layout_for_id(&args.issue_id).and_then(|layout| {
-            let recs = catalog::load_recs(&layout)?;
-            CatalogService::from_recs(&recs).children(&args.issue_id)
-        }))
+        let server = self.clone();
+        run_blocking(move || {
+            json_rows(
+                server
+                    .cached_catalog_for_id(&args.issue_id)
+                    .and_then(|(_, cat)| cat.service().children(&args.issue_id)),
+            )
+        })
+        .await
     }
 
     #[tool(
@@ -736,7 +986,8 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<IdArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(self.backlinks_text(&args.issue_id))
+        let server = self.clone();
+        run_blocking(move || text(server.backlinks_text(&args.issue_id))).await
     }
 
     #[tool(
@@ -751,10 +1002,15 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<IdArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(
-            self.layout_for_id(&args.issue_id)
-                .and_then(|layout| agent::waiting_on(&layout, &args.issue_id)),
-        )
+        let server = self.clone();
+        run_blocking(move || {
+            text(
+                server
+                    .layout_for_id(&args.issue_id)
+                    .and_then(|layout| agent::waiting_on(&layout, &args.issue_id)),
+            )
+        })
+        .await
     }
 
     #[tool(
@@ -765,10 +1021,15 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<IdArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(
-            self.layout_for_id(&args.issue_id)
-                .and_then(|layout| agent::body_excerpt(&layout, &args.issue_id)),
-        )
+        let server = self.clone();
+        run_blocking(move || {
+            text(
+                server
+                    .layout_for_id(&args.issue_id)
+                    .and_then(|layout| agent::body_excerpt(&layout, &args.issue_id)),
+            )
+        })
+        .await
     }
 
     #[tool(
@@ -783,19 +1044,23 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<IdArgs>,
     ) -> Result<CallToolResult, McpError> {
-        // The tool result is the only text a caller of this tool is shown.
-        // stderr is not part of that result, so the label has to lead the
-        // heading here. `show --org` and a satchel still write the heading
-        // alone and put the same line on stderr.
-        let org = self
-            .layout_for_id(&args.issue_id)
-            .and_then(|layout| agent::org_text(&layout, &args.issue_id));
-        text(
-            org.map(|org| match catalog::secret_warning(&args.issue_id, &org) {
-                Some(label) => format!("{label}\n{org}"),
-                None => org,
-            }),
-        )
+        let server = self.clone();
+        run_blocking(move || {
+            // The tool result is the only text a caller of this tool is shown.
+            // stderr is not part of that result, so the label has to lead the
+            // heading here. `show --org` and a satchel still write the heading
+            // alone and put the same line on stderr.
+            let org = server
+                .layout_for_id(&args.issue_id)
+                .and_then(|layout| agent::org_text(&layout, &args.issue_id));
+            text(
+                org.map(|org| match catalog::secret_warning(&args.issue_id, &org) {
+                    Some(label) => format!("{label}\n{org}"),
+                    None => org,
+                }),
+            )
+        })
+        .await
     }
 
     #[tool(
@@ -810,20 +1075,23 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<TreeArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let layout = match self.layout_for_id(&args.issue_id) {
-            Ok(layout) => layout,
-            Err(err) => return text(Err(err)),
-        };
-        match args.format.as_deref() {
+        let server = self.clone();
+        run_blocking(move || match args.format.as_deref() {
             // Omitted format is the row answer, which is what `vissue tree --json`
             // prints. `json` is that same answer named as a format, for a caller
             // that always sends the field.
             None | Some("json") => json_rows(
-                catalog::load_recs(&layout)
-                    .and_then(|recs| CatalogService::from_recs(&recs).tree(&args.issue_id)),
+                server
+                    .cached_catalog_for_id(&args.issue_id)
+                    .and_then(|(_, cat)| cat.service().tree(&args.issue_id)),
             ),
-            Some(fmt) => text(report::tree(&layout, &args.issue_id, fmt)),
-        }
+            Some(fmt) => text(
+                server
+                    .layout_for_id(&args.issue_id)
+                    .and_then(|layout| report::tree(&layout, &args.issue_id, fmt)),
+            ),
+        })
+        .await
     }
 
     #[tool(
@@ -834,7 +1102,8 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<ProjectArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(report::graph(&self.layout, args.project.as_deref()))
+        let server = self.clone();
+        run_blocking(move || text(report::graph(&server.layout, args.project.as_deref()))).await
     }
 
     #[tool(
@@ -845,7 +1114,8 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<ProjectArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(report::roadmap(&self.layout, args.project.as_deref()))
+        let server = self.clone();
+        run_blocking(move || text(report::roadmap(&server.layout, args.project.as_deref()))).await
     }
 
     #[tool(
@@ -860,7 +1130,8 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<ProjectArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(report::export(&self.layout, args.project.as_deref()))
+        let server = self.clone();
+        run_blocking(move || text(report::export(&server.layout, args.project.as_deref()))).await
     }
 
     #[tool(
@@ -872,7 +1143,8 @@ impl VissueServer {
         )
     )]
     async fn vissue_check(&self) -> Result<CallToolResult, McpError> {
-        text(report::check(&self.layout).map(|r| r.text))
+        let server = self.clone();
+        run_blocking(move || text(report::check(&server.layout).map(|r| r.text))).await
     }
 
     #[tool(
@@ -889,11 +1161,16 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<NormalizeArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(ops::normalize(
-            &self.layout,
-            args.project.as_deref(),
-            args.dry_run.unwrap_or(false),
-        ))
+        let server = self.clone();
+        run_blocking(move || {
+            let dry_run = args.dry_run.unwrap_or(false);
+            let res = ops::normalize(&server.layout, args.project.as_deref(), dry_run);
+            if !dry_run {
+                server.invalidate_cache();
+            }
+            text(res)
+        })
+        .await
     }
 
     #[tool(
@@ -908,7 +1185,8 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<HygieneArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(agent::hygiene(&self.layout, args.stale_days))
+        let server = self.clone();
+        run_blocking(move || text(agent::hygiene(&server.layout, args.stale_days))).await
     }
 
     #[tool(
@@ -923,10 +1201,14 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<DigestArgs>,
     ) -> Result<Json<vissue_core::digest::CorpusDigest>, McpError> {
-        structured(vissue_core::digest::corpus_digest(
-            &self.layout,
-            &args.projects.unwrap_or_default(),
-        ))
+        let server = self.clone();
+        run_blocking(move || {
+            structured(vissue_core::digest::corpus_digest(
+                &server.layout,
+                &args.projects.unwrap_or_default(),
+            ))
+        })
+        .await
     }
 
     #[tool(
@@ -941,14 +1223,18 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<MirrorCheckArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(
-            mirror::check(
-                &self.layout,
-                std::path::Path::new(&args.path),
-                &args.projects.unwrap_or_default(),
+        let server = self.clone();
+        run_blocking(move || {
+            text(
+                mirror::check(
+                    &server.layout,
+                    Path::new(&args.path),
+                    &args.projects.unwrap_or_default(),
+                )
+                .map(|v| v.report),
             )
-            .map(|v| v.report),
-        )
+        })
+        .await
     }
 
     #[tool(
@@ -967,12 +1253,16 @@ impl VissueServer {
             Ok(f) => f,
             Err(e) => return Err(McpError::invalid_params(format!("{e:#}"), None)),
         };
-        text(mirror::render(
-            &self.layout,
-            &args.projects.unwrap_or_default(),
-            format,
-            args.state.as_deref(),
-        ))
+        let server = self.clone();
+        run_blocking(move || {
+            text(mirror::render(
+                &server.layout,
+                &args.projects.unwrap_or_default(),
+                format,
+                args.state.as_deref(),
+            ))
+        })
+        .await
     }
 
     #[tool(
@@ -987,11 +1277,15 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<EventsArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(events::since_report(
-            &self.layout,
-            args.since.unwrap_or(0),
-            args.limit.unwrap_or(50),
-        ))
+        let server = self.clone();
+        run_blocking(move || {
+            text(events::since_report(
+                &server.layout,
+                args.since.unwrap_or(0),
+                args.limit.unwrap_or(50),
+            ))
+        })
+        .await
     }
 
     #[tool(
@@ -1008,7 +1302,13 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<PingArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(events::ping_report(&self.layout, args.detail.as_deref()))
+        let server = self.clone();
+        run_blocking(move || {
+            let res = events::ping_report(&server.layout, args.detail.as_deref());
+            server.invalidate_cache();
+            text(res)
+        })
+        .await
     }
 
     #[tool(
@@ -1020,10 +1320,14 @@ impl VissueServer {
         )
     )]
     async fn vissue_gen(&self) -> Result<CallToolResult, McpError> {
-        text(Ok::<_, vissue_core::error::Error>(format!(
-            "{}\n",
-            events::generation(&self.layout)
-        )))
+        let server = self.clone();
+        run_blocking(move || {
+            text(Ok::<_, vissue_core::error::Error>(format!(
+                "{}\n",
+                events::generation(&server.layout)
+            )))
+        })
+        .await
     }
 
     #[tool(
@@ -1035,10 +1339,14 @@ impl VissueServer {
         )
     )]
     async fn vissue_identity(&self) -> Result<CallToolResult, McpError> {
-        text(Ok::<_, vissue_core::error::Error>(identity_report(
-            &self.layout,
-            &self.router,
-        )))
+        let server = self.clone();
+        run_blocking(move || {
+            text(Ok::<_, vissue_core::error::Error>(identity_report(
+                &server.layout,
+                &server.router,
+            )))
+        })
+        .await
     }
 
     #[tool(
@@ -1053,11 +1361,13 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<DepthArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(
-            self.layout_for_id(&args.issue_id).and_then(|layout| {
+        let server = self.clone();
+        run_blocking(move || {
+            text(server.layout_for_id(&args.issue_id).and_then(|layout| {
                 report::ancestors(&layout, &args.issue_id, args.depth.unwrap_or(3))
-            }),
-        )
+            }))
+        })
+        .await
     }
 
     #[tool(
@@ -1072,11 +1382,13 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<DepthArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(
-            self.layout_for_id(&args.issue_id).and_then(|layout| {
+        let server = self.clone();
+        run_blocking(move || {
+            text(server.layout_for_id(&args.issue_id).and_then(|layout| {
                 report::impact(&layout, &args.issue_id, args.depth.unwrap_or(3))
-            }),
-        )
+            }))
+        })
+        .await
     }
 
     #[tool(
@@ -1088,7 +1400,8 @@ impl VissueServer {
         )
     )]
     async fn vissue_cycles(&self) -> Result<CallToolResult, McpError> {
-        text(report::cycles(&self.layout))
+        let server = self.clone();
+        run_blocking(move || text(report::cycles(&server.layout))).await
     }
 
     #[tool(
@@ -1105,14 +1418,18 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<SatchelArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let slice = vissue_core::satchel::Slice {
-            projects: args.projects.unwrap_or_default(),
-            issues: args.issues.unwrap_or_default(),
-        };
-        text(
-            vissue_core::satchel::pack(&self.layout, &slice, std::path::Path::new(&args.out))
-                .map(|report| report.render()),
-        )
+        let server = self.clone();
+        run_blocking(move || {
+            let slice = vissue_core::satchel::Slice {
+                projects: args.projects.unwrap_or_default(),
+                issues: args.issues.unwrap_or_default(),
+            };
+            text(
+                vissue_core::satchel::pack(&server.layout, &slice, Path::new(&args.out))
+                    .map(|report| report.render()),
+            )
+        })
+        .await
     }
 
     #[tool(
@@ -1129,10 +1446,10 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<SatchelDirArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(
-            vissue_core::satchel::seal(std::path::Path::new(&args.dir))
-                .map(|report| report.render()),
-        )
+        run_blocking(move || {
+            text(vissue_core::satchel::seal(Path::new(&args.dir)).map(|report| report.render()))
+        })
+        .await
     }
 
     #[tool(
@@ -1147,10 +1464,10 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<SatchelDirArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(
-            vissue_core::satchel::verify(std::path::Path::new(&args.dir))
-                .map(|report| report.render()),
-        )
+        run_blocking(move || {
+            text(vissue_core::satchel::verify(Path::new(&args.dir)).map(|report| report.render()))
+        })
+        .await
     }
 
     #[tool(
@@ -1167,10 +1484,16 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<RefileArgs>,
     ) -> Result<CallToolResult, McpError> {
-        text(self.layout_for_id(&args.issue_id).and_then(|layout| {
-            let dest = self.router.route(&args.to);
-            ops::refile_to(&layout, &args.issue_id, &dest.layout, &dest.dir)
-        }))
+        let server = self.clone();
+        run_blocking(move || {
+            let res = server.layout_for_id(&args.issue_id).and_then(|layout| {
+                let dest = server.router.route(&args.to);
+                ops::refile_to(&layout, &args.issue_id, &dest.layout, &dest.dir)
+            });
+            server.invalidate_cache();
+            text(res)
+        })
+        .await
     }
 
     #[tool(
@@ -1185,49 +1508,60 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<WaitArgs>,
     ) -> Result<CallToolResult, McpError> {
-        if args.until_terminal.unwrap_or(false) {
-            let Some(id) = args.id.as_deref() else {
-                return Err(McpError::invalid_params(
-                    "--until-terminal requires id",
-                    None,
-                ));
-            };
-            return text(
-                events::wait_until_terminal(
-                    &match self.layout_for_id(id) {
-                        Ok(layout) => layout,
-                        Err(e) => return text(Err(e)),
-                    },
-                    id,
+        if args.until_terminal.unwrap_or(false) && args.id.is_none() {
+            return Err(McpError::invalid_params(
+                "--until-terminal requires id",
+                None,
+            ));
+        }
+        let server = self.clone();
+        run_blocking(move || {
+            if args.until_terminal.unwrap_or(false) {
+                let Some(id) = args.id.as_deref() else {
+                    return Err(McpError::invalid_params(
+                        "--until-terminal requires id",
+                        None,
+                    ));
+                };
+                let layout = match server.layout_for_id(id) {
+                    Ok(layout) => layout,
+                    Err(e) => return text(Err(e)),
+                };
+                return text(
+                    events::wait_until_terminal(
+                        &layout,
+                        id,
+                        args.poll_ms.unwrap_or(200),
+                        args.timeout_ms.unwrap_or(10_000),
+                    )
+                    .map(|outcome| match outcome {
+                        events::TerminalWait::Done { generation } => {
+                            format!("DONE {generation}\n")
+                        }
+                        events::TerminalWait::Cancelled { generation } => {
+                            format!("CANCELLED {generation}\n")
+                        }
+                        events::TerminalWait::Timeout { generation, state } => {
+                            format!("TIMEOUT {state} {generation}\n")
+                        }
+                    }),
+                );
+            }
+            let last = args.last.unwrap_or(0);
+            text(
+                events::wait_generation(
+                    &server.layout,
+                    last,
                     args.poll_ms.unwrap_or(200),
                     args.timeout_ms.unwrap_or(10_000),
                 )
-                .map(|outcome| match outcome {
-                    events::TerminalWait::Done { generation } => {
-                        format!("DONE {generation}\n")
-                    }
-                    events::TerminalWait::Cancelled { generation } => {
-                        format!("CANCELLED {generation}\n")
-                    }
-                    events::TerminalWait::Timeout { generation, state } => {
-                        format!("TIMEOUT {state} {generation}\n")
-                    }
+                .map(|generation| {
+                    let timed_out = if generation <= last { " timeout" } else { "" };
+                    format!("{generation}{timed_out}\n")
                 }),
-            );
-        }
-        let last = args.last.unwrap_or(0);
-        text(
-            events::wait_generation(
-                &self.layout,
-                last,
-                args.poll_ms.unwrap_or(200),
-                args.timeout_ms.unwrap_or(10_000),
             )
-            .map(|generation| {
-                let timed_out = if generation <= last { " timeout" } else { "" };
-                format!("{generation}{timed_out}\n")
-            }),
-        )
+        })
+        .await
     }
 
     #[tool(
@@ -1239,10 +1573,14 @@ impl VissueServer {
         )
     )]
     async fn vissue_whoami(&self) -> Result<CallToolResult, McpError> {
-        text(Ok::<_, vissue_core::error::Error>(format!(
-            "{}\n",
-            vissue_core::config::identity(&self.layout)
-        )))
+        let server = self.clone();
+        run_blocking(move || {
+            text(Ok::<_, vissue_core::error::Error>(format!(
+                "{}\n",
+                vissue_core::config::identity(&server.layout)
+            )))
+        })
+        .await
     }
 }
 
@@ -1259,28 +1597,6 @@ fn create_routed(
         ..opts
     };
     ops::create(&pref.layout, &pref.dir, title, opts)
-}
-
-fn issue_rows_routed(
-    router: &Router,
-    project: Option<&str>,
-    state: Option<&str>,
-    ready_only: bool,
-) -> vissue_core::Result<Vec<IssueRow>> {
-    if let Some(p) = project {
-        let pref = router.route(p);
-        return agent::issues_rows(&pref.layout, Some(&pref.dir), state, ready_only);
-    }
-    let mut rows = Vec::new();
-    for pref in router.visible_projects()? {
-        rows.extend(agent::issues_rows(
-            &pref.layout,
-            Some(&pref.dir),
-            state,
-            ready_only,
-        )?);
-    }
-    Ok(rows)
 }
 
 /// Hits `vissue search` returns when `--limit` is omitted. The command's
@@ -1361,119 +1677,6 @@ impl Narrow {
     }
 }
 
-/// `list` or `ready`, including the row filters. With none of them set, the
-/// rows are the per-project concatenation `vissue list --json` prints.
-fn list_rows(
-    router: &Router,
-    project: Option<&str>,
-    state: Option<&str>,
-    ready_only: bool,
-    narrow: Narrow,
-) -> vissue_core::Result<Vec<IssueRow>> {
-    if !narrow.is_set() {
-        return issue_rows_routed(router, project, state, ready_only);
-    }
-    let mut rows = Vec::new();
-    let mut take = |recs: &[IssueRec], dir: &str| -> vissue_core::Result<()> {
-        let by_id: std::collections::HashMap<&str, &IssueRec> = recs
-            .iter()
-            .map(|rec| (rec.heading.id.as_str(), rec))
-            .collect();
-        for row in agent::issues_rows_in(recs, Some(dir), state, ready_only)? {
-            let tags = by_id
-                .get(row.id.as_str())
-                .map(|rec| rec.heading.org_tags.as_slice());
-            if narrow.keep(&row, tags) {
-                rows.push(row);
-            }
-        }
-        Ok(())
-    };
-    if let Some(name) = project {
-        let pref = router.route(name);
-        let recs = catalog::load_recs(&pref.layout)?;
-        take(&recs, &pref.dir)?;
-    } else {
-        visit_projects(router, &mut take)?;
-        // No project was named, so `--limit` cuts the most urgent rows across
-        // projects. The command sorts by priority only, and the sort is
-        // stable, so equal priorities keep the per-project order.
-        rows.sort_by(|a, b| a.priority.cmp(&b.priority));
-    }
-    if let Some(n) = narrow.limit {
-        rows.truncate(n);
-    }
-    Ok(rows)
-}
-
-/// Every visible project, each layout loaded once, in visible order.
-fn visit_projects(
-    router: &Router,
-    f: &mut dyn FnMut(&[IssueRec], &str) -> vissue_core::Result<()>,
-) -> vissue_core::Result<()> {
-    let prefs = router.visible_projects()?;
-    let mut cached: Vec<(Layout, Vec<IssueRec>)> = Vec::new();
-    for pref in &prefs {
-        if cached.iter().any(|(layout, _)| layout == &pref.layout) {
-            continue;
-        }
-        cached.push((pref.layout.clone(), catalog::load_recs(&pref.layout)?));
-    }
-    for pref in &prefs {
-        let recs = cached
-            .iter()
-            .find(|(layout, _)| layout == &pref.layout)
-            .expect("layout loaded above")
-            .1
-            .as_slice();
-        f(recs, &pref.dir)?;
-    }
-    Ok(())
-}
-
-/// Live claims in the order `vissue claims --json` prints them: one project
-/// when one is named, otherwise each visible project oldest-first, projects
-/// in visible order.
-fn claims_rows(
-    router: &Router,
-    holder: Option<&str>,
-    project: Option<&str>,
-) -> vissue_core::Result<Vec<ClaimRow>> {
-    if let Some(name) = project {
-        let pref = router.route(name);
-        let recs = catalog::load_recs(&pref.layout)?;
-        return CatalogService::from_recs(&recs).claims(holder, Some(&pref.dir));
-    }
-    let mut rows = Vec::new();
-    visit_projects(router, &mut |recs, dir| {
-        rows.extend(CatalogService::from_recs(recs).claims(holder, Some(dir))?);
-        Ok(())
-    })?;
-    Ok(rows)
-}
-
-/// Search hits in the order `vissue search --json` prints them.
-fn search_rows(
-    router: &Router,
-    layout: &Layout,
-    query: &str,
-    limit: usize,
-    project: Option<&str>,
-) -> vissue_core::Result<Vec<SearchHit>> {
-    // The project argument selects the tracker `route` names, then keeps
-    // issues whose project is that same string. `vissue search --json` does
-    // this, so a routed name and a directory name stay in step.
-    let home = match project {
-        Some(name) => router.route(name).layout,
-        None => layout.clone(),
-    };
-    let mut recs = catalog::load_recs(&home)?;
-    if let Some(name) = project {
-        recs.retain(|rec| rec.project == name);
-    }
-    CatalogService::from_recs(&recs).search(query, limit)
-}
-
 /// A read's JSON rows, as text and as structured content.
 fn json_rows<T: serde::Serialize>(
     result: vissue_core::Result<T>,
@@ -1525,7 +1728,224 @@ const ORG: &str = "text/x-org";
 /// every cacheable result.
 const RESOURCE_TTL_MS: u64 = 0;
 
+fn collect_list_rows(
+    svc: &CatalogService<'_>,
+    dir: &str,
+    state: Option<&str>,
+    ready_only: bool,
+    narrow: &Narrow,
+    narrowed: bool,
+    rows: &mut Vec<IssueRow>,
+) -> vissue_core::Result<()> {
+    let q = ListQuery {
+        project: Some(dir.to_string()),
+        state: state.map(str::to_string),
+        ready: ready_only,
+        ..ListQuery::default()
+    };
+    for row in svc.issues_rows(q)? {
+        if !narrowed {
+            rows.push(row);
+            continue;
+        }
+        let tags = svc
+            .record_by_id(&row.id)
+            .map(|rec| rec.heading.org_tags.as_slice());
+        if narrow.keep(&row, tags) {
+            rows.push(row);
+        }
+    }
+    Ok(())
+}
+
 impl VissueServer {
+    fn valid_cached_catalog(&self, layout: &Layout) -> Option<CachedCatalog> {
+        let key = layout.projects_dir();
+        let generation = events::generation(layout);
+        let mtimes = collect_mtimes(layout);
+        let guard = self
+            .cache
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .get(&key)
+            .filter(|entry| entry.generation == generation && entry.mtimes == mtimes)
+            .cloned()
+    }
+
+    fn cached_catalog(&self, layout: &Layout) -> vissue_core::Result<CachedCatalog> {
+        let key = layout.projects_dir();
+        let generation = events::generation(layout);
+        let mtimes = collect_mtimes(layout);
+        {
+            let guard = self
+                .cache
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entry) = guard.get(&key)
+                && entry.generation == generation
+                && entry.mtimes == mtimes
+            {
+                return Ok(entry.clone());
+            }
+        }
+        let issues = Arc::new(catalog::load_recs(layout)?);
+        let by_id = Arc::new(catalog::index_by_id(&issues));
+        // Store the pre-load `(generation, mtimes)` stamp so a concurrent
+        // external write during `load_recs` is detected on the next read.
+        let fresh = CachedCatalog {
+            generation,
+            mtimes,
+            issues,
+            by_id,
+        };
+        let mut guard = self
+            .cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.insert(key, fresh.clone());
+        Ok(fresh)
+    }
+
+    fn cached_catalog_for_id(&self, id: &str) -> vissue_core::Result<(Layout, CachedCatalog)> {
+        if self.router.unique_layouts().len() == 1 {
+            let cat = self.cached_catalog(&self.layout)?;
+            if !cat.by_id.contains_key(id) {
+                return Err(Error::IssueNotFound { id: id.to_string() });
+            }
+            return Ok((self.layout.clone(), cat));
+        }
+        let layout = self.router.find_by_id(id)?.layout;
+        let cat = self.cached_catalog(&layout)?;
+        Ok((layout, cat))
+    }
+
+    fn invalidate_cache(&self) {
+        let mut guard = self
+            .cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.clear();
+    }
+
+    /// Every visible project, each distinct layout loaded once from the
+    /// resident cache and sharing one indexed [`CatalogService`], in visible
+    /// order.
+    fn visit_cached_services(
+        &self,
+        mut f: impl for<'a, 'b> FnMut(&'a CatalogService<'b>, &'a str) -> vissue_core::Result<()>,
+    ) -> vissue_core::Result<()> {
+        let prefs = self.router.visible_projects()?;
+        let mut loaded: Vec<(Layout, CachedCatalog)> = Vec::new();
+        for pref in &prefs {
+            if loaded.iter().any(|(layout, _)| layout == &pref.layout) {
+                continue;
+            }
+            loaded.push((pref.layout.clone(), self.cached_catalog(&pref.layout)?));
+        }
+        let services: Vec<(&Layout, CatalogService<'_>)> = loaded
+            .iter()
+            .map(|(layout, cat)| (layout, cat.service()))
+            .collect();
+        for pref in &prefs {
+            let (_, svc) = services
+                .iter()
+                .find(|(layout, _)| *layout == &pref.layout)
+                .ok_or_else(|| Error::Other(anyhow::anyhow!("layout missing from loaded cache")))?;
+            f(svc, &pref.dir)?;
+        }
+        Ok(())
+    }
+
+    /// `list` or `ready`, including the row filters, served from the resident
+    /// cache. With no narrowing set, the rows are the per-project concatenation
+    /// `vissue list --json` prints.
+    fn list_rows_cached(
+        &self,
+        project: Option<&str>,
+        state: Option<&str>,
+        ready_only: bool,
+        narrow: Narrow,
+    ) -> vissue_core::Result<Vec<IssueRow>> {
+        let narrowed = narrow.is_set();
+        let mut rows = Vec::new();
+        if let Some(name) = project {
+            let pref = self.router.route(name);
+            let cat = self.cached_catalog(&pref.layout)?;
+            collect_list_rows(
+                &cat.service(),
+                &pref.dir,
+                state,
+                ready_only,
+                &narrow,
+                narrowed,
+                &mut rows,
+            )?;
+        } else {
+            self.visit_cached_services(|svc, dir| {
+                collect_list_rows(svc, dir, state, ready_only, &narrow, narrowed, &mut rows)
+            })?;
+            if narrowed {
+                // No project was named, so `--limit` cuts the most urgent rows
+                // across projects. The command sorts by priority only, and the
+                // sort is stable, so equal priorities keep the per-project order.
+                rows.sort_by(|a, b| a.priority.cmp(&b.priority));
+            }
+        }
+        if let Some(n) = narrow.limit {
+            rows.truncate(n);
+        }
+        Ok(rows)
+    }
+
+    /// Live claims in the order `vissue claims --json` prints them: one project
+    /// when one is named, otherwise each visible project oldest-first, projects
+    /// in visible order.
+    fn claims_rows_cached(
+        &self,
+        holder: Option<&str>,
+        project: Option<&str>,
+    ) -> vissue_core::Result<Vec<ClaimRow>> {
+        if let Some(name) = project {
+            let pref = self.router.route(name);
+            let cat = self.cached_catalog(&pref.layout)?;
+            return cat.service().claims(holder, Some(&pref.dir));
+        }
+        let mut rows = Vec::new();
+        self.visit_cached_services(|svc, dir| {
+            rows.extend(svc.claims(holder, Some(dir))?);
+            Ok(())
+        })?;
+        Ok(rows)
+    }
+
+    /// Search hits in the order `vissue search --json` prints them.
+    fn search_rows_cached(
+        &self,
+        query: &str,
+        limit: usize,
+        project: Option<&str>,
+    ) -> vissue_core::Result<Vec<SearchHit>> {
+        // The project argument selects the tracker `route` names, then keeps
+        // issues whose project is that same string. `vissue search --json` does
+        // this, so a routed name and a directory name stay in step.
+        let home = match project {
+            Some(name) => self.router.route(name).layout,
+            None => self.layout.clone(),
+        };
+        let cat = self.cached_catalog(&home)?;
+        if let Some(name) = project {
+            let filtered: Vec<IssueRec> = cat
+                .issues
+                .iter()
+                .filter(|rec| rec.project == name)
+                .cloned()
+                .collect();
+            return CatalogService::from_recs(&filtered).search(query, limit);
+        }
+        cat.service().search(query, limit)
+    }
+
     /// One issue's org text, addressed rather than queried.
     fn read_issue(&self, id: &str) -> Result<String, McpError> {
         self.layout_for_id(id)
@@ -1537,23 +1957,22 @@ impl VissueServer {
     fn complete_issue_ids(&self, typed: &str) -> Result<Vec<String>, McpError> {
         let typed = typed.to_ascii_lowercase();
         let mut hit: Vec<String> = Vec::new();
-        for pref in self
-            .router
-            .visible_projects()
-            .map_err(|e| McpError::internal_error(format!("{e}"), None))?
-        {
-            let rows = agent::issues_rows(&pref.layout, Some(&pref.dir), None, false)
-                .map_err(|e| McpError::internal_error(format!("{e}"), None))?;
-            for row in rows {
-                let id = row.id.to_ascii_lowercase();
+        self.visit_cached_services(|svc, dir| {
+            for rec in svc.records() {
+                if !vissue_core::store::project_selected(&rec.project, Some(dir)) {
+                    continue;
+                }
+                let id = rec.heading.id.to_ascii_lowercase();
                 if typed.is_empty()
                     || id.starts_with(&typed)
-                    || row.title.to_ascii_lowercase().contains(&typed)
+                    || rec.heading.title.to_ascii_lowercase().contains(&typed)
                 {
-                    hit.push(row.id);
+                    hit.push(rec.heading.id.clone());
                 }
             }
-        }
+            Ok(())
+        })
+        .map_err(|e| McpError::internal_error(format!("{e}"), None))?;
         hit.sort_unstable();
         hit.dedup();
         Ok(hit)
@@ -1623,10 +2042,14 @@ impl ServerHandler for VissueServer {
         _request: Option<PaginatedRequestParams>,
         _context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<ListResourcesResult, McpError> {
-        let projects = self
-            .router
-            .visible_projects()
-            .map_err(|e| McpError::internal_error(format!("{e}"), None))?;
+        let server = self.clone();
+        let projects = run_blocking(move || {
+            server
+                .router
+                .visible_projects()
+                .map_err(|e| McpError::internal_error(format!("{e}"), None))
+        })
+        .await?;
         Ok(ListResourcesResult::with_all_items(
             projects
                 .into_iter()
@@ -1685,10 +2108,13 @@ impl ServerHandler for VissueServer {
             Reference::Prompt(_) if wants == "project" || wants == "projects" => Wanted::Project,
             _ => return Ok(CompleteResult::default()),
         };
-        let mut hit = match asking_for {
-            Wanted::Issue => self.complete_issue_ids(&request.argument.value)?,
-            Wanted::Project => self.complete_projects(&request.argument.value)?,
-        };
+        let server = self.clone();
+        let value = request.argument.value;
+        let mut hit = run_blocking(move || match asking_for {
+            Wanted::Issue => server.complete_issue_ids(&value),
+            Wanted::Project => server.complete_projects(&value),
+        })
+        .await?;
         let total = hit.len();
         hit.truncate(CompletionInfo::MAX_VALUES);
         let more = total > hit.len();
@@ -1705,37 +2131,39 @@ impl ServerHandler for VissueServer {
         _context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<ReadResourceResponse, McpError> {
         let uri = request.uri.clone();
-        let rest = uri.strip_prefix(&format!("{SCHEME}://")).ok_or_else(|| {
-            McpError::resource_not_found(format!("not a {SCHEME} uri: {uri}"), None)
-        })?;
-        let (text, warning) = match rest.split_once('/') {
-            Some(("issue", id)) if !id.is_empty() => {
-                let text = self.read_issue(id)?;
-                // The org item stays the heading. The label is a second
-                // item, because vissue_show sends a reader here for the
-                // text and that reader is not shown stderr.
-                let warning = catalog::secret_warning(id, &text);
-                (text, warning)
-            }
-            Some(("project", project)) if !project.is_empty() => {
-                (self.read_project(project)?, None)
-            }
-            _ => {
-                return Err(McpError::resource_not_found(
+        let server = self.clone();
+        let (text, warning) = run_blocking(move || {
+            let rest = uri.strip_prefix(&format!("{SCHEME}://")).ok_or_else(|| {
+                McpError::resource_not_found(format!("not a {SCHEME} uri: {uri}"), None)
+            })?;
+            match rest.split_once('/') {
+                Some(("issue", id)) if !id.is_empty() => {
+                    let text = server.read_issue(id)?;
+                    // The org item stays the heading. The label is a second
+                    // item, because vissue_show sends a reader here for the
+                    // text and that reader is not shown stderr.
+                    let warning = catalog::secret_warning(id, &text);
+                    Ok((text, warning))
+                }
+                Some(("project", project)) if !project.is_empty() => {
+                    Ok((server.read_project(project)?, None))
+                }
+                _ => Err(McpError::resource_not_found(
                     format!("{uri} names neither an issue nor a project"),
                     None,
-                ));
+                )),
             }
-        };
+        })
+        .await?;
         let mut contents = vec![ResourceContents::TextResourceContents {
-            uri: uri.clone(),
+            uri: request.uri.clone(),
             mime_type: Some(ORG.to_string()),
             text,
             meta: None,
         }];
         if let Some(label) = warning {
             contents.push(ResourceContents::TextResourceContents {
-                uri,
+                uri: request.uri,
                 mime_type: Some("text/plain".to_string()),
                 text: label,
                 meta: None,

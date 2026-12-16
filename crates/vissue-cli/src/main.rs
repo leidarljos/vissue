@@ -3102,6 +3102,34 @@ fn print_rows(
 
 /// `list` or `ready` through a [`RowFilter`]: the same rows and the same text
 /// or JSON shape, narrowed and capped.
+fn collect_filtered_rows(
+    svc: &vissue_core::catalog::CatalogService<'_>,
+    dir: &str,
+    state: Option<&str>,
+    ready_only: bool,
+    filter: &RowFilter,
+    json: bool,
+    rows: &mut Vec<(vissue_core::views::IssueRow, String)>,
+) -> Result<()> {
+    let query = vissue_core::views::ListQuery {
+        project: Some(dir.to_string()),
+        state: state.map(str::to_string),
+        ready: ready_only,
+        ..vissue_core::views::ListQuery::default()
+    };
+    for row in svc.issues_rows(query)? {
+        if filter.keep(&row, svc.record_by_id(&row.id)) {
+            let line = if json {
+                String::new()
+            } else {
+                report::format_rows_in_service(svc, std::slice::from_ref(&row))
+            };
+            rows.push((row, line));
+        }
+    }
+    Ok(())
+}
+
 fn filtered_routed(
     router: &Router,
     project: Option<&str>,
@@ -3111,25 +3139,16 @@ fn filtered_routed(
     json: bool,
 ) -> Result<String> {
     let mut rows: Vec<(vissue_core::views::IssueRow, String)> = Vec::new();
-    let mut take = |recs: &[vissue_core::views::IssueRec], dir: &str| -> Result<()> {
-        let by_id: std::collections::HashMap<&str, &vissue_core::views::IssueRec> = recs
-            .iter()
-            .map(|rec| (rec.heading.id.as_str(), rec))
-            .collect();
-        for row in agent::issues_rows_in(recs, Some(dir), state, ready_only)? {
-            if filter.keep(&row, by_id.get(row.id.as_str()).copied()) {
-                let line = report::format_rows(recs, std::slice::from_ref(&row));
-                rows.push((row, line));
-            }
-        }
-        Ok(())
-    };
     if let Some(p) = project {
         let pref = router.route(p);
         let recs = vissue_core::catalog::load_recs(&pref.layout)?;
-        take(&recs, &pref.dir)?;
+        let by_id = vissue_core::catalog::index_by_id(&recs);
+        let svc = vissue_core::catalog::CatalogService::from_recs_indexed(&recs, &by_id);
+        collect_filtered_rows(&svc, &pref.dir, state, ready_only, filter, json, &mut rows)?;
     } else {
-        for_each_visible_in(router, take)?;
+        for_each_visible_service(router, |svc, dir| {
+            collect_filtered_rows(svc, dir, state, ready_only, filter, json, &mut rows)
+        })?;
         // Each project comes back in priority order; a cap across several
         // has to take the most urgent first, not the first project's.
         rows.sort_by(|a, b| a.0.priority.cmp(&b.0.priority));
@@ -3159,11 +3178,11 @@ fn list_routed(
         };
     }
     let mut out = String::new();
-    for_each_visible_in(router, |recs, dir| {
+    for_each_visible_service(router, |svc, dir| {
         let chunk = if ready_only {
-            report::ready_in(recs, Some(dir))?
+            report::ready_in_service(svc, Some(dir))?
         } else {
-            report::list_in(recs, Some(dir), state, false)?
+            report::list_in_service(svc, Some(dir), state, false)?
         };
         out.push_str(&chunk);
         Ok(())
@@ -3286,6 +3305,43 @@ fn for_each_visible_in(
     Ok(())
 }
 
+/// Every visible project, with each distinct layout loaded and indexed once
+/// into a [`vissue_core::catalog::CatalogService`] shared across all projects
+/// of that layout.
+fn for_each_visible_service(
+    router: &Router,
+    mut f: impl for<'a, 'b> FnMut(&'a vissue_core::catalog::CatalogService<'b>, &'a str) -> Result<()>,
+) -> Result<()> {
+    let prefs = router.visible_projects()?;
+    // A scan, not a map: a seat routes few distinct trackers.
+    let mut groups: Vec<(&vissue_core::config::Layout, Vec<&str>)> = Vec::new();
+    for pref in &prefs {
+        match groups
+            .iter_mut()
+            .find(|(layout, _)| **layout == pref.layout)
+        {
+            Some((_, dirs)) => dirs.push(pref.dir.as_str()),
+            None => groups.push((&pref.layout, vec![pref.dir.as_str()])),
+        }
+    }
+    for (layout, dirs) in groups {
+        let recs = vissue_core::catalog::load_recs(layout)?;
+        let by_id = vissue_core::catalog::index_by_id(&recs);
+        {
+            let svc = vissue_core::catalog::CatalogService::from_recs_indexed(&recs, &by_id);
+            for dir in dirs {
+                f(&svc, dir)?;
+            }
+        }
+        // Not dropped: this process exits next and the operating system
+        // reclaims the corpus faster than the allocator can walk it. The
+        // library keeps dropping.
+        std::mem::forget(by_id);
+        std::mem::forget(recs);
+    }
+    Ok(())
+}
+
 fn issues_json_routed(
     router: &Router,
     project: Option<&str>,
@@ -3302,9 +3358,14 @@ fn issues_json_routed(
         )?);
     }
     let mut rows = Vec::new();
-    for_each_visible_in(router, |recs, dir| {
-        let value =
-            serde_json::to_value(agent::issues_rows_in(recs, Some(dir), state, ready_only)?)?;
+    for_each_visible_service(router, |svc, dir| {
+        let query = vissue_core::views::ListQuery {
+            project: Some(dir.to_string()),
+            state: state.map(str::to_string),
+            ready: ready_only,
+            ..vissue_core::views::ListQuery::default()
+        };
+        let value = serde_json::to_value(svc.issues_rows(query)?)?;
         if let Some(arr) = value.as_array() {
             rows.extend(arr.iter().cloned());
         }

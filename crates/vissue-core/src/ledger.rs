@@ -375,8 +375,21 @@ pub(crate) fn load_sealed_headings(
         if plaintext_ids.contains(&id) {
             continue;
         }
-        let Some(fold) = crate::sealed::load_sealed_ticket(issues_org, project, &id)? else {
-            continue;
+        let fold = match crate::sealed::load_sealed_ticket(issues_org, project, &id) {
+            Ok(Some(fold)) => fold,
+            Ok(None) => continue,
+            Err(err) => {
+                let dir = crate::sealed::sealed_dir(issues_org, &id);
+                warn_corrupt_sealed(&id, &dir, &err);
+                let count = crate::sealed::count_srec_files(issues_org, &id);
+                let placeholder = crate::sealed::corrupt_placeholder_heading(&id, count);
+                ledger_files.insert(id.clone(), dir);
+                sealed_ids.insert(id.clone());
+                sealed_scopes.insert(id.clone(), "corrupt".to_string());
+                locked_sealed_ids.insert(id);
+                headings.push(placeholder);
+                continue;
+            }
         };
         if fold.decrypted {
             if fold.tombstoned {
@@ -401,6 +414,19 @@ pub(crate) fn load_sealed_headings(
     Ok(())
 }
 
+/// Name a corrupt sealed ticket once per process so one broken `.srec` chunk
+/// degrades that ticket without aborting vault reads.
+fn warn_corrupt_sealed(id: &str, dir: &Path, err: &crate::error::Error) {
+    static WARNED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let mut warned = WARNED.lock().unwrap_or_else(PoisonError::into_inner);
+    if warned.insert(format!("{}:{id}", dir.display())) {
+        eprintln!(
+            "[warn] sealed ticket {id} in {}: corrupt .srec ({err}); run `vissue secret verify {id}`",
+            dir.display()
+        );
+    }
+}
+
 /// Commit any changes on encrypted-only tickets (`doc.sealed_ids` or existing
 /// `.sealed/` ticket directories) as immutable `.srec` chunks.
 pub(crate) fn commit_sealed_tickets(
@@ -420,7 +446,18 @@ pub(crate) fn commit_sealed_tickets(
         if !doc.sealed_ids.contains(&heading.id) {
             continue;
         }
-        let existing = crate::sealed::load_sealed_ticket(&doc.path, &doc.project, &heading.id)?;
+        let existing = match crate::sealed::load_sealed_ticket(&doc.path, &doc.project, &heading.id)
+        {
+            Ok(existing) => existing,
+            Err(err) => {
+                if doc.locked_sealed_ids.contains(&heading.id)
+                    && crate::sealed::is_corrupt_placeholder(heading)
+                {
+                    continue;
+                }
+                return Err(err);
+            }
+        };
         let scope = doc
             .sealed_scopes
             .get(&heading.id)
@@ -1054,11 +1091,13 @@ fn heading_bytes(content: &str, heading: &IssueHeading) -> Result<String> {
 }
 
 fn read_dir(issues_org: &Path) -> Result<Vec<Loaded>> {
+    use rayon::prelude::*;
+
     let dir = issues_dir(issues_org);
     if !dir.is_dir() {
         return Ok(Vec::new());
     }
-    let mut loaded = Vec::new();
+    let mut paths = Vec::new();
     for entry in fs::read_dir(&dir).with_context(|| format!("read {}", dir.display()))? {
         let entry = entry?;
         let path = entry.path();
@@ -1068,9 +1107,16 @@ fn read_dir(issues_org: &Path) -> Result<Vec<Loaded>> {
         if name.starts_with('.') || !name.ends_with(".org") {
             continue;
         }
-        loaded.push(read_file(issues_org, &path)?);
+        paths.push(path);
     }
-    Ok(loaded)
+    paths.sort();
+    let setup_files = crate::org::current_or_new_setup_file_cache();
+    paths
+        .into_par_iter()
+        .map(|path| {
+            crate::org::with_setup_file_cache(&setup_files, || read_file(issues_org, &path))
+        })
+        .collect()
 }
 
 fn read_file(issues_org: &Path, file: &Path) -> Result<Loaded> {
