@@ -295,10 +295,15 @@ fn write_proof(dir: &Path, name: &str, text: &str) -> Result<()> {
 ///
 /// Returns an error if a ledger file cannot be read or a record does not parse.
 pub fn load(project: &str, path: &Path) -> Result<IssueDoc> {
-    let loaded = read_dir(path)?;
+    let dir = issues_dir(path);
+    let loaded = if dir.is_dir() {
+        crate::ledger_cache::read_dir_cached(&dir, |file| read_file_for_cache(path, file))?
+    } else {
+        Vec::new()
+    };
     let preamble = loaded
         .iter()
-        .find_map(|item| copied_preamble(&item.source))
+        .find_map(|item| item.preamble.clone())
         .filter(|text| !text.is_empty())
         .or_else(|| {
             fs::read_to_string(path)
@@ -1118,6 +1123,42 @@ fn read_dir(issues_org: &Path) -> Result<Vec<Loaded>> {
         .collect()
 }
 
+fn read_file_for_cache(
+    issues_org: &Path,
+    file: &Path,
+) -> Result<crate::ledger_cache::ParsedForCache> {
+    let source = fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
+    let (left, log) = split_log(&source);
+    let doc = IssueDoc::parse("ledger", issues_org.to_path_buf(), left)
+        .with_context(|| format!("parse {}", file.display()))?;
+    let mut heading = doc
+        .headings
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow!("no heading in {}", file.display()))?;
+    let log_line = log_start_line(&source, log);
+    let origin = file.display().to_string();
+    let (tombstoned, opaque, had_skipped) =
+        apply_records_tracked(&mut heading, log, &doc.preamble, &origin, log_line)?;
+    for kept in &opaque {
+        warn_opaque(kept.op, file);
+    }
+    let preamble = copied_preamble(&source);
+    let has_setupfile = preamble
+        .as_deref()
+        .is_some_and(|p| p.contains("SETUPFILE") || p.contains("setupfile"));
+    let cacheable = opaque.is_empty() && !had_skipped && !has_setupfile;
+    Ok(crate::ledger_cache::ParsedForCache {
+        entry: crate::ledger_cache::CachedLoaded {
+            file: file.to_path_buf(),
+            preamble,
+            heading,
+            tombstoned,
+        },
+        cacheable,
+    })
+}
+
 fn read_file(issues_org: &Path, file: &Path) -> Result<Loaded> {
     let source = fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
     parse_loaded(issues_org, file, source)
@@ -1259,10 +1300,22 @@ pub(crate) fn apply_records<'a>(
     origin: &str,
     log_line: usize,
 ) -> Result<(bool, Vec<Opaque<'a>>)> {
+    let (tombstoned, opaque, _) = apply_records_tracked(heading, log, preamble, origin, log_line)?;
+    Ok((tombstoned, opaque))
+}
+
+fn apply_records_tracked<'a>(
+    heading: &mut IssueHeading,
+    log: &'a str,
+    preamble: &str,
+    origin: &str,
+    log_line: usize,
+) -> Result<(bool, Vec<Opaque<'a>>, bool)> {
     let bytes = log.as_bytes();
     let mut index = 0usize;
     let mut tombstoned = false;
     let mut opaque = Vec::new();
+    let mut had_skipped = false;
     while index < bytes.len() {
         while index < bytes.len() && (bytes[index] == b'\n' || bytes[index] == b'\r') {
             index += 1;
@@ -1277,6 +1330,7 @@ pub(crate) fn apply_records<'a>(
             }
             // One bad line used to fail the read, so search, list and show stopped on the whole project and every later record was lost.
             // Skip the line, name it, and keep folding.
+            had_skipped = true;
             index = skip_non_record(log, index, origin, log_line);
             continue;
         }
@@ -1312,7 +1366,7 @@ pub(crate) fn apply_records<'a>(
             });
         }
     }
-    Ok((tombstoned, opaque))
+    Ok((tombstoned, opaque, had_skipped))
 }
 
 /// Skip one line that is not a record.

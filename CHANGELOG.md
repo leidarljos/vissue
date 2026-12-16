@@ -6,6 +6,14 @@ All notable changes to vissue are recorded here. The format follows
 
 <!-- towncrier release notes start -->
 
+## [0.27.3](https://github.com/leidarljos/vissue/releases/tag/v0.27.3) - 2026-12-16
+
+### Changed
+
+- Add a persistent, checksum-validated per-project binary cache for folded plaintext ledger `.org` files (racy-clean mtime + `(len, mtime, ino)` validation, atomic writes, sealed tickets always loaded live, `VISSUE_NO_CACHE` / `VISSUE_CACHE_DIR` controls).
+- Optimize `store::list_projects` using `DirEntry::file_type()`, unix `(dev, ino)` deduplication without per-file `canonicalize()`, and parallel nested-project discovery.
+- Avoid full-vault `list_projects` scans on direct ID lookups in `store::named_issues_path`, `store::find_by_id`, and `Router::hint_project`, and decode sealed directory names before calling `is_dir()` in `sealed::list_sealed_ids`.
+
 ## [0.27.2](https://github.com/leidarljos/vissue/releases/tag/v0.27.2) - 2026-12-16
 
 ### Fixed

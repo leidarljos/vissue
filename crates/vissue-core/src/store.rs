@@ -319,6 +319,9 @@ pub(crate) fn with_all_issues_locks<R>(
 ///
 /// Returns an error if the projects cannot be listed.
 pub(crate) fn named_issues_path(layout: &Layout, id: &str) -> Result<Option<PathBuf>> {
+    if let Some(own) = direct_named_project(layout, id) {
+        return Ok(Some(layout.project_issues_path(&own)));
+    }
     let projects = list_projects(layout)?;
     Ok(own_project(&projects, id).map(|at| layout.project_issues_path(&projects[at])))
 }
@@ -1353,32 +1356,76 @@ pub fn default_preamble(project: &str) -> String {
     )
 }
 
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct FileKey(u64, u64);
+
+#[cfg(not(unix))]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct FileKey(PathBuf);
+
+fn file_key_from_meta(meta: &fs::Metadata, path: &Path) -> FileKey {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let _ = path;
+        FileKey(meta.dev(), meta.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        FileKey(path.canonicalize().unwrap_or_else(|_| path.to_path_buf()))
+    }
+}
+
+fn file_key(path: &Path) -> Option<FileKey> {
+    let meta = fs::metadata(path).ok()?;
+    Some(file_key_from_meta(&meta, path))
+}
+
+fn entry_is_dir(entry: &fs::DirEntry, path: &Path) -> bool {
+    match entry.file_type() {
+        Ok(ft) if ft.is_dir() => true,
+        Ok(ft) if ft.is_symlink() => path.is_dir(),
+        Ok(_) => false,
+        Err(_) => path.is_dir(),
+    }
+}
+
 /// Every project directory under the layout prefix that holds an `issues.org`.
 ///
 /// # Errors
 ///
 /// Returns an error if the projects directory exists but cannot be read.
 pub fn list_projects(layout: &Layout) -> Result<Vec<String>> {
+    use rayon::prelude::*;
+
     let dir = layout.projects_dir();
-    if !dir.exists() {
-        return Ok(Vec::new());
-    }
+    let read = match fs::read_dir(&dir) {
+        Ok(read) => read,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(anyhow!("read dir {}: {err}", dir.display()).into()),
+    };
     let mut projects = Vec::new();
     let mut held = std::collections::HashSet::new();
     let mut parents = Vec::new();
-    for entry in fs::read_dir(&dir).with_context(|| format!("read dir {}", dir.display()))? {
+    for entry in read {
         let entry = entry?;
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        let fname = entry.file_name();
+        let Some(name) = fname.to_str() else {
             continue;
         };
-        if !path.is_dir() || name.starts_with('.') {
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        if !entry_is_dir(&entry, &path) {
             continue;
         }
         let file = path.join("issues.org");
-        if file.exists() {
+        if let Some(key) = file_key(&file) {
             projects.push(name.to_string());
-            held.insert(file.canonicalize().unwrap_or(file));
+            held.insert(key);
         }
         parents.push((name.to_string(), path));
     }
@@ -1388,38 +1435,81 @@ pub fn list_projects(layout: &Layout) -> Result<Vec<String>> {
     // fail ready and list for every seat. A file already listed at the top,
     // through a symlink such as prefix/B -> A/B, is that project and not a
     // second one. Deeper trees are notes, not trackers.
-    for (name, path) in parents {
+    let scan_parent = |(name, path): (String, PathBuf)| -> Vec<(String, FileKey)> {
         let Ok(inner) = fs::read_dir(&path) else {
-            continue;
+            return Vec::new();
         };
+        let mut found = Vec::new();
         for sub in inner.flatten() {
-            let sub_path = sub.path();
-            let file = sub_path.join("issues.org");
-            if let Some(sub_name) = sub_path.file_name().and_then(|n| n.to_str())
-                && !sub_name.starts_with('.')
-                && sub_path.is_dir()
-                && stamped_tracker(&file)
-                && held.insert(file.canonicalize().unwrap_or(file))
-            {
-                projects.push(format!("{name}/{sub_name}"));
+            let sub_fname = sub.file_name();
+            let Some(sub_name) = sub_fname.to_str() else {
+                continue;
+            };
+            if sub_name.starts_with('.') {
+                continue;
             }
+            let sub_path = sub.path();
+            if !entry_is_dir(&sub, &sub_path) {
+                continue;
+            }
+            let file = sub_path.join("issues.org");
+            if let Some(key) = stamped_tracker_key(&file) {
+                found.push((format!("{name}/{sub_name}"), key));
+            }
+        }
+        found
+    };
+    let mut nested: Vec<(String, FileKey)> = if parents.len() >= 16 {
+        parents.into_par_iter().flat_map_iter(scan_parent).collect()
+    } else {
+        parents.into_iter().flat_map(scan_parent).collect()
+    };
+    nested.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, key) in nested {
+        if held.insert(key) {
+            projects.push(name);
         }
     }
     projects.sort();
     Ok(projects)
 }
 
-/// Whether an issues.org carries the `#+VISSUE:` stamp in its header.
-fn stamped_tracker(path: &Path) -> bool {
+/// Whether an issues.org carries the `#+VISSUE:` stamp in its header, returning
+/// its deduplication key from the same open file descriptor.
+fn stamped_tracker_key(path: &Path) -> Option<FileKey> {
     use std::io::BufRead as _;
-    let Ok(file) = fs::File::open(path) else {
-        return false;
-    };
-    std::io::BufReader::new(file)
+    let file = fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    let stamped = std::io::BufReader::new(file)
         .lines()
         .take(40)
         .map_while(std::result::Result::ok)
-        .any(|l| l.trim_start().starts_with("#+VISSUE:"))
+        .any(|l| l.trim_start().starts_with("#+VISSUE:"));
+    stamped.then(|| file_key_from_meta(&meta, path))
+}
+
+/// Direct lookup of the longest top-level exact-case project named by `id`
+/// without walking the entire projects directory.
+pub(crate) fn direct_named_project(layout: &Layout, id: &str) -> Option<String> {
+    let projects_dir = layout.projects_dir();
+    for (idx, _) in id.rmatch_indices('-') {
+        if idx == 0 || idx + 1 >= id.len() {
+            continue;
+        }
+        let candidate = &id[..idx];
+        if candidate.starts_with('.')
+            || candidate.contains('/')
+            || candidate.contains('\\')
+            || candidate.contains("..")
+        {
+            continue;
+        }
+        let dir = projects_dir.join(candidate);
+        if dir.join("issues.org").exists() && dir.is_dir() {
+            return Some(candidate.to_string());
+        }
+    }
+    None
 }
 
 /// Map a project name onto the directory that already exists, ignoring case.
@@ -1459,22 +1549,54 @@ pub fn project_selected(project: &str, filter: Option<&str>) -> bool {
 ///
 /// Returns an error if a project file cannot be read or parsed.
 pub fn find_by_id(layout: &Layout, id: &str) -> Result<Option<(IssueHeading, PathBuf, String)>> {
+    let mut checked_own: Option<String> = None;
+    if let Some(own) = direct_named_project(layout, id) {
+        let path = layout.project_issues_path(&own);
+        if let Some(hit) = find_in_project(&own, &path, id)? {
+            return Ok(Some(hit));
+        }
+        checked_own = Some(own);
+    }
     let mut projects = list_projects(layout)?;
     if let Some(at) = own_project(&projects, id) {
         let own = projects.remove(at);
-        let path = layout.project_issues_path(&own);
-        if let Some((h, _, _)) = crate::ledger::load_one(&path, id)? {
-            return Ok(Some((h, path, own)));
+        if checked_own.as_deref() != Some(own.as_str()) {
+            let path = layout.project_issues_path(&own);
+            if let Some(hit) = find_in_project(&own, &path, id)? {
+                return Ok(Some(hit));
+            }
+            checked_own = Some(own);
         }
-        projects.insert(0, own);
     }
     for project in projects {
+        if checked_own.as_deref() == Some(project.as_str()) {
+            continue;
+        }
         let path = layout.project_issues_path(&project);
-        let doc = IssueDoc::parse_file(&project, &path)?;
-        for h in doc.headings {
-            if h.id == id {
-                return Ok(Some((h, path, project)));
-            }
+        if let Some(hit) = find_in_project(&project, &path, id)? {
+            return Ok(Some(hit));
+        }
+    }
+    Ok(None)
+}
+
+fn find_in_project(
+    project: &str,
+    path: &Path,
+    id: &str,
+) -> Result<Option<(IssueHeading, PathBuf, String)>> {
+    if crate::ledger::is_ledger(path) {
+        if let Some((h, _, _)) = crate::ledger::load_one(path, id)? {
+            return Ok(Some((h, path.to_path_buf(), project.to_string())));
+        }
+        if !crate::sealed::sealed_dir(path, id).is_dir() {
+            return Ok(None);
+        }
+    }
+    let doc = IssueDoc::parse_file(project, path)?;
+    for h in doc.headings {
+        if h.id == id {
+            return Ok(Some((h, path.to_path_buf(), project.to_string())));
         }
     }
     Ok(None)
