@@ -83,9 +83,20 @@ pub(crate) fn load_one(
     if !is_ledger(issues_org) {
         return Ok(None);
     }
-    let file = ledger_file_path(issues_org, id);
+    let mut file = ledger_file_path(issues_org, id);
     let source = match fs::read_to_string(&file) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            // A nested board stores `Software/ljos-b007` as `ljos-b007.org`.
+            // The percent-encoded name is still tried first.
+            let Some(alt) = short_ledger_file(issues_org, id) else {
+                return Ok(None);
+            };
+            file = alt;
+            match fs::read_to_string(&file) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                read => read.with_context(|| format!("read {}", file.display()))?,
+            }
+        }
         read => read.with_context(|| format!("read {}", file.display()))?,
     };
     let loaded = parse_loaded(issues_org, &file, source)?;
@@ -1601,6 +1612,19 @@ pub(crate) fn issues_dir(issues_org: &Path) -> PathBuf {
 
 fn marker_path(issues_org: &Path) -> PathBuf {
     issues_dir(issues_org).join(".ledger")
+}
+
+/// `issues/<tail>.org` when `id` names a project with a slash.
+///
+/// `None` when `id` has no slash, so the encoded path is the only name.
+fn short_ledger_file(issues_org: &Path, id: &str) -> Option<PathBuf> {
+    let tail = id.rsplit(['/', '\\']).next()?;
+    if tail.is_empty() || tail == id {
+        return None;
+    }
+    let alt = issues_dir(issues_org).join(file_name(tail));
+    let full = ledger_file_path(issues_org, id);
+    (alt != full).then_some(alt)
 }
 
 fn file_name(id: &str) -> String {

@@ -6,6 +6,15 @@ All notable changes to vissue are recorded here. The format follows
 
 <!-- towncrier release notes start -->
 
+## [0.28.1](https://github.com/leidarljos/vissue/releases/tag/v0.28.1) - 2026-12-17
+
+### Fixed
+
+- A ledger file named for the id after the last slash, such as
+  `issues/ljos-b007.org` for `Software/ljos-b007`, is read when the
+  percent-encoded name is absent. The heading id still has to be the
+  id that was asked for.
+
 ## [0.28.0](https://github.com/leidarljos/vissue/releases/tag/v0.28.0) - 2026-12-17
 
 ### Added
