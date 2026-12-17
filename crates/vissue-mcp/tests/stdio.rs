@@ -450,3 +450,71 @@ fn closing_the_pipe_ends_the_server() {
     let status = server.close_and_wait();
     assert!(status.success(), "exited with {status}");
 }
+
+#[test]
+fn schedule_and_bottlenecks_answer_over_the_pipe() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join("Software")).expect("projects dir");
+    let mut server = Server::start(dir.path());
+    server.handshake();
+
+    let id_of = |made: String| made.split_whitespace().next().expect("an id").to_string();
+    let first = id_of(
+        server
+            .call_text(
+                "vissue_create",
+                json!({
+                    "project": "atlas",
+                    "title": "Core parser",
+                    "files": ["crates/core/src/**"],
+                    "effort": "2h",
+                }),
+            )
+            .expect("create first"),
+    );
+    let second = id_of(
+        server
+            .call_text(
+                "vissue_create",
+                json!({
+                    "project": "atlas",
+                    "title": "CLI driver",
+                    "files": ["crates/cli/src/main.rs"],
+                    "effort": "3h",
+                }),
+            )
+            .expect("create second"),
+    );
+    server
+        .call_text(
+            "vissue_update",
+            json!({
+                "issue_id": second,
+                "block": first,
+                "effort": "4h",
+            }),
+        )
+        .expect("update second");
+
+    let sched_raw = server
+        .call_text(
+            "vissue_schedule",
+            json!({
+                "project": "atlas",
+                "workers": 2,
+                "unscoped": "warn",
+            }),
+        )
+        .expect("schedule");
+    let sched: Value = serde_json::from_str(&sched_raw).expect("schedule json");
+    assert_eq!(sched["total_work"], 6, "{sched}");
+    assert_eq!(sched["makespan"], 6, "{sched}");
+    assert_eq!(sched["critical_path"], json!([first, second]), "{sched}");
+
+    let bottle_raw = server
+        .call_text("vissue_bottlenecks", json!({"project": "atlas"}))
+        .expect("bottlenecks");
+    let bottle: Value = serde_json::from_str(&bottle_raw).expect("bottlenecks json");
+    assert_eq!(bottle["open_issues"], 2, "{bottle}");
+    assert_eq!(bottle["open_edges"], 1, "{bottle}");
+}

@@ -135,6 +135,12 @@ enum Command {
         /// Encryption scope name when `--encrypt` is set
         #[arg(long, requires = "encrypt")]
         scope: Option<String>,
+        /// Resource file or glob scopes written to `:FILES:`; repeat or separate with commas
+        #[arg(long, value_delimiter = ',')]
+        files: Vec<String>,
+        /// Org effort estimate written to `:Effort:` (e.g. `2:30`, `4h`, `1.5d`)
+        #[arg(long)]
+        effort: Option<String>,
     },
     /// Quick capture: create and print only the id.
     Q {
@@ -231,6 +237,12 @@ enum Command {
         /// Refuse unless the corpus generation is still this value
         #[arg(long)]
         if_gen: Option<u64>,
+        /// Replace `:FILES:` resource scopes; repeat or separate with commas (empty clears)
+        #[arg(long, value_delimiter = ',')]
+        files: Option<Vec<String>>,
+        /// Set `:Effort:` estimate (empty clears)
+        #[arg(long)]
+        effort: Option<String>,
     },
     /// Pick one terminal after a sibling close.
     Resolve {
@@ -912,6 +924,27 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Wave and resource-conflict execution plan over open issues.
+    Schedule {
+        /// Only this project; every visible project when omitted
+        #[arg(short = 'p', short_alias = 'P', long)]
+        project: Option<String>,
+        /// Maximum concurrent worker shards per wave
+        #[arg(short = 'w', long, default_value_t = 4)]
+        workers: usize,
+        /// Do not group `:PARENT:` subtrees into shared shards
+        #[arg(long)]
+        no_group_subtrees: bool,
+        /// Policy for issues without `:FILES:` or `:TARGET:` scopes
+        #[arg(long, value_enum, default_value_t = UnscopedArg::Warn)]
+        unscoped: UnscopedArg,
+        /// Do not fence pending work against active claims or STARTED issues
+        #[arg(long)]
+        no_fence_active: bool,
+        /// Machine-readable JSON schedule
+        #[arg(long)]
+        json: bool,
+    },
     /// Kanban and Little's Law flow metrics: cycle/lead time quantiles,
     /// rolling throughput, and WIP aging.
     Metrics {
@@ -1164,6 +1197,25 @@ enum CompletionShell {
     Fish,
     Powershell,
     Zsh,
+}
+
+/// Policy for scheduling open issues without declared `:FILES:` or `:TARGET:` scopes.
+#[derive(Copy, Clone, PartialEq, Eq, ValueEnum)]
+enum UnscopedArg {
+    Warn,
+    Serialize,
+    #[value(name = "project-lock")]
+    ProjectLock,
+}
+
+impl From<UnscopedArg> for vissue_core::schedule::UnscopedMode {
+    fn from(arg: UnscopedArg) -> Self {
+        match arg {
+            UnscopedArg::Warn => Self::Warn,
+            UnscopedArg::Serialize => Self::Serialize,
+            UnscopedArg::ProjectLock => Self::ProjectLock,
+        }
+    }
 }
 
 /// Parsing is allocation-bound, and this is the whole change: a third of a
@@ -2052,6 +2104,8 @@ fn run() -> Result<()> {
             body_file,
             encrypt,
             scope,
+            files,
+            effort,
         } => {
             layout.require_tracker_to_create()?;
             let project = router.choose_project(project.as_deref())?;
@@ -2076,6 +2130,8 @@ fn run() -> Result<()> {
                     id: id.as_deref(),
                     encrypt,
                     scope: scope.as_deref(),
+                    files: &files,
+                    effort: effort.as_deref(),
                     ..Default::default()
                 },
             )?;
@@ -2158,6 +2214,8 @@ fn run() -> Result<()> {
             untag,
             if_state,
             if_gen,
+            files,
+            effort,
         } => {
             if weight.is_some() && block.is_none() && edge.is_none() {
                 anyhow::bail!("--weight requires --block or --edge");
@@ -2183,22 +2241,28 @@ fn run() -> Result<()> {
                     && block.is_none()
                     && unblock.is_none()
                     && weight.is_none()
+                    && files.is_none()
+                    && effort.is_none()
                 {
                     return Ok(());
                 }
             }
-            let outcome = ops::update_weighted(
+            let outcome = ops::update_with_opts(
                 &found,
                 &id,
-                state.as_deref(),
-                priority,
-                block.as_deref(),
-                unblock.as_deref(),
-                UpdatePred {
-                    if_state: if_state.as_deref(),
-                    if_gen,
+                ops::UpdateOpts {
+                    state: state.as_deref(),
+                    priority,
+                    block: block.as_deref(),
+                    unblock: unblock.as_deref(),
+                    pred: UpdatePred {
+                        if_state: if_state.as_deref(),
+                        if_gen,
+                    },
+                    weighting,
+                    files: files.as_deref(),
+                    effort: effort.as_deref(),
                 },
-                weighting,
             )?;
             emit!("{}", outcome.report);
             for hint in outcome.hints {
@@ -2745,6 +2809,24 @@ fn run() -> Result<()> {
         Command::Bottlenecks { project, json } => {
             run_bottlenecks(&router, project.as_deref(), json)?;
         }
+        Command::Schedule {
+            project,
+            workers,
+            no_group_subtrees,
+            unscoped,
+            no_fence_active,
+            json,
+        } => {
+            run_schedule(
+                &router,
+                project.as_deref(),
+                workers,
+                !no_group_subtrees,
+                unscoped.into(),
+                !no_fence_active,
+                json,
+            )?;
+        }
         Command::Metrics {
             project,
             window,
@@ -3227,6 +3309,33 @@ fn run_bottlenecks(router: &Router, project: Option<&str>, json: bool) -> Result
     Ok(())
 }
 
+fn run_schedule(
+    router: &Router,
+    project: Option<&str>,
+    workers: usize,
+    group_subtrees: bool,
+    unscoped: vissue_core::schedule::UnscopedMode,
+    fence_active_claims: bool,
+    json: bool,
+) -> Result<()> {
+    let recs = collect_visible_recs(router, project)?;
+    let resolved_project = project.map(|p| router.route(p).dir);
+    let opts = vissue_core::schedule::ScheduleOpts {
+        project: resolved_project,
+        workers,
+        group_subtrees,
+        unscoped,
+        fence_active_claims,
+    };
+    let view = vissue_core::schedule::plan_schedule(&recs, &opts);
+    if json {
+        emitln!("{}", serde_json::to_string_pretty(&view)?);
+    } else {
+        emit!("{}", vissue_core::schedule::render_schedule(&view));
+    }
+    Ok(())
+}
+
 fn run_metrics(router: &Router, project: Option<&str>, window: u32, json: bool) -> Result<()> {
     let recs = collect_visible_recs(router, project)?;
     let rep = vissue_core::analytics::analyze_flow_now(&recs, project, window);
@@ -3264,6 +3373,8 @@ fn run_query(
             claimed_at: rec.heading.claimed_at().map(str::to_string),
             parent: rec.heading.parent().map(str::to_string),
             edge_weights: std::collections::BTreeMap::new(),
+            files: rec.heading.files(),
+            effort: rec.heading.effort().map(str::to_string),
         })
         .collect();
     if json {

@@ -27,6 +27,7 @@ fn is_closed_state(state: &str) -> bool {
 
 /// Per-issue structural bottleneck metrics inside the open dependency graph.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BottleneckNode {
     /// Issue identifier (`<project>-<suffix>`).
     pub id: String,
@@ -64,6 +65,7 @@ pub struct BottleneckNode {
 
 /// Graph-wide structural bottleneck report over open issues.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BottleneckReport {
     /// Optional project filter applied when building the report.
     #[serde(skip_serializing_if = "Option::is_none")]

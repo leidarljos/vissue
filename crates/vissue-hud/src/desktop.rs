@@ -131,6 +131,8 @@ mod tests {
             claimed_at: None,
             parent: None,
             edge_weights: std::collections::BTreeMap::new(),
+            files: Vec::new(),
+            effort: None,
         }
     }
 

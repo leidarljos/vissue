@@ -172,6 +172,9 @@ _vissue() {
             vissue,satchel)
                 cmd="vissue__subcmd__satchel"
                 ;;
+            vissue,schedule)
+                cmd="vissue__subcmd__schedule"
+                ;;
             vissue,seal)
                 cmd="vissue__subcmd__seal"
                 ;;
@@ -376,6 +379,9 @@ _vissue() {
             vissue__subcmd__help,satchel)
                 cmd="vissue__subcmd__help__subcmd__satchel"
                 ;;
+            vissue__subcmd__help,schedule)
+                cmd="vissue__subcmd__help__subcmd__schedule"
+                ;;
             vissue__subcmd__help,seal)
                 cmd="vissue__subcmd__help__subcmd__seal"
                 ;;
@@ -542,7 +548,7 @@ _vissue() {
 
     case "${cmd}" in
         vissue)
-            opts="-h -V --root --prefix --no-route --in-repo --help --version create q list show update resolve reject ready claim release vote target deed recall consensus migrate-ledger note append claims fold agenda hygiene whoami waiting-on body-excerpt find search children ancestors impact related stale count export tree cycles graph satchel refile backlinks roadmap check normalize digest project merge-driver mirror events ping wait gen projects surface identity serve tui hud completions man keys bottlenecks metrics query init seal unseal secret help"
+            opts="-h -V --root --prefix --no-route --in-repo --help --version create q list show update resolve reject ready claim release vote target deed recall consensus migrate-ledger note append claims fold agenda hygiene whoami waiting-on body-excerpt find search children ancestors impact related stale count export tree cycles graph satchel refile backlinks roadmap check normalize digest project merge-driver mirror events ping wait gen projects surface identity serve tui hud completions man keys bottlenecks schedule metrics query init seal unseal secret help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -934,7 +940,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__create)
-            opts="-p -t -q -h --project --priority --type --deadline --scheduled --tags --parent --id --quiet --body --body-file --encrypt --scope --root --prefix --no-route --in-repo --help"
+            opts="-p -t -q -h --project --priority --type --deadline --scheduled --tags --parent --id --quiet --body --body-file --encrypt --scope --files --effort --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -989,6 +995,14 @@ _vissue() {
                     return 0
                     ;;
                 --scope)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --files)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --effort)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1262,7 +1276,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__help)
-            opts="create q list show update resolve reject ready claim release vote target deed recall consensus migrate-ledger note append claims fold agenda hygiene whoami waiting-on body-excerpt find search children ancestors impact related stale count export tree cycles graph satchel refile backlinks roadmap check normalize digest project merge-driver mirror events ping wait gen projects surface identity serve tui hud completions man keys bottlenecks metrics query init seal unseal secret help"
+            opts="create q list show update resolve reject ready claim release vote target deed recall consensus migrate-ledger note append claims fold agenda hygiene whoami waiting-on body-excerpt find search children ancestors impact related stale count export tree cycles graph satchel refile backlinks roadmap check normalize digest project merge-driver mirror events ping wait gen projects surface identity serve tui hud completions man keys bottlenecks schedule metrics query init seal unseal secret help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1990,6 +2004,20 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__help__subcmd__satchel)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        vissue__subcmd__help__subcmd__schedule)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -3293,6 +3321,48 @@ _vissue() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        vissue__subcmd__schedule)
+            opts="-p -w -h --project --workers --no-group-subtrees --unscoped --no-fence-active --json --root --prefix --no-route --in-repo --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --project)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -p)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --workers)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -w)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --unscoped)
+                    COMPREPLY=($(compgen -W "warn serialize project-lock" -- "${cur}"))
+                    return 0
+                    ;;
+                --root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --prefix)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         vissue__subcmd__seal)
             opts="-h --scope --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
@@ -4176,7 +4246,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__update)
-            opts="-s -t -h --state --priority --block --unblock --weight --edge --tag --untag --if-state --if-gen --root --prefix --no-route --in-repo --help"
+            opts="-s -t -h --state --priority --block --unblock --weight --edge --tag --untag --if-state --if-gen --files --effort --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4227,6 +4297,14 @@ _vissue() {
                     return 0
                     ;;
                 --if-gen)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --files)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --effort)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

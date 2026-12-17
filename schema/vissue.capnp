@@ -153,7 +153,9 @@ const operations :List(Operation) = [
       ( cli = "", tool = "", socket = "agent", note = "socket only: it overrides the identity the connection was opened with, which the other surfaces take from the environment", toolType = "", socketType = "Option<String>" ),
       ( cli = "quiet", tool = "", socket = "", note = "command line only: it trims the output to the id, and a caller reading a field does not need it", toolType = "", socketType = "" ),
       ( cli = "encrypt", tool = "", socket = "", note = "command line only: store the issue as append-only encrypted chunks under issues/<id>.sealed/ instead of plaintext org", toolType = "", socketType = "" ),
-      ( cli = "scope", tool = "", socket = "", note = "command line only: encryption scope name when --encrypt is set", toolType = "", socketType = "" )
+      ( cli = "scope", tool = "", socket = "", note = "command line only: encryption scope name when --encrypt is set", toolType = "", socketType = "" ),
+      ( cli = "files", tool = "files", socket = "files", note = "", toolType = "Option<Vec<String>>", socketType = "Option<Vec<String>>", omittable = true ),
+      ( cli = "effort", tool = "effort", socket = "effort", note = "", toolType = "Option<String>", socketType = "Option<String>", omittable = true )
     ] ),
   ( cli = "q", socket = "", mcp = "", mutates = true, local = false,
     aliases = [], shorthandFor = "create",
@@ -179,7 +181,9 @@ const operations :List(Operation) = [
       ( cli = "untag", tool = "", socket = "", note = "command line only, as tag", toolType = "", socketType = "" ),
       ( cli = "if-state", tool = "if_state", socket = "if_state", note = "", toolType = "Option<String>", socketType = "Option<String>" ),
       ( cli = "if-gen", tool = "if_gen", socket = "if_gen", note = "", toolType = "Option<u64>", socketType = "Option<u64>" ),
-      ( cli = "", tool = "", socket = "agent", note = "socket only: it overrides the identity the connection was opened with, which the other surfaces take from the environment", toolType = "", socketType = "Option<String>" )
+      ( cli = "", tool = "", socket = "agent", note = "socket only: it overrides the identity the connection was opened with, which the other surfaces take from the environment", toolType = "", socketType = "Option<String>" ),
+      ( cli = "files", tool = "files", socket = "files", note = "", toolType = "Option<Vec<String>>", socketType = "Option<Vec<String>>", omittable = true ),
+      ( cli = "effort", tool = "effort", socket = "effort", note = "", toolType = "Option<String>", socketType = "Option<String>", omittable = true )
     ] ),
   ( cli = "claim", socket = "issue/claim", mcp = "vissue_claim", mutates = true, local = false,
     note = "",
@@ -524,11 +528,21 @@ const operations :List(Operation) = [
       ( cli = "days", tool = "", socket = "days", note = "no tool: the verb has none", toolType = "", socketType = "i64" ),
       ( cli = "project", tool = "", socket = "project", note = "no tool: the verb has none", toolType = "", socketType = "Option<String>" )
     ] ),
-  ( cli = "bottlenecks", socket = "", mcp = "", mutates = false, local = false,
-    note = "command line graph analytics report over all visible routed projects; library callers use vissue_core::analytics::analyze_bottlenecks",
+  ( cli = "bottlenecks", socket = "", mcp = "vissue_bottlenecks", mutates = false, local = false,
+    note = "graph analytics report over open blockers; absent from the control socket, library callers use vissue_core::analytics::analyze_bottlenecks",
     fields = [
-      ( cli = "project", tool = "", socket = "", note = "command line only: narrows analysis to one project", toolType = "", socketType = "" ),
-      ( cli = "json", tool = "", socket = "", note = "command line only: emits the BottleneckReport structure as JSON", toolType = "", socketType = "" )
+      ( cli = "project", tool = "project", socket = "", note = "narrows analysis to one project; absent from the control socket", toolType = "Option<String>", socketType = "" ),
+      ( cli = "json", tool = "", socket = "", note = "command line only: the tool returns BottleneckReport JSON directly", toolType = "", socketType = "" )
+    ] ),
+  ( cli = "schedule", socket = "", mcp = "vissue_schedule", mutates = false, local = false,
+    note = "wave and resource-conflict execution plan over open issues; absent from the control socket, library callers use vissue_core::schedule::plan_schedule",
+    fields = [
+      ( cli = "project", tool = "project", socket = "", note = "narrows scheduling to one project; absent from the control socket", toolType = "Option<String>", socketType = "" ),
+      ( cli = "workers", tool = "workers", socket = "", note = "maximum concurrent worker shards per wave", toolType = "Option<usize>", socketType = "" ),
+      ( cli = "no-group-subtrees", tool = "group_subtrees", socket = "", note = "command line disables grouping with a negated flag; tool takes an explicit boolean", toolType = "Option<bool>", socketType = "" ),
+      ( cli = "unscoped", tool = "unscoped", socket = "", note = "policy for issues without scopes: warn, serialize, or project-lock", toolType = "Option<String>", socketType = "" ),
+      ( cli = "no-fence-active", tool = "fence_active_claims", socket = "", note = "command line disables fencing with a negated flag; tool takes an explicit boolean", toolType = "Option<bool>", socketType = "" ),
+      ( cli = "json", tool = "", socket = "", note = "command line only: the tool returns ScheduleView JSON directly", toolType = "", socketType = "" )
     ] ),
   ( cli = "metrics", socket = "", mcp = "", mutates = false, local = false,
     note = "command line Kanban and Little's Law flow report over all visible routed projects; library callers use vissue_core::analytics::analyze_flow_now",

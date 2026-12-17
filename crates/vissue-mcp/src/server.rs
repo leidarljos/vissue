@@ -409,6 +409,8 @@ impl VissueServer {
                     body: args.body.as_deref(),
                     deadline: args.deadline.as_deref(),
                     scheduled: args.scheduled.as_deref(),
+                    files: args.files.as_deref().unwrap_or(&[]),
+                    effort: args.effort.as_deref(),
                     ..Default::default()
                 },
             );
@@ -501,20 +503,24 @@ impl VissueServer {
         let server = self.clone();
         run_blocking(move || {
             let outcome = server.layout_for_id(&args.issue_id).and_then(|layout| {
-                ops::update_weighted(
+                ops::update_with_opts(
                     &layout,
                     &args.issue_id,
-                    args.state.as_deref(),
-                    priority_char(args.priority.as_ref()),
-                    args.block.as_deref(),
-                    args.unblock.as_deref(),
-                    UpdatePred {
-                        if_state: args.if_state.as_deref(),
-                        if_gen: args.if_gen,
-                    },
-                    ops::Weighting {
-                        weight: args.weight,
-                        edge: args.edge.as_deref(),
+                    ops::UpdateOpts {
+                        state: args.state.as_deref(),
+                        priority: priority_char(args.priority.as_ref()),
+                        block: args.block.as_deref(),
+                        unblock: args.unblock.as_deref(),
+                        pred: UpdatePred {
+                            if_state: args.if_state.as_deref(),
+                            if_gen: args.if_gen,
+                        },
+                        weighting: ops::Weighting {
+                            weight: args.weight,
+                            edge: args.edge.as_deref(),
+                        },
+                        files: args.files.as_deref(),
+                        effort: args.effort.as_deref(),
                     },
                 )
             });
@@ -1582,6 +1588,68 @@ impl VissueServer {
         })
         .await
     }
+
+    #[tool(
+        description = "Compute a deterministic wave and resource-conflict execution plan over open issues using CPM critical paths, :FILES:/:TARGET: scope fencing, :ORDERED: sibling edges, and active claim holds. Returns ScheduleView JSON.",
+        annotations(
+            title = "Wave execution schedule",
+            read_only_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn vissue_schedule(
+        &self,
+        Parameters(args): Parameters<ScheduleArgs>,
+    ) -> Result<Json<vissue_core::schedule::ScheduleView>, McpError> {
+        let unscoped = match args.unscoped.as_deref() {
+            Some(raw) => vissue_core::schedule::UnscopedMode::parse(raw)
+                .map_err(|e| McpError::invalid_params(format!("{e}"), None))?,
+            None => vissue_core::schedule::UnscopedMode::Warn,
+        };
+        let server = self.clone();
+        run_blocking(move || {
+            let (recs, resolved_project) = server
+                .collect_visible_recs_cached(args.project.as_deref())
+                .map_err(|e| McpError::internal_error(format!("{e}"), None))?;
+            let defaults = vissue_core::schedule::ScheduleOpts::default();
+            let opts = vissue_core::schedule::ScheduleOpts {
+                project: resolved_project,
+                workers: args.workers.unwrap_or(defaults.workers),
+                group_subtrees: args.group_subtrees.unwrap_or(defaults.group_subtrees),
+                unscoped,
+                fence_active_claims: args
+                    .fence_active_claims
+                    .unwrap_or(defaults.fence_active_claims),
+            };
+            Ok(Json(vissue_core::schedule::plan_schedule(&recs, &opts)))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Analyze structural bottlenecks over open blocker edges: CPM critical path, Brandes directed betweenness centrality, and Tarjan articulation points. Returns BottleneckReport JSON.",
+        annotations(
+            title = "Dependency bottlenecks",
+            read_only_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn vissue_bottlenecks(
+        &self,
+        Parameters(args): Parameters<ProjectArgs>,
+    ) -> Result<Json<vissue_core::analytics::BottleneckReport>, McpError> {
+        let server = self.clone();
+        run_blocking(move || {
+            let (recs, resolved_project) = server
+                .collect_visible_recs_cached(args.project.as_deref())
+                .map_err(|e| McpError::internal_error(format!("{e}"), None))?;
+            Ok(Json(vissue_core::analytics::analyze_bottlenecks(
+                &recs,
+                resolved_project.as_deref(),
+            )))
+        })
+        .await
+    }
 }
 
 fn create_routed(
@@ -1896,6 +1964,36 @@ impl VissueServer {
             rows.truncate(n);
         }
         Ok(rows)
+    }
+
+    /// Load visible issue records from the resident cache for one project (when
+    /// named) or every visible project.
+    fn collect_visible_recs_cached(
+        &self,
+        project: Option<&str>,
+    ) -> vissue_core::Result<(Vec<IssueRec>, Option<String>)> {
+        if let Some(name) = project {
+            let pref = self.router.route(name);
+            let cat = self.cached_catalog(&pref.layout)?;
+            let recs = cat
+                .issues
+                .iter()
+                .filter(|rec| rec.project.eq_ignore_ascii_case(&pref.dir))
+                .cloned()
+                .collect();
+            return Ok((recs, Some(pref.dir)));
+        }
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        self.visit_cached_services(|svc, dir| {
+            for rec in svc.records() {
+                if rec.project.eq_ignore_ascii_case(dir) && seen.insert(rec.heading.id.clone()) {
+                    out.push(rec.clone());
+                }
+            }
+            Ok(())
+        })?;
+        Ok((out, None))
     }
 
     /// Live claims in the order `vissue claims --json` prints them: one project
@@ -2403,6 +2501,8 @@ mod tests {
                 body: Some("The old one expires this quarter.".into()),
                 deadline: Some("[2026-06-30]".into()),
                 scheduled: None,
+                files: None,
+                effort: None,
             }))
             .await
             .unwrap();
@@ -2497,6 +2597,8 @@ mod tests {
                 edge: None,
                 if_state: None,
                 if_gen: None,
+                files: None,
+                effort: None,
             }))
             .await
             .unwrap();
@@ -2528,6 +2630,8 @@ mod tests {
                 edge: None,
                 if_state: None,
                 if_gen: None,
+                files: None,
+                effort: None,
             }))
             .await
             .unwrap();
@@ -2546,6 +2650,8 @@ mod tests {
                 edge: None,
                 if_state: None,
                 if_gen: None,
+                files: None,
+                effort: None,
             },
             UpdateArgs {
                 issue_id: two.clone(),
@@ -2557,6 +2663,8 @@ mod tests {
                 edge: None,
                 if_state: None,
                 if_gen: None,
+                files: None,
+                effort: None,
             },
             UpdateArgs {
                 issue_id: two.clone(),
@@ -2568,6 +2676,8 @@ mod tests {
                 edge: None,
                 if_state: None,
                 if_gen: None,
+                files: None,
+                effort: None,
             },
             UpdateArgs {
                 issue_id: two.clone(),
@@ -2579,6 +2689,8 @@ mod tests {
                 edge: None,
                 if_state: None,
                 if_gen: None,
+                files: None,
+                effort: None,
             },
             UpdateArgs {
                 issue_id: two.clone(),
@@ -2590,6 +2702,8 @@ mod tests {
                 edge: None,
                 if_state: None,
                 if_gen: None,
+                files: None,
+                effort: None,
             },
             UpdateArgs {
                 issue_id: two.clone(),
@@ -2601,6 +2715,8 @@ mod tests {
                 edge: Some("bogus".into()),
                 if_state: None,
                 if_gen: None,
+                files: None,
+                effort: None,
             },
             UpdateArgs {
                 issue_id: two.clone(),
@@ -2612,6 +2728,8 @@ mod tests {
                 edge: Some(format!("link:{one}*2")),
                 if_state: None,
                 if_gen: None,
+                files: None,
+                effort: None,
             },
             UpdateArgs {
                 issue_id: two,
@@ -2623,6 +2741,8 @@ mod tests {
                 edge: None,
                 if_state: None,
                 if_gen: None,
+                files: None,
+                effort: None,
             },
         ] {
             assert!(
@@ -2630,6 +2750,105 @@ mod tests {
                 "invalid MCP update input was accepted"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn schedule_and_bottlenecks_tools_plan_and_analyze_over_files_and_effort() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path(), DEFAULT_PREFIX);
+        std::fs::create_dir_all(layout.projects_dir()).unwrap();
+        let server = VissueServer::with_layout(layout.clone());
+
+        server
+            .vissue_create(Parameters(CreateArgs {
+                project: "atlas".into(),
+                title: "Base parser".into(),
+                priority: Some("A".into()),
+                issue_type: None,
+                tags: None,
+                parent: None,
+                body: None,
+                deadline: None,
+                scheduled: None,
+                files: Some(vec!["crates/parser/src/**".into()]),
+                effort: Some("2h".into()),
+            }))
+            .await
+            .unwrap();
+        server
+            .vissue_create(Parameters(CreateArgs {
+                project: "atlas".into(),
+                title: "Downstream cli".into(),
+                priority: Some("B".into()),
+                issue_type: None,
+                tags: None,
+                parent: None,
+                body: None,
+                deadline: None,
+                scheduled: None,
+                files: Some(vec!["crates/cli/src/main.rs".into()]),
+                effort: Some("3h".into()),
+            }))
+            .await
+            .unwrap();
+
+        let all = vissue_core::store::load_all(&layout).unwrap();
+        let first = all[0].1.id.clone();
+        let second = all[1].1.id.clone();
+
+        server
+            .vissue_update(Parameters(UpdateArgs {
+                issue_id: second.clone(),
+                state: None,
+                priority: None,
+                block: Some(first.clone()),
+                unblock: None,
+                weight: None,
+                edge: None,
+                if_state: None,
+                if_gen: None,
+                files: Some(vec!["crates/cli/src/**".into()]),
+                effort: Some("4h".into()),
+            }))
+            .await
+            .unwrap();
+
+        let detail = server
+            .vissue_show(Parameters(IdArgs {
+                issue_id: second.clone(),
+            }))
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(detail.files, vec!["crates/cli/src/**"]);
+        assert_eq!(detail.effort.as_deref(), Some("4h"));
+
+        let sched = server
+            .vissue_schedule(Parameters(ScheduleArgs {
+                project: Some("atlas".into()),
+                workers: Some(2),
+                group_subtrees: Some(true),
+                unscoped: Some("warn".into()),
+                fence_active_claims: Some(true),
+            }))
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(sched.total_work, 6);
+        assert_eq!(sched.makespan, 6);
+        assert_eq!(sched.critical_path, vec![first.clone(), second.clone()]);
+        assert_eq!(sched.waves.len(), 2);
+
+        let bottlenecks = server
+            .vissue_bottlenecks(Parameters(ProjectArgs {
+                project: Some("atlas".into()),
+            }))
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(bottlenecks.open_issues, 2);
+        assert_eq!(bottlenecks.open_edges, 1);
+        assert_eq!(bottlenecks.critical_path, vec![first, second]);
     }
 
     #[tokio::test]
@@ -2674,6 +2893,7 @@ mod tests {
             "vissue_ancestors",
             "vissue_backlinks",
             "vissue_body_excerpt",
+            "vissue_bottlenecks",
             "vissue_check",
             "vissue_children",
             "vissue_claims",
@@ -2698,6 +2918,7 @@ mod tests {
             "vissue_related",
             "vissue_roadmap",
             "vissue_satchel_verify",
+            "vissue_schedule",
             "vissue_search",
             "vissue_show",
             "vissue_tree",
@@ -2799,9 +3020,11 @@ mod tests {
     #[test]
     fn the_tools_that_return_data_publish_its_shape() {
         const SHAPED: &[&str] = &[
+            "vissue_bottlenecks",
             "vissue_digest",
             "vissue_list",
             "vissue_ready",
+            "vissue_schedule",
             "vissue_show",
         ];
         let tools = VissueServer::tool_router().list_all();
