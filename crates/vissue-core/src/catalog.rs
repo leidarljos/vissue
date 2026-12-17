@@ -790,6 +790,8 @@ fn issue_row(rec: &IssueRec, is_known: &dyn Fn(&str) -> bool) -> IssueRow {
         claimed_at: rec.heading.claimed_at().map(str::to_string),
         parent: rec.heading.parent().map(str::to_string),
         edge_weights: edge_weights_of(&rec.heading, is_known),
+        files: rec.heading.files(),
+        effort: rec.heading.effort().map(str::to_string),
     }
 }
 
@@ -829,6 +831,8 @@ fn issue_detail(rec: &IssueRec, is_known: &dyn Fn(&str) -> bool) -> IssueDetail 
         blocked_by: rec.heading.blocked_by(),
         parent: rec.heading.parent().map(str::to_string),
         edge_weights: edge_weights_of(&rec.heading, is_known),
+        files: rec.heading.files(),
+        effort: rec.heading.effort().map(str::to_string),
         claimed_by: rec.heading.claimed_by().map(str::to_string),
         claimed_at: rec.heading.claimed_at().map(str::to_string),
         file: format!(

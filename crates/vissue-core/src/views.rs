@@ -84,6 +84,12 @@ pub struct IssueRow {
     /// every edge weighs 1. `blocked_by` stays the bare id list.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub edge_weights: BTreeMap<String, BTreeMap<String, EdgeWeight>>,
+    /// File or glob resource scopes listed in `:FILES:`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// Org effort estimate (`:Effort:`), when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// One issue as a detail card: properties, tags, file range, body, and logbook.
@@ -120,6 +126,12 @@ pub struct IssueDetail {
     /// Non-default importance on declared edges. See [`IssueRow::edge_weights`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub edge_weights: BTreeMap<String, BTreeMap<String, EdgeWeight>>,
+    /// File or glob resource scopes listed in `:FILES:`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// Org effort estimate (`:Effort:`), when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// Identity holding the issue, when claimed.
     pub claimed_by: Option<String>,
     /// Org timestamp of the claim.

@@ -249,6 +249,46 @@ pub fn blocker_ids(properties: &BTreeMap<String, String>) -> Vec<String> {
     crate::org::blocker_ids_from_properties(properties)
 }
 
+/// Parse a `:FILES:` property value into individual scope tokens.
+///
+/// Splits on ASCII whitespace or commas, dropping empty tokens and preserving
+/// first-seen order without duplicates.
+#[must_use]
+pub fn parse_files(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for token in raw.split(|c: char| c.is_ascii_whitespace() || c == ',') {
+        let token = token.trim();
+        if !token.is_empty() && !out.iter().any(|seen| seen == token) {
+            out.push(token.to_string());
+        }
+    }
+    out
+}
+
+/// Format `:FILES:` scope tokens as a single space-joined property value.
+///
+/// Splits any element containing ASCII whitespace or commas, drops empty
+/// tokens, and deduplicates while preserving first-seen order.
+#[must_use]
+pub fn format_files(files: &[String]) -> String {
+    let mut out = Vec::new();
+    for item in files {
+        for token in item.split(|c: char| c.is_ascii_whitespace() || c == ',') {
+            let token = token.trim();
+            if !token.is_empty() && !out.iter().any(|seen| seen == token) {
+                out.push(token.to_string());
+            }
+        }
+    }
+    out.join(" ")
+}
+
+/// Read `:FILES:` tokens from a property drawer map.
+#[must_use]
+pub fn files_from(properties: &BTreeMap<String, String>) -> Vec<String> {
+    get(properties, FILES).map(parse_files).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,5 +339,25 @@ mod tests {
             !props.contains_key(EDNA_BLOCKER),
             "writing BLOCKED_BY must not mint BLOCKER: {props:?}"
         );
+    }
+
+    #[test]
+    fn parse_and_format_files_split_on_whitespace_and_commas() {
+        assert_eq!(
+            parse_files(" src/a.rs, src/b.rs  src/a.rs ,, docs/x.org "),
+            vec!["src/a.rs", "src/b.rs", "docs/x.org"]
+        );
+        assert!(parse_files(" ,  \t ").is_empty());
+        assert_eq!(
+            format_files(&[
+                "src/a.rs, src/b.rs".to_string(),
+                "  ".to_string(),
+                "src/b.rs src/c.rs".to_string(),
+            ]),
+            "src/a.rs src/b.rs src/c.rs"
+        );
+        let mut props = BTreeMap::new();
+        props.insert(FILES.into(), "crates/a/**, crates/b/**".into());
+        assert_eq!(files_from(&props), vec!["crates/a/**", "crates/b/**"]);
     }
 }

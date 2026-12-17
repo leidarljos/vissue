@@ -444,6 +444,8 @@ impl BoardBackend for ControlBackend {
             if_state: req.if_state,
             if_gen: req.if_gen,
             agent: None,
+            files: None,
+            effort: None,
         }))?;
         Ok(self.apply_mut(decode(value)?))
     }
@@ -460,6 +462,8 @@ impl BoardBackend for ControlBackend {
             tags: None,
             parent: None,
             body: None,
+            files: None,
+            effort: None,
         }))?;
         Ok(self.apply_mut(decode(value)?))
     }

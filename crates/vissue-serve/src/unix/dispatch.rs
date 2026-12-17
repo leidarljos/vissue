@@ -620,6 +620,8 @@ fn dispatch_create(
             extra_id_paths: &[],
             extra_ids: &[],
             id: None,
+            files: params.files.as_deref().unwrap_or(&[]),
+            effort: params.effort.as_deref(),
             ..Default::default()
         },
     )
@@ -644,21 +646,25 @@ fn dispatch_update(
         return Err(invalid_params("weight must be finite"));
     }
     let project = project_of_id(state, &params.id);
-    let outcome = ops::update_as_pred(
+    let outcome = ops::update_as_with_opts(
         &state.layout,
         &params.id,
-        params.state.as_deref(),
-        priority,
-        params.block.as_deref(),
-        params.unblock.as_deref(),
         &agent,
-        vissue_core::UpdatePred {
-            if_state: params.if_state.as_deref(),
-            if_gen: params.if_gen,
-        },
-        vissue_core::Weighting {
-            weight: params.weight,
-            edge: params.edge.as_deref(),
+        ops::UpdateOpts {
+            state: params.state.as_deref(),
+            priority,
+            block: params.block.as_deref(),
+            unblock: params.unblock.as_deref(),
+            pred: vissue_core::UpdatePred {
+                if_state: params.if_state.as_deref(),
+                if_gen: params.if_gen,
+            },
+            weighting: vissue_core::Weighting {
+                weight: params.weight,
+                edge: params.edge.as_deref(),
+            },
+            files: params.files.as_deref(),
+            effort: params.effort.as_deref(),
         },
     )
     .map_err(map_core)?;

@@ -19,12 +19,12 @@
 | =target=                                                                  | A repo and branch a change can land on, the change's target list, a retarget, and the land fields |
 | =recall=                                                                  | The working set for an issue: plan, inputs and their deeds, and its own; =--excerpts= splices in what each input concluded |
 | =backlinks=                                                               | Everything pointing at an id; given a deed accession instead, the issues citing it, across every routed tracker |
-| =--json= on a read                                                        | =list=, =show=, =ready=, =claims=, =digest=, =search=, =children=, =ancestors=, =impact=, =backlinks=, =agenda=, =tree=, =body-excerpt=, =projects=, =recall=, =consensus=, =bottlenecks=, =metrics=, =query= |
+| =--json= on a read                                                        | =list=, =show=, =ready=, =claims=, =digest=, =search=, =children=, =ancestors=, =impact=, =backlinks=, =agenda=, =tree=, =body-excerpt=, =projects=, =recall=, =consensus=, =bottlenecks=, =schedule=, =metrics=, =query= |
 | =fold=                                                                    | Turn an inbox file's unstamped =* TODO= headings into issues             |
 | =whoami=                                                                  | The identity a claim would record                                        |
 | =find=                                                                    | Every match whose property equals a value (=--prop=)                     |
 | =ready=, =count=, =search=, =children=, =ancestors=, =impact=, =related=, =stale= | Query the corpus; bounded dependency and related traversal; =search -p PROJECT= narrows to one project |
-| =bottlenecks=, =metrics=, =query=                                         | Critical-path / betweenness / cut-vertex bottleneck analysis; Kanban and Little's Law flow metrics; boolean query DSL |
+| =bottlenecks=, =schedule=, =metrics=, =query=                             | Critical-path / betweenness / cut-vertex bottleneck analysis; wave and resource-conflict execution plan; Kanban and Little's Law flow metrics; boolean query DSL |
 | =agenda=                                                                  | Deadlines and scheduled starts inside a horizon, overdue first           |
 | =export=                                                                  | JSONL, one object per issue                                              |
 | =tree=, =graph=, =cycles=, =waiting-on=                                   | Relationships                                                            |
@@ -113,6 +113,8 @@ Usage: =vissue create [OPTIONS] <TITLE>=
 | =--body-file= =<BODY_FILE>= | Read the body from a file; =-= reads stdin |
 | =--encrypt= | Store the issue encrypted under =issues/<id>.sealed/= instead of plaintext org |
 | =--scope= =<SCOPE>= | Encryption scope name when =--encrypt= is set |
+| =--files= =<FILES>= | Resource file or glob scopes written to =:FILES:=; repeat or separate with commas |
+| =--effort= =<EFFORT>= | Org effort estimate written to =:Effort:= (e.g. =2:30=, =4h=, =1.5d=) |
 
 ** =q=
 
@@ -188,6 +190,8 @@ Usage: =vissue update [OPTIONS] <ID>=
 | =--untag= =<UNTAG>= | Remove a tag; repeat it, or give several with commas |
 | =--if-state= =<IF_STATE>= | Refuse unless the heading is still this state |
 | =--if-gen= =<IF_GEN>= | Refuse unless the corpus generation is still this value |
+| =--files= =<FILES>= | Replace =:FILES:= resource scopes; repeat or separate with commas (empty clears) |
+| =--effort= =<EFFORT>= | Set =:Effort:= estimate (empty clears) |
 
 ** =resolve=
 
@@ -965,6 +969,21 @@ Usage: =vissue bottlenecks [OPTIONS]=
 | =-p=, =--project= =<PROJECT>= | Only this project; every visible project when omitted |
 | =--json= | Machine-readable JSON report |
 
+** =schedule=
+
+Wave and resource-conflict execution plan over open issues
+
+Usage: =vissue schedule [OPTIONS]=
+
+| Flag | Meaning |
+|------+---------|
+| =-p=, =--project= =<PROJECT>= | Only this project; every visible project when omitted |
+| =-w=, =--workers= =<WORKERS>= | Maximum concurrent worker shards per wave =[default: 4]= |
+| =--no-group-subtrees= | Do not group =:PARENT:= subtrees into shared shards |
+| =--unscoped= =<UNSCOPED>= | Policy for issues without =:FILES:= or =:TARGET:= scopes =[default: warn]= =[possible values: warn, serialize, project-lock]= |
+| =--no-fence-active= | Do not fence pending work against active claims or STARTED issues |
+| =--json= | Machine-readable JSON schedule |
+
 ** =metrics=
 
 Kanban and Little's Law flow metrics: cycle/lead time quantiles, rolling throughput, and WIP aging
@@ -1475,7 +1494,8 @@ the writers.
 
 Read one issue or many: =vissue_list=, =vissue_ready=, =vissue_show=,
 =vissue_count=, =vissue_search=, =vissue_claims=, =vissue_agenda=,
-=vissue_body_excerpt=, =vissue_org=, =vissue_export=. When the heading
+=vissue_body_excerpt=, =vissue_org=, =vissue_export=, =vissue_schedule=,
+=vissue_bottlenecks=. When the heading
 looks like credential material, =vissue_org= starts its result with a
 =[warn]= line and the heading follows. =vissue_show= points at
 =vissue://issue/{id}= for the body. That read keeps the org bytes as

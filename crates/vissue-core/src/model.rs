@@ -308,6 +308,12 @@ impl IssueHeading {
         crate::org::effort_from_properties(&self.properties)
     }
 
+    /// File or glob scopes listed in `:FILES:`.
+    #[must_use]
+    pub fn files(&self) -> Vec<String> {
+        crate::props::files_from(&self.properties)
+    }
+
     /// Own tags plus inherited FILETAGS (Org ALLTAGS for a top-level heading).
     pub fn all_tags(&self, filetags: &[String]) -> Vec<String> {
         let mut tags = self.tags();

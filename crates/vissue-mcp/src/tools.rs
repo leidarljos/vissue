@@ -70,6 +70,12 @@ pub struct CreateArgs {
     pub deadline: Option<String>,
     /// Org scheduled date like `<2026-05-01 Mon>`.
     pub scheduled: Option<String>,
+    /// Resource file or glob scopes written to `:FILES:`.
+    #[serde(default)]
+    pub files: Option<Vec<String>>,
+    /// Org effort estimate written to `:Effort:` (e.g. `2:30`, `4h`, `1.5d`).
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -94,6 +100,12 @@ pub struct UpdateArgs {
     pub if_state: Option<String>,
     /// Refuse unless the corpus generation is still this value.
     pub if_gen: Option<u64>,
+    /// Replace `:FILES:` resource scopes (pass an empty array to clear).
+    #[serde(default)]
+    pub files: Option<Vec<String>>,
+    /// Set `:Effort:` estimate (pass an empty string to clear).
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -418,4 +430,19 @@ pub struct SatchelArgs {
 pub struct SatchelDirArgs {
     /// The satchel's directory.
     pub dir: String,
+}
+
+/// Options for `vissue_schedule`.
+#[derive(Deserialize, JsonSchema, Default)]
+pub struct ScheduleArgs {
+    /// Project name. Omit to schedule across every visible project.
+    pub project: Option<String>,
+    /// Maximum concurrent worker shards per wave (default 4).
+    pub workers: Option<usize>,
+    /// Group `:PARENT:` subtrees into shared conflict shards (default true).
+    pub group_subtrees: Option<bool>,
+    /// Policy for unscoped issues: `warn` (default), `serialize`, or `project-lock`.
+    pub unscoped: Option<String>,
+    /// Fence pending work against active claims and STARTED issues (default true).
+    pub fence_active_claims: Option<bool>,
 }

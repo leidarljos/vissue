@@ -941,6 +941,12 @@ pub struct CreateParams {
     /// Body prose written under the properties drawer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    /// Resource file or glob scopes written to `:FILES:`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
+    /// Org effort estimate written to `:Effort:`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// `issue/update` params.
@@ -975,6 +981,12 @@ pub struct UpdateParams {
     /// Override the connection agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// Replace `:FILES:` resource scopes (empty array clears).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
+    /// Replace `:Effort:` estimate (empty string clears).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// `issue/claim` params. `force` defaults to false.
@@ -2218,6 +2230,8 @@ mod tests {
             if_state: None,
             if_gen: None,
             agent: None,
+            files: None,
+            effort: None,
         })
         .to_params();
         let _ = Request::EventsSince(EventsSinceParams {
@@ -2266,6 +2280,8 @@ mod tests {
             deeds: vec![],
             parent: None,
             edge_weights: BTreeMap::new(),
+            files: vec![],
+            effort: None,
             claimed_by: None,
             claimed_at: None,
             file: "issues.org:1-2".into(),
