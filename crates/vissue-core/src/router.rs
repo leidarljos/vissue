@@ -363,24 +363,31 @@ impl Router {
     }
 
     fn hint_project(&self, id: &str) -> Option<String> {
-        let mut names: Vec<String> = self.routes.keys().cloned().collect();
-        for (_, dir) in self.routes.values() {
-            names.push(dir.to_lowercase());
-        }
-        if let Ok(projects) = store::list_projects(&self.default) {
-            names.extend(projects.into_iter().map(|p| p.to_lowercase()));
-        }
+        let id_lower = id.to_lowercase();
         let mut best: Option<String> = None;
-        for name in names {
+        let mut consider = |name: String| {
             if name.is_empty() {
-                continue;
+                return;
             }
-            if let Some(rest) = id.to_lowercase().strip_prefix(&name)
+            if let Some(rest) = id_lower.strip_prefix(&name)
                 && rest.starts_with('-')
                 && rest.len() > 1
                 && best.as_ref().is_none_or(|b| name.len() > b.len())
             {
                 best = Some(name);
+            }
+        };
+        for key in self.routes.keys() {
+            consider(key.clone());
+        }
+        for (_, dir) in self.routes.values() {
+            consider(dir.to_lowercase());
+        }
+        if let Some(direct) = store::direct_named_project(&self.default, id) {
+            consider(direct.to_lowercase());
+        } else if let Ok(projects) = store::list_projects(&self.default) {
+            for p in projects {
+                consider(p.to_lowercase());
             }
         }
         best.or_else(|| {

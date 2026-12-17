@@ -10,7 +10,7 @@
 
 use crate::model::TODO_KEYWORDS;
 
-type SetupFileCache = std::sync::Arc<
+pub(crate) type SetupFileCache = std::sync::Arc<
     std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Option<std::sync::Arc<String>>>>,
 >;
 

@@ -603,16 +603,17 @@ pub fn list_sealed_ids(issues_org: &Path) -> Result<Vec<String>> {
     let mut ids = Vec::new();
     for entry in fs::read_dir(&dir).with_context(|| format!("read {}", dir.display()))? {
         let entry = entry?;
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
             continue;
         };
         let Some(id) = decode_sealed_dir_name(name) else {
             continue;
         };
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
         if !list_srec_files(&path)?.is_empty() {
             ids.push(id);
         }

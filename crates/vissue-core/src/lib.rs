@@ -17,6 +17,7 @@ pub mod events;
 pub mod graph;
 pub mod keys;
 pub mod ledger;
+pub(crate) mod ledger_cache;
 pub mod merge;
 pub mod mirror;
 pub mod model;
