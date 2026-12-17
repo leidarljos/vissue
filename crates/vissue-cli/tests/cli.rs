@@ -3006,3 +3006,113 @@ fn consensus_files_dissent_only_when_asked() {
     );
     assert_eq!(kids(), 1, "--file-dissent filed none");
 }
+
+#[test]
+fn create_update_and_schedule_handle_files_effort_and_waves() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("Software")).unwrap();
+    let own = |args: &[&str]| -> std::process::Output {
+        let mut argv = vec!["--root", dir.path().to_str().unwrap()];
+        argv.extend_from_slice(args);
+        vissue_cmd().args(argv).output().unwrap()
+    };
+
+    let first_out = own(&[
+        "create",
+        "-p",
+        "atlas",
+        "Core schema",
+        "--files",
+        "crates/core/src/**,crates/core/Cargo.toml",
+        "--effort",
+        "2h",
+        "-q",
+    ]);
+    assert!(
+        first_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first_out.stderr)
+    );
+    let first = stdout(&first_out).trim().to_string();
+
+    let second_out = own(&[
+        "create",
+        "-p",
+        "atlas",
+        "CLI glue",
+        "--files",
+        "crates/cli/src/main.rs",
+        "--effort",
+        "3h",
+        "-q",
+    ]);
+    assert!(
+        second_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second_out.stderr)
+    );
+    let second = stdout(&second_out).trim().to_string();
+
+    let upd = own(&[
+        "update",
+        &second,
+        "--block",
+        &first,
+        "--files",
+        "crates/cli/src/**",
+        "--effort",
+        "4h",
+    ]);
+    assert!(
+        upd.status.success(),
+        "{}",
+        String::from_utf8_lossy(&upd.stderr)
+    );
+
+    let shown = own(&["show", &second, "--json"]);
+    assert!(shown.status.success());
+    let detail: serde_json::Value = serde_json::from_str(&stdout(&shown)).unwrap();
+    assert_eq!(detail["files"], serde_json::json!(["crates/cli/src/**"]));
+    assert_eq!(detail["effort"], serde_json::json!("4h"));
+
+    let sched_json = own(&[
+        "schedule",
+        "--project",
+        "atlas",
+        "--workers",
+        "2",
+        "--unscoped",
+        "project-lock",
+        "--json",
+    ]);
+    assert!(
+        sched_json.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sched_json.stderr)
+    );
+    let view: serde_json::Value = serde_json::from_str(&stdout(&sched_json)).unwrap();
+    assert_eq!(view["total_work"], 6);
+    assert_eq!(view["makespan"], 6);
+    assert_eq!(
+        view["critical_path"],
+        serde_json::json!([first.clone(), second.clone()])
+    );
+    assert_eq!(view["waves"].as_array().map(Vec::len), Some(2));
+
+    let sched_txt = own(&["schedule", "--project", "atlas", "--no-group-subtrees"]);
+    assert!(sched_txt.status.success());
+    let text = stdout(&sched_txt);
+    assert!(text.contains("Schedule:"), "{text}");
+    assert!(text.contains("Wave 0"), "{text}");
+
+    let cleared = own(&["update", &second, "--files", "", "--effort", ""]);
+    assert!(
+        cleared.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cleared.stderr)
+    );
+    let shown_after = own(&["show", &second, "--json"]);
+    let detail_after: serde_json::Value = serde_json::from_str(&stdout(&shown_after)).unwrap();
+    assert!(detail_after.get("files").is_none(), "{detail_after}");
+    assert!(detail_after.get("effort").is_none(), "{detail_after}");
+}

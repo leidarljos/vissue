@@ -138,6 +138,10 @@ pub struct CreateOpts<'a> {
     /// Encryption scope name when `encrypt` is set (defaults to
     /// `[encryption].default_scope`).
     pub scope: Option<&'a str>,
+    /// Resource file or glob scopes written to `:FILES:`.
+    pub files: &'a [String],
+    /// Org effort estimate written to `:Effort:`.
+    pub effort: Option<&'a str>,
 }
 
 /// Append a new TODO issue to the project's file and return the status text.
@@ -259,59 +263,7 @@ pub fn create(layout: &Layout, project: &str, title: &str, opts: CreateOpts<'_>)
             generate_id(&project, title, &taken, cfg.issues.id_length)?
         };
 
-        let mut props = BTreeMap::new();
-        props.insert("ID".into(), id.clone());
-        props.insert("CREATED".into(), today_inactive_bracket());
-        if crate::props::get(&props, crate::props::DISCOVERED_FROM).is_none()
-            && let Some(body) = opts.body
-            && let Some(origin) = first_existing_id_link(body, &known_ids)
-        {
-            crate::props::insert(&mut props, crate::props::DISCOVERED_FROM, origin);
-        }
-        let mut org_tags: Vec<String> = Vec::new();
-        if let Some(t) = opts.issue_type {
-            crate::props::insert(&mut props, crate::props::TYPE, t.into());
-            // Type is an Org tag when the character class allows it, so
-            // agenda tag search and C-c \ see `bug` / `feature` / `task`.
-            if t.chars().all(crate::model::is_org_tag_char)
-                && !t.is_empty()
-                && !org_tags.iter().any(|seen| seen == t)
-            {
-                org_tags.push(t.to_string());
-            }
-        }
-        if let Some(d) = opts.deadline {
-            validate_org_date(d)?;
-            props.insert("DEADLINE".into(), d.into());
-        }
-        if let Some(s) = opts.scheduled {
-            validate_org_date(s)?;
-            props.insert("SCHEDULED".into(), s.into());
-        }
-        // A tag Org can hold goes on the heading, where Org's own tag search
-        // and agenda read it. One Org would not accept, `needs-review` say,
-        // stays in the property so it survives instead of becoming title text.
-        if let Some(tags) = opts.tags {
-            let mut property_tags: Vec<String> = Vec::new();
-            for tag in tags.split([',', ':']).map(str::trim) {
-                if tag.is_empty() {
-                    continue;
-                }
-                if tag.chars().all(crate::model::is_org_tag_char) {
-                    if !org_tags.iter().any(|seen| seen == tag) {
-                        org_tags.push(tag.to_string());
-                    }
-                } else if !property_tags.iter().any(|seen| seen == tag) {
-                    property_tags.push(tag.to_string());
-                }
-            }
-            if !property_tags.is_empty() {
-                props.insert(crate::model::TAGS_PROPERTY.into(), property_tags.join(","));
-            }
-        }
-        if let Some(p) = opts.parent {
-            crate::props::insert(&mut props, crate::props::PARENT, p.into());
-        }
+        let (props, org_tags) = build_create_props_and_tags(&id, &opts, &known_ids)?;
 
         doc.headings.push(IssueHeading {
             id: id.clone(),
@@ -354,6 +306,86 @@ pub fn create(layout: &Layout, project: &str, title: &str, opts: CreateOpts<'_>)
             ))
         }
     })
+}
+
+/// Build the initial property drawer and Org heading tags for a newly created
+/// issue heading.
+fn build_create_props_and_tags(
+    id: &str,
+    opts: &CreateOpts<'_>,
+    known_ids: &std::collections::HashSet<String>,
+) -> Result<(BTreeMap<String, String>, Vec<String>)> {
+    let mut props = BTreeMap::new();
+    props.insert("ID".into(), id.to_string());
+    props.insert("CREATED".into(), today_inactive_bracket());
+    if crate::props::get(&props, crate::props::DISCOVERED_FROM).is_none()
+        && let Some(body) = opts.body
+        && let Some(origin) = first_existing_id_link(body, known_ids)
+    {
+        crate::props::insert(&mut props, crate::props::DISCOVERED_FROM, origin);
+    }
+    let mut org_tags: Vec<String> = Vec::new();
+    if let Some(t) = opts.issue_type {
+        crate::props::insert(&mut props, crate::props::TYPE, t.into());
+        // Type is an Org tag when the character class allows it, so
+        // agenda tag search and C-c \ see `bug` / `feature` / `task`.
+        if t.chars().all(crate::model::is_org_tag_char)
+            && !t.is_empty()
+            && !org_tags.iter().any(|seen| seen == t)
+        {
+            org_tags.push(t.to_string());
+        }
+    }
+    if let Some(d) = opts.deadline {
+        validate_org_date(d)?;
+        props.insert("DEADLINE".into(), d.into());
+    }
+    if let Some(s) = opts.scheduled {
+        validate_org_date(s)?;
+        props.insert("SCHEDULED".into(), s.into());
+    }
+    // A tag Org can hold goes on the heading, where Org's own tag search
+    // and agenda read it. One Org would not accept, `needs-review` say,
+    // stays in the property so it survives instead of becoming title text.
+    if let Some(tags) = opts.tags {
+        let mut property_tags: Vec<String> = Vec::new();
+        for tag in tags.split([',', ':']).map(str::trim) {
+            if tag.is_empty() {
+                continue;
+            }
+            if tag.chars().all(crate::model::is_org_tag_char) {
+                if !org_tags.iter().any(|seen| seen == tag) {
+                    org_tags.push(tag.to_string());
+                }
+            } else if !property_tags.iter().any(|seen| seen == tag) {
+                property_tags.push(tag.to_string());
+            }
+        }
+        if !property_tags.is_empty() {
+            props.insert(crate::model::TAGS_PROPERTY.into(), property_tags.join(","));
+        }
+    }
+    if let Some(p) = opts.parent {
+        crate::props::insert(&mut props, crate::props::PARENT, p.into());
+    }
+    insert_create_files_and_effort(&mut props, opts.files, opts.effort);
+    Ok((props, org_tags))
+}
+
+fn insert_create_files_and_effort(
+    props: &mut BTreeMap<String, String>,
+    files: &[String],
+    effort: Option<&str>,
+) {
+    if !files.is_empty() {
+        let formatted = crate::props::format_files(files);
+        if !formatted.is_empty() {
+            crate::props::insert(props, crate::props::FILES, formatted);
+        }
+    }
+    if let Some(effort) = effort.map(str::trim).filter(|s| !s.is_empty()) {
+        crate::props::insert(props, crate::props::EFFORT, effort.to_string());
+    }
 }
 
 /// Every id a new heading must not take beyond its own file: each org id and
@@ -449,11 +481,17 @@ fn create_in_inbox(
             "\n:PROPERTIES:\n:ID:         {id}\n:CREATED:    {}\n",
             today_inactive_bracket()
         );
+        let files_val = (!opts.files.is_empty())
+            .then(|| crate::props::format_files(opts.files))
+            .filter(|s| !s.is_empty());
+        let effort_val = opts.effort.map(str::trim).filter(|s| !s.is_empty());
         for (key, value) in [
             ("TYPE", opts.issue_type),
             ("PARENT", opts.parent),
             ("DEADLINE", opts.deadline),
             ("SCHEDULED", opts.scheduled),
+            (crate::props::FILES, files_val.as_deref()),
+            (crate::props::EFFORT, effort_val),
         ] {
             if let Some(v) = value {
                 let _ = writeln!(entry, ":{key}:{}{v}", " ".repeat(11 - key.len()));
@@ -788,6 +826,39 @@ pub fn update_as(
     )
 }
 
+/// Fields and predicates for [`update_with_opts`] and [`update_as_with_opts`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UpdateOpts<'a> {
+    /// New TODO keyword.
+    pub state: Option<&'a str>,
+    /// New priority cookie.
+    pub priority: Option<char>,
+    /// Blocker id to add.
+    pub block: Option<&'a str>,
+    /// Blocker id to remove.
+    pub unblock: Option<&'a str>,
+    /// Last-seen state or generation predicate.
+    pub pred: UpdatePred<'a>,
+    /// Optional edge importance update.
+    pub weighting: Weighting<'a>,
+    /// Replace `:FILES:` when `Some`; an empty slice (or only blank tokens)
+    /// clears `:FILES:`.
+    pub files: Option<&'a [String]>,
+    /// Replace `:Effort:` when `Some`; an empty or whitespace-only string
+    /// clears `:Effort:`.
+    pub effort: Option<&'a str>,
+}
+
+/// Update an issue using [`UpdateOpts`] and the configured process identity.
+///
+/// # Errors
+///
+/// Same as [`update_weighted`].
+pub fn update_with_opts(layout: &Layout, id: &str, opts: UpdateOpts<'_>) -> Result<UpdateOutcome> {
+    let identity = crate::config::identity(layout);
+    update_as_with_opts(layout, id, &identity, opts)
+}
+
 /// [`update_as`] with a last-seen predicate.
 ///
 /// # Errors
@@ -805,6 +876,44 @@ pub fn update_as_pred(
     pred: UpdatePred<'_>,
     weighting: Weighting<'_>,
 ) -> Result<UpdateOutcome> {
+    update_as_with_opts(
+        layout,
+        id,
+        identity,
+        UpdateOpts {
+            state: new_state,
+            priority: new_priority,
+            block: block_add,
+            unblock: block_clear,
+            pred,
+            weighting,
+            files: None,
+            effort: None,
+        },
+    )
+}
+
+/// Update an issue with an explicit identity and [`UpdateOpts`].
+///
+/// # Errors
+///
+/// Same as [`update_as_pred`].
+pub fn update_as_with_opts(
+    layout: &Layout,
+    id: &str,
+    identity: &str,
+    opts: UpdateOpts<'_>,
+) -> Result<UpdateOutcome> {
+    let UpdateOpts {
+        state: new_state,
+        priority: new_priority,
+        block: block_add,
+        unblock: block_clear,
+        pred,
+        weighting,
+        files,
+        effort,
+    } = opts;
     let weight = validate_update_weighting(block_add, block_clear, weighting)?;
     let (_h0, path, project) =
         find_by_id(layout, id)?.ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
@@ -959,6 +1068,7 @@ pub fn update_as_pred(
             identity,
             &mut changed,
         )?;
+        apply_files_and_effort(h, files, effort, &mut changed);
 
         if changed.is_empty() {
             return Ok((None, Vec::new()));
@@ -1100,6 +1210,54 @@ fn apply_edge_edits(
         }
     }
     Ok(())
+}
+
+fn apply_files_and_effort(
+    heading: &mut crate::model::IssueHeading,
+    files: Option<&[String]>,
+    effort: Option<&str>,
+    changed: &mut Vec<String>,
+) {
+    if let Some(files) = files {
+        let formatted = crate::props::format_files(files);
+        let existing = heading.files();
+        let next = crate::props::parse_files(&formatted);
+        if existing != next
+            || (formatted.is_empty() && heading.properties.contains_key(crate::props::FILES))
+        {
+            if formatted.is_empty() {
+                crate::props::remove(&mut heading.properties, crate::props::FILES);
+                changed.push("files cleared".to_string());
+            } else {
+                crate::props::insert(
+                    &mut heading.properties,
+                    crate::props::FILES,
+                    formatted.clone(),
+                );
+                changed.push(format!("files -> {formatted}"));
+            }
+        }
+    }
+    if let Some(effort) = effort {
+        let trimmed = effort.trim();
+        let existing = heading.effort();
+        if trimmed.is_empty() {
+            if existing.is_some()
+                || heading.properties.contains_key(crate::props::EFFORT)
+                || heading.properties.contains_key("EFFORT")
+            {
+                crate::props::remove(&mut heading.properties, crate::props::EFFORT);
+                changed.push("effort cleared".to_string());
+            }
+        } else if existing != Some(trimmed) {
+            crate::props::insert(
+                &mut heading.properties,
+                crate::props::EFFORT,
+                trimmed.to_string(),
+            );
+            changed.push(format!("effort -> {trimmed}"));
+        }
+    }
 }
 
 /// Validate edge names, blocker tokens, and weights before mutating disk.
@@ -2436,6 +2594,11 @@ pub fn fold(layout: &Layout, inbox: &std::path::Path, project: &str) -> Result<S
         // A heading `create` wrote here keeps its id, parent, type and tags.
         let h = inbox_heading(&e.title, &e.body);
         let tags = h.tags.join(",");
+        let files = h
+            .props
+            .get(crate::props::FILES)
+            .map(|s| crate::props::parse_files(s))
+            .unwrap_or_default();
         let printed = create(
             layout,
             &project,
@@ -2454,6 +2617,8 @@ pub fn fold(layout: &Layout, inbox: &std::path::Path, project: &str) -> Result<S
                 deadline: h.props.get("DEADLINE").map(String::as_str),
                 scheduled: h.props.get("SCHEDULED").map(String::as_str),
                 tags: (!tags.is_empty()).then_some(tags.as_str()),
+                files: &files,
+                effort: crate::props::get(&h.props, crate::props::EFFORT),
                 ..CreateOpts::default()
             },
         );

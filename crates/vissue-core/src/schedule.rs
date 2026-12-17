@@ -1,0 +1,928 @@
+//! Wave and resource-conflict scheduling over open issues via [`wavesched`].
+//!
+//! Translates open issue headings into [`wavesched::WorkItem`] and
+//! [`wavesched::LiveHold`] records using `:BLOCKED_BY:` / `:BLOCKER:` edges,
+//! `:ORDERED:` sequential sibling dependencies, `:FILES:` and `:TARGET:`
+//! resource scopes, `:Effort:` weights, priority cookies, and active claims.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+
+use anyhow::anyhow;
+use serde::{Deserialize, Serialize};
+use wavesched::scope::ResourceScope;
+use wavesched::{LiveHold, UnscopedPolicy, WaveConfig, WorkItem, plan_waves};
+
+use crate::catalog::load_recs;
+use crate::config::Layout;
+use crate::error::Result;
+use crate::store::project_selected;
+use crate::views::IssueRec;
+
+/// Policy controlling how open issues without declared scopes are clustered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum UnscopedMode {
+    /// Report unscoped issues in [`ScheduleView::unscoped`] without forcing serialization.
+    #[default]
+    Warn,
+    /// Cluster all unscoped issues in a wave into one sequential shard.
+    Serialize,
+    /// Lock unscoped issues in a wave against every other issue in the same project.
+    ProjectLock,
+}
+
+impl UnscopedMode {
+    /// Parse a CLI or wire policy string (`warn`, `serialize`, or `project-lock`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `raw` is not one of `warn`, `serialize`, or `project-lock`.
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "warn" => Ok(Self::Warn),
+            "serialize" => Ok(Self::Serialize),
+            "project-lock" | "project_lock" => Ok(Self::ProjectLock),
+            other => Err(anyhow!(
+                "unknown unscoped policy {other:?}; allowed: warn, serialize, project-lock"
+            )
+            .into()),
+        }
+    }
+
+    fn to_wavesched(self) -> UnscopedPolicy {
+        match self {
+            Self::Warn => UnscopedPolicy::Warn,
+            Self::Serialize => UnscopedPolicy::Serialize,
+            Self::ProjectLock => UnscopedPolicy::ProjectLock,
+        }
+    }
+}
+
+/// Options controlling wave scheduling in [`plan_schedule`] and [`schedule_layout`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ScheduleOpts {
+    /// Restrict scheduling to this project name (case-insensitive) when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Maximum concurrent worker shards per wave (`0` is clamped to `1`).
+    pub workers: usize,
+    /// Group `:PARENT:` subtrees and siblings into shared conflict shards.
+    pub group_subtrees: bool,
+    /// Policy for open issues that declare neither `:FILES:` nor `:TARGET:`.
+    pub unscoped: UnscopedMode,
+    /// Fence pending work against `STARTED` issues and live `:CLAIMED_BY:` holds.
+    pub fence_active_claims: bool,
+}
+
+impl Default for ScheduleOpts {
+    fn default() -> Self {
+        Self {
+            project: None,
+            workers: 4,
+            group_subtrees: true,
+            unscoped: UnscopedMode::Warn,
+            fence_active_claims: true,
+        }
+    }
+}
+
+/// One conflict-free shard assigned to a single worker within a wave.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ScheduleShard {
+    /// Zero-based shard index inside its wave.
+    pub index: usize,
+    /// Ordered issue identifiers assigned to this shard.
+    pub issues: Vec<String>,
+    /// Sorted, deduplicated resource scopes owned by this shard.
+    pub scopes: Vec<String>,
+    /// Total effort weight across the issues in this shard.
+    pub weight: u64,
+    /// Whether this shard includes at least one CPM critical-path issue.
+    pub critical: bool,
+    /// Whether any issue in this shard has no declared scopes.
+    pub has_unscoped: bool,
+}
+
+/// One topological wave of conflict-free parallel shards.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ScheduleWave {
+    /// Zero-based topological wave index.
+    pub index: usize,
+    /// Shards that can execute concurrently in this wave.
+    pub shards: Vec<ScheduleShard>,
+    /// Sum of shard weights across this wave.
+    pub total_weight: u64,
+    /// Maximum weight of any single shard in this wave.
+    pub max_shard_weight: u64,
+}
+
+/// One pending issue fenced by an active claim or `STARTED` issue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ScheduleWait {
+    /// Fenced issue identifier.
+    pub issue: String,
+    /// Active holder names fencing this issue.
+    pub holders: Vec<String>,
+    /// Colliding resource scopes or blocking issue identifiers.
+    pub shared: Vec<String>,
+}
+
+/// Deterministic wave execution plan over open issues.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ScheduleView {
+    /// Total work across scheduled acyclic open issues.
+    pub total_work: u64,
+    /// Critical path span (longest chain weight).
+    pub makespan: u64,
+    /// Average parallelism ratio (`total_work / makespan`, `0.0` when empty).
+    pub work_span_ratio: f64,
+    /// Maximum number of items in any single topological wave.
+    pub max_parallelism: usize,
+    /// Canonical longest critical path from root to sink.
+    pub critical_path: Vec<String>,
+    /// Whether a dependency cycle was detected among scheduled issues.
+    pub has_cycle: bool,
+    /// Sorted identifiers of issues participating in or blocked by a cycle.
+    pub cycle_issues: Vec<String>,
+    /// Ordered execution waves of conflict-free shards.
+    pub waves: Vec<ScheduleWave>,
+    /// Pending issues fenced by active claims or `STARTED` holds.
+    pub waits: Vec<ScheduleWait>,
+    /// Scheduled issues that declared no `:FILES:` or `:TARGET:` scopes.
+    pub unscoped: Vec<String>,
+}
+
+/// Compute a deterministic wave execution schedule over `recs`.
+#[must_use]
+pub fn plan_schedule(recs: &[IssueRec], opts: &ScheduleOpts) -> ScheduleView {
+    let ordered_parents = collect_ordered_parents(recs);
+    let open: Vec<&IssueRec> = recs
+        .iter()
+        .filter(|rec| is_open(rec))
+        .filter(|rec| project_selected(&rec.project, opts.project.as_deref()))
+        .collect();
+
+    let open_ids: HashSet<&str> = open.iter().map(|rec| rec.heading.id.as_str()).collect();
+    let ordered_prev = build_ordered_predecessors(&open, &ordered_parents);
+
+    let mut items = Vec::with_capacity(open.len());
+    let mut live_holds = Vec::new();
+
+    for rec in &open {
+        let scopes = collect_scopes(rec);
+        if opts.fence_active_claims && is_active_hold(rec) {
+            live_holds.push(LiveHold {
+                id: rec.heading.id.clone(),
+                holder: hold_owner(rec),
+                scopes,
+            });
+            continue;
+        }
+        let deps = collect_deps(
+            rec,
+            &open_ids,
+            ordered_prev.get(rec.heading.id.as_str()).copied(),
+        );
+        items.push(WorkItem {
+            id: rec.heading.id.clone(),
+            title: rec.heading.title.clone(),
+            project: Some(rec.project.clone()),
+            parent: rec.heading.parent().map(str::to_string),
+            priority: priority_rank(rec.heading.priority),
+            weight: effort_weight(rec.heading.effort()),
+            deps,
+            scopes,
+            inferred_scopes: false,
+        });
+    }
+
+    let config = WaveConfig {
+        workers: opts.workers.max(1),
+        group_subtrees: opts.group_subtrees,
+        unscoped: opts.unscoped.to_wavesched(),
+    };
+    let plan = plan_waves(&items, &live_holds, &config);
+    map_wave_plan(plan)
+}
+
+/// Load a tracker corpus from `layout` and compute its wave execution schedule.
+///
+/// # Errors
+///
+/// Returns an error if a project directory cannot be listed or an `issues.org`
+/// file cannot be read or parsed.
+pub fn schedule_layout(layout: &Layout, opts: &ScheduleOpts) -> Result<ScheduleView> {
+    let recs = load_recs(layout)?;
+    Ok(plan_schedule(&recs, opts))
+}
+
+/// Render a [`ScheduleView`] as compact, aligned plain text.
+#[must_use]
+pub fn render_schedule(view: &ScheduleView) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "Schedule: total_work={} makespan={} work/span={:.2} max_parallelism={}",
+        view.total_work, view.makespan, view.work_span_ratio, view.max_parallelism
+    );
+    if view.has_cycle {
+        let _ = writeln!(
+            out,
+            "  warning: dependency cycle detected: {}",
+            view.cycle_issues.join(", ")
+        );
+    }
+    if !view.critical_path.is_empty() {
+        let _ = writeln!(out, "  critical path: {}", view.critical_path.join(" -> "));
+    }
+    if !view.waits.is_empty() {
+        let _ = writeln!(
+            out,
+            "  fenced ({} waiting on live holds):",
+            view.waits.len()
+        );
+        for wait in &view.waits {
+            let _ = writeln!(
+                out,
+                "    {:<20} holders=[{}] shared=[{}]",
+                wait.issue,
+                wait.holders.join(", "),
+                wait.shared.join(", ")
+            );
+        }
+    }
+    if !view.unscoped.is_empty() {
+        let _ = writeln!(
+            out,
+            "  unscoped ({}): {}",
+            view.unscoped.len(),
+            view.unscoped.join(", ")
+        );
+    }
+    if view.waves.is_empty() {
+        let _ = writeln!(out, "  (no schedulable open issues)");
+        return out;
+    }
+    for wave in &view.waves {
+        let _ = writeln!(
+            out,
+            "  Wave {} (shards={}, weight={}, max_shard={}):",
+            wave.index,
+            wave.shards.len(),
+            wave.total_weight,
+            wave.max_shard_weight
+        );
+        for shard in &wave.shards {
+            let mut badges = Vec::new();
+            if shard.critical {
+                badges.push("CRIT");
+            }
+            if shard.has_unscoped {
+                badges.push("UNSCOPED");
+            }
+            let badge_str = if badges.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", badges.join(","))
+            };
+            let scopes_str = if shard.scopes.is_empty() {
+                "-".to_string()
+            } else {
+                shard.scopes.join(", ")
+            };
+            let _ = writeln!(
+                out,
+                "    shard {:<2} weight={:<4}{}  issues=[{}]  scopes=[{}]",
+                shard.index,
+                shard.weight,
+                badge_str,
+                shard.issues.join(", "),
+                scopes_str
+            );
+        }
+    }
+    out
+}
+
+fn is_open(rec: &IssueRec) -> bool {
+    rec.heading.state != "DONE" && rec.heading.state != "CANCELLED"
+}
+
+fn is_ordered_parent(rec: &IssueRec) -> bool {
+    rec.heading.properties.get("ORDERED").is_some_and(|raw| {
+        let val = raw.trim();
+        val.eq_ignore_ascii_case("t")
+            || val.eq_ignore_ascii_case("true")
+            || val.eq_ignore_ascii_case("yes")
+    })
+}
+
+fn steps_out_of_order(rec: &IssueRec) -> bool {
+    crate::org::org_property_is_set(&rec.heading.properties, "NOBLOCKING")
+}
+
+fn collect_ordered_parents(recs: &[IssueRec]) -> HashSet<&str> {
+    recs.iter()
+        .filter(|rec| is_ordered_parent(rec))
+        .map(|rec| rec.heading.id.as_str())
+        .collect()
+}
+
+fn build_ordered_predecessors<'a>(
+    open: &[&'a IssueRec],
+    ordered_parents: &HashSet<&str>,
+) -> HashMap<&'a str, &'a str> {
+    if ordered_parents.is_empty() {
+        return HashMap::new();
+    }
+    let mut by_parent: HashMap<&'a str, Vec<(usize, &'a IssueRec)>> = HashMap::new();
+    for (idx, rec) in open.iter().enumerate() {
+        if steps_out_of_order(rec) {
+            continue;
+        }
+        if let Some(parent) = rec.heading.parent()
+            && ordered_parents.contains(parent)
+        {
+            by_parent.entry(parent).or_default().push((idx, *rec));
+        }
+    }
+    let mut prev_map = HashMap::new();
+    for mut kids in by_parent.into_values() {
+        kids.sort_by(|(ia, a), (ib, b)| {
+            a.path
+                .cmp(&b.path)
+                .then_with(|| a.heading.line_start.cmp(&b.heading.line_start))
+                .then_with(|| ia.cmp(ib))
+        });
+        for pair in kids.windows(2) {
+            let prev_id = pair[0].1.heading.id.as_str();
+            let cur_id = pair[1].1.heading.id.as_str();
+            if prev_id != cur_id {
+                prev_map.insert(cur_id, prev_id);
+            }
+        }
+    }
+    prev_map
+}
+
+fn collect_deps(
+    rec: &IssueRec,
+    open_ids: &HashSet<&str>,
+    ordered_prev: Option<&str>,
+) -> Vec<String> {
+    let mut deps = Vec::new();
+    for blocker in rec.heading.blocked_by() {
+        if open_ids.contains(blocker.as_str()) && !deps.iter().any(|seen| seen == &blocker) {
+            deps.push(blocker);
+        }
+    }
+    if let Some(prev) = ordered_prev
+        && open_ids.contains(prev)
+        && !deps.iter().any(|seen| seen == prev)
+    {
+        deps.push(prev.to_string());
+    }
+    deps
+}
+
+fn collect_scopes(rec: &IssueRec) -> Vec<ResourceScope> {
+    let mut tokens = rec.heading.files();
+    if let Some(target) = crate::props::get(&rec.heading.properties, crate::props::LAND_TARGET) {
+        for raw in target.split(|c: char| c.is_ascii_whitespace() || c == ',') {
+            let tok = raw.trim();
+            if tok.is_empty() {
+                continue;
+            }
+            let scoped = if tok.starts_with("target:") {
+                tok.to_string()
+            } else {
+                format!("target:{tok}")
+            };
+            if !tokens.iter().any(|seen| seen == &scoped) {
+                tokens.push(scoped);
+            }
+        }
+    }
+    tokens.iter().map(|s| ResourceScope::parse(s)).collect()
+}
+
+fn effort_weight(raw: Option<&str>) -> u64 {
+    let Some(hours) = raw.and_then(crate::analytics::parse_effort_hours) else {
+        return 1;
+    };
+    let rounded = hours.round();
+    if !rounded.is_finite() || rounded < 1.0 {
+        1
+    } else if rounded >= u64::MAX as f64 {
+        u64::MAX
+    } else {
+        rounded as u64
+    }
+}
+
+fn priority_rank(priority: char) -> u8 {
+    match priority.to_ascii_uppercase() {
+        'A' => 0,
+        'B' => 1,
+        'C' => 2,
+        _ => 3,
+    }
+}
+
+fn is_active_hold(rec: &IssueRec) -> bool {
+    rec.heading.state == "STARTED" || rec.heading.claimed_by().is_some()
+}
+
+fn hold_owner(rec: &IssueRec) -> String {
+    rec.heading
+        .claimed_by()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("active")
+        .to_string()
+}
+
+fn map_wave_plan(plan: wavesched::WavePlan) -> ScheduleView {
+    let waves = plan
+        .waves
+        .into_iter()
+        .map(|w| ScheduleWave {
+            index: w.index,
+            shards: w
+                .shards
+                .into_iter()
+                .map(|s| ScheduleShard {
+                    index: s.index,
+                    issues: s.items,
+                    scopes: s.scopes,
+                    weight: s.weight,
+                    critical: s.critical,
+                    has_unscoped: s.has_unscoped,
+                })
+                .collect(),
+            total_weight: w.total_weight,
+            max_shard_weight: w.max_shard_weight,
+        })
+        .collect();
+    let waits = plan
+        .waits
+        .into_iter()
+        .map(|w| ScheduleWait {
+            issue: w.item,
+            holders: w.holders,
+            shared: w.shared,
+        })
+        .collect();
+    ScheduleView {
+        total_work: plan.cpm.total_work,
+        makespan: plan.cpm.makespan,
+        work_span_ratio: plan.cpm.work_span_ratio,
+        max_parallelism: plan.cpm.max_parallelism,
+        critical_path: plan.cpm.critical_path,
+        has_cycle: plan.cpm.has_cycle,
+        cycle_issues: plan.cpm.cycle_nodes,
+        waves,
+        waits,
+        unscoped: plan.unscoped,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::CatalogService;
+    use crate::config::DEFAULT_PREFIX;
+    use crate::model::IssueHeading;
+    use crate::ops::{CreateOpts, UpdateOpts, create, update_with_opts};
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    struct RecSpec<'a> {
+        id: &'a str,
+        project: &'a str,
+        state: &'a str,
+        priority: char,
+        parent: Option<&'a str>,
+        blocked_by: Option<&'a str>,
+        files: Option<&'a str>,
+        target: Option<&'a str>,
+        effort: Option<&'a str>,
+        claimed_by: Option<&'a str>,
+        ordered: bool,
+        line_start: usize,
+    }
+
+    impl<'a> RecSpec<'a> {
+        fn new(id: &'a str) -> Self {
+            Self {
+                id,
+                project: "demo",
+                state: "TODO",
+                priority: 'B',
+                parent: None,
+                blocked_by: None,
+                files: None,
+                target: None,
+                effort: None,
+                claimed_by: None,
+                ordered: false,
+                line_start: 1,
+            }
+        }
+    }
+
+    fn make_rec(spec: RecSpec<'_>) -> IssueRec {
+        let mut properties = BTreeMap::new();
+        properties.insert("ID".into(), spec.id.into());
+        if let Some(parent) = spec.parent {
+            properties.insert(crate::props::PARENT.into(), parent.into());
+        }
+        if let Some(blocked) = spec.blocked_by {
+            properties.insert(crate::props::BLOCKED_BY.into(), blocked.into());
+        }
+        if let Some(files) = spec.files {
+            properties.insert(crate::props::FILES.into(), files.into());
+        }
+        if let Some(target) = spec.target {
+            properties.insert(crate::props::LAND_TARGET.into(), target.into());
+        }
+        if let Some(effort) = spec.effort {
+            properties.insert(crate::props::EFFORT.into(), effort.into());
+        }
+        if let Some(holder) = spec.claimed_by {
+            properties.insert(crate::props::CLAIMED_BY.into(), holder.into());
+        }
+        if spec.ordered {
+            properties.insert("ORDERED".into(), "t".into());
+        }
+        IssueRec {
+            project: spec.project.into(),
+            heading: IssueHeading {
+                id: spec.id.into(),
+                title: format!("Task {}", spec.id),
+                state: spec.state.into(),
+                priority: spec.priority,
+                properties,
+                org_tags: Vec::new(),
+                statistics: None,
+                property_order: vec!["ID".into()],
+                extra_drawers: Vec::new(),
+                body: String::new(),
+                logbook: Vec::new(),
+                line_start: spec.line_start,
+                line_end: spec.line_start + 5,
+            },
+            path: PathBuf::from(format!("{}/issues.org", spec.project)),
+            tag_settings: crate::org::TagSettings::default(),
+        }
+    }
+
+    #[test]
+    fn files_and_effort_create_update_and_clear_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path(), DEFAULT_PREFIX);
+        std::fs::create_dir_all(layout.projects_dir()).unwrap();
+
+        let files = vec!["crates/a/src/**,crates/b/lib.rs".to_string()];
+        let created = create(
+            &layout,
+            "demo",
+            "Scoped work",
+            CreateOpts {
+                quiet: true,
+                files: &files,
+                effort: Some("2h"),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let id = created.trim().to_string();
+
+        let recs = load_recs(&layout).unwrap();
+        let svc = CatalogService::from_recs(&recs);
+        let detail = svc.detail(&id).unwrap();
+        assert_eq!(detail.files, vec!["crates/a/src/**", "crates/b/lib.rs"]);
+        assert_eq!(detail.effort.as_deref(), Some("2h"));
+
+        let rows = svc.ready(Some("demo")).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].files, vec!["crates/a/src/**", "crates/b/lib.rs"]);
+        assert_eq!(rows[0].effort.as_deref(), Some("2h"));
+
+        let updated_files = vec!["crates/c/main.rs".to_string()];
+        let outcome = update_with_opts(
+            &layout,
+            &id,
+            UpdateOpts {
+                files: Some(&updated_files),
+                effort: Some("4h"),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(outcome.report.contains("files -> crates/c/main.rs"));
+        assert!(outcome.report.contains("effort -> 4h"));
+
+        let recs = load_recs(&layout).unwrap();
+        let detail = CatalogService::from_recs(&recs).detail(&id).unwrap();
+        assert_eq!(detail.files, vec!["crates/c/main.rs"]);
+        assert_eq!(detail.effort.as_deref(), Some("4h"));
+
+        let empty: Vec<String> = Vec::new();
+        let cleared = update_with_opts(
+            &layout,
+            &id,
+            UpdateOpts {
+                files: Some(&empty),
+                effort: Some(""),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(cleared.report.contains("files cleared"));
+        assert!(cleared.report.contains("effort cleared"));
+
+        let recs = load_recs(&layout).unwrap();
+        let svc = CatalogService::from_recs(&recs);
+        let detail = svc.detail(&id).unwrap();
+        assert!(detail.files.is_empty());
+        assert!(detail.effort.is_none());
+        let json = serde_json::to_value(&svc.ready(Some("demo")).unwrap()[0]).unwrap();
+        assert!(json.get("files").is_none(), "{json}");
+        assert!(json.get("effort").is_none(), "{json}");
+    }
+
+    #[test]
+    fn ordered_parent_synthesizes_sequential_sibling_waves() {
+        let mut parent = RecSpec::new("demo-epic");
+        parent.ordered = true;
+        parent.files = Some("docs/epic.org");
+        parent.line_start = 1;
+
+        let mut c1 = RecSpec::new("demo-c1");
+        c1.parent = Some("demo-epic");
+        c1.files = Some("src/a.rs");
+        c1.effort = Some("2h");
+        c1.line_start = 10;
+
+        let mut c2 = RecSpec::new("demo-c2");
+        c2.parent = Some("demo-epic");
+        c2.files = Some("src/b.rs");
+        c2.effort = Some("3h");
+        c2.line_start = 20;
+
+        let mut c3 = RecSpec::new("demo-c3");
+        c3.parent = Some("demo-epic");
+        c3.files = Some("src/c.rs");
+        c3.effort = Some("1h");
+        c3.line_start = 30;
+
+        let recs = vec![make_rec(parent), make_rec(c1), make_rec(c2), make_rec(c3)];
+        let view = plan_schedule(
+            &recs,
+            &ScheduleOpts {
+                group_subtrees: false,
+                ..Default::default()
+            },
+        );
+        assert!(!view.has_cycle);
+        assert_eq!(view.waves.len(), 3);
+        let wave_issues: Vec<Vec<String>> = view
+            .waves
+            .iter()
+            .map(|w| {
+                w.shards
+                    .iter()
+                    .flat_map(|s| s.issues.iter().cloned())
+                    .collect()
+            })
+            .collect();
+        assert!(wave_issues[0].contains(&"demo-c1".to_string()));
+        assert_eq!(wave_issues[1], vec!["demo-c2".to_string()]);
+        assert_eq!(wave_issues[2], vec!["demo-c3".to_string()]);
+        assert_eq!(view.critical_path, vec!["demo-c1", "demo-c2", "demo-c3"]);
+        assert_eq!(view.makespan, 6);
+    }
+
+    #[test]
+    fn subtree_grouping_clusters_parent_and_siblings_into_one_shard() {
+        let mut p = RecSpec::new("demo-parent");
+        p.files = Some("src/p.rs");
+        let mut a = RecSpec::new("demo-a");
+        a.parent = Some("demo-parent");
+        a.files = Some("src/a.rs");
+        let mut b = RecSpec::new("demo-b");
+        b.parent = Some("demo-parent");
+        b.files = Some("src/b.rs");
+        let mut other = RecSpec::new("demo-other");
+        other.files = Some("src/other.rs");
+
+        let recs = vec![make_rec(p), make_rec(a), make_rec(b), make_rec(other)];
+        let grouped = plan_schedule(&recs, &ScheduleOpts::default());
+        assert_eq!(grouped.waves.len(), 1);
+        assert_eq!(grouped.waves[0].shards.len(), 2);
+        assert!(
+            grouped.waves[0]
+                .shards
+                .iter()
+                .any(|s| s.issues.len() == 3 && s.issues.contains(&"demo-a".to_string()))
+        );
+
+        let ungrouped = plan_schedule(
+            &recs,
+            &ScheduleOpts {
+                group_subtrees: false,
+                ..Default::default()
+            },
+        );
+        assert_eq!(ungrouped.waves.len(), 1);
+        assert_eq!(ungrouped.waves[0].shards.len(), 4);
+    }
+
+    #[test]
+    fn live_hold_fencing_blocks_colliding_scopes_and_dependents() {
+        let mut held = RecSpec::new("demo-held");
+        held.state = "STARTED";
+        held.claimed_by = Some("seat-1");
+        held.files = Some("crates/core/src/**");
+        held.target = Some("gpu");
+
+        let mut scope_hit = RecSpec::new("demo-scope-hit");
+        scope_hit.files = Some("crates/core/src/lib.rs");
+
+        let mut target_hit = RecSpec::new("demo-target-hit");
+        target_hit.target = Some("gpu");
+
+        let mut dep_hit = RecSpec::new("demo-dep-hit");
+        dep_hit.blocked_by = Some("demo-held");
+        dep_hit.files = Some("crates/other/src/a.rs");
+
+        let mut free = RecSpec::new("demo-free");
+        free.files = Some("crates/free/src/a.rs");
+
+        let recs = vec![
+            make_rec(held),
+            make_rec(scope_hit),
+            make_rec(target_hit),
+            make_rec(dep_hit),
+            make_rec(free),
+        ];
+
+        let fenced = plan_schedule(&recs, &ScheduleOpts::default());
+        let wait_ids: Vec<&str> = fenced.waits.iter().map(|w| w.issue.as_str()).collect();
+        assert_eq!(
+            wait_ids,
+            vec!["demo-dep-hit", "demo-scope-hit", "demo-target-hit"]
+        );
+        assert!(
+            fenced
+                .waits
+                .iter()
+                .all(|w| w.holders == vec!["seat-1".to_string()])
+        );
+        assert_eq!(fenced.waves.len(), 1);
+        assert_eq!(fenced.waves[0].shards[0].issues, vec!["demo-free"]);
+
+        let unfenced = plan_schedule(
+            &recs,
+            &ScheduleOpts {
+                fence_active_claims: false,
+                ..Default::default()
+            },
+        );
+        assert!(unfenced.waits.is_empty());
+        assert!(!unfenced.waves.is_empty());
+    }
+
+    #[test]
+    fn unscoped_policies_warn_serialize_and_project_lock() {
+        let mut u1 = RecSpec::new("alpha-u1");
+        u1.project = "alpha";
+        let mut u2 = RecSpec::new("beta-u2");
+        u2.project = "beta";
+        let mut s1 = RecSpec::new("alpha-s1");
+        s1.project = "alpha";
+        s1.files = Some("alpha/a.rs");
+        let mut s2 = RecSpec::new("gamma-s2");
+        s2.project = "gamma";
+        s2.files = Some("gamma/b.rs");
+
+        let recs = vec![make_rec(u1), make_rec(u2), make_rec(s1), make_rec(s2)];
+
+        let warn = plan_schedule(
+            &recs,
+            &ScheduleOpts {
+                workers: 8,
+                unscoped: UnscopedMode::Warn,
+                ..Default::default()
+            },
+        );
+        assert_eq!(warn.unscoped, vec!["alpha-u1", "beta-u2"]);
+        assert_eq!(warn.waves[0].shards.len(), 4);
+
+        let serialized = plan_schedule(
+            &recs,
+            &ScheduleOpts {
+                workers: 8,
+                unscoped: UnscopedMode::Serialize,
+                ..Default::default()
+            },
+        );
+        assert_eq!(serialized.waves[0].shards.len(), 3);
+        assert!(
+            serialized.waves[0]
+                .shards
+                .iter()
+                .any(|s| s.issues == vec!["alpha-u1", "beta-u2"] && s.has_unscoped)
+        );
+
+        let project_lock = plan_schedule(
+            &recs,
+            &ScheduleOpts {
+                workers: 8,
+                unscoped: UnscopedMode::ProjectLock,
+                ..Default::default()
+            },
+        );
+        assert_eq!(project_lock.waves[0].shards.len(), 3);
+        assert!(
+            project_lock.waves[0]
+                .shards
+                .iter()
+                .any(|s| s.issues == vec!["alpha-s1", "alpha-u1"])
+        );
+    }
+
+    #[test]
+    fn cycle_safety_reports_cycle_issues_without_panicking() {
+        let mut a = RecSpec::new("demo-a");
+        a.blocked_by = Some("demo-b");
+        a.files = Some("src/a.rs");
+        let mut b = RecSpec::new("demo-b");
+        b.blocked_by = Some("demo-a");
+        b.files = Some("src/b.rs");
+        let mut done = RecSpec::new("demo-done");
+        done.state = "DONE";
+
+        let recs = vec![make_rec(a), make_rec(b), make_rec(done)];
+        let view = plan_schedule(&recs, &ScheduleOpts::default());
+        assert!(view.has_cycle);
+        assert_eq!(view.cycle_issues, vec!["demo-a", "demo-b"]);
+        let text = render_schedule(&view);
+        assert!(
+            text.contains("warning: dependency cycle detected"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn schedule_layout_loads_project_and_filters_case_insensitively() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path(), DEFAULT_PREFIX);
+        std::fs::create_dir_all(layout.projects_dir()).unwrap();
+        let f1 = vec!["src/a.rs".to_string()];
+        let f2 = vec!["src/b.rs".to_string()];
+        create(
+            &layout,
+            "alpha",
+            "First",
+            CreateOpts {
+                files: &f1,
+                effort: Some("3h"),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        create(
+            &layout,
+            "beta",
+            "Second",
+            CreateOpts {
+                files: &f2,
+                effort: Some("5h"),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let view = schedule_layout(
+            &layout,
+            &ScheduleOpts {
+                project: Some("ALPHA".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(view.total_work, 3);
+        assert_eq!(view.makespan, 3);
+        assert_eq!(view.waves.len(), 1);
+        assert_eq!(view.waves[0].shards.len(), 1);
+    }
+}

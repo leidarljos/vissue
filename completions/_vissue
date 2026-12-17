@@ -47,6 +47,8 @@ _arguments "${_arguments_options[@]}" : \
 '(--body-file)--body=[Body text written under the heading]:BODY:_default' \
 '--body-file=[Read the body from a file; \`-\` reads stdin]:BODY_FILE:_default' \
 '--scope=[Encryption scope name when \`--encrypt\` is set]:SCOPE:_default' \
+'*--files=[Resource file or glob scopes written to \`\:FILES\:\`; repeat or separate with commas]:FILES:_default' \
+'--effort=[Org effort estimate written to \`\:Effort\:\` (e.g. \`2\:30\`, \`4h\`, \`1.5d\`)]:EFFORT:_default' \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '-q[Print only the new id]' \
@@ -126,6 +128,8 @@ _arguments "${_arguments_options[@]}" : \
 '*--untag=[Remove a tag; repeat it, or give several with commas]:UNTAG:_default' \
 '--if-state=[Refuse unless the heading is still this state]:IF_STATE:_default' \
 '--if-gen=[Refuse unless the corpus generation is still this value]:IF_GEN:_default' \
+'*--files=[Replace \`\:FILES\:\` resource scopes; repeat or separate with commas (empty clears)]:FILES:_default' \
+'--effort=[Set \`\:Effort\:\` estimate (empty clears)]:EFFORT:_default' \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
@@ -973,6 +977,24 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help]' \
 && ret=0
 ;;
+(schedule)
+_arguments "${_arguments_options[@]}" : \
+'-p+[Only this project; every visible project when omitted]:PROJECT:_default' \
+'--project=[Only this project; every visible project when omitted]:PROJECT:_default' \
+'-w+[Maximum concurrent worker shards per wave]:WORKERS:_default' \
+'--workers=[Maximum concurrent worker shards per wave]:WORKERS:_default' \
+'--unscoped=[Policy for issues without \`\:FILES\:\` or \`\:TARGET\:\` scopes]:UNSCOPED:(warn serialize project-lock)' \
+'--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
+'--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
+'--no-group-subtrees[Do not group \`\:PARENT\:\` subtrees into shared shards]' \
+'--no-fence-active[Do not fence pending work against active claims or STARTED issues]' \
+'--json[Machine-readable JSON schedule]' \
+'--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
+'--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
 (metrics)
 _arguments "${_arguments_options[@]}" : \
 '-p+[Only this project; every visible project when omitted]:PROJECT:_default' \
@@ -1516,6 +1538,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(schedule)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (metrics)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -1661,6 +1687,7 @@ _vissue_commands() {
 'man:Write the roff manual page to stdout' \
 'keys:Print the HUD key catalog, or check a keys.toml overlay' \
 'bottlenecks:Graph bottlenecks over open blockers\: CPM critical path, Brandes betweenness centrality, and Tarjan articulation points' \
+'schedule:Wave and resource-conflict execution plan over open issues' \
 'metrics:Kanban and Little'\''s Law flow metrics\: cycle/lead time quantiles, rolling throughput, and WIP aging' \
 'query:Composable boolean query DSL over issues (AND/OR/NOT, parentheses, state\:, priority\:, tag\:, project\:, claimed\:, blocked\:, has\:, age\:)' \
 'init:Initialize an in-repo tracker under \`.ljos/tickets\` (or \`--dir\`) with append-only per-issue ledger mode and optional age encryption recipients' \
@@ -1850,6 +1877,7 @@ _vissue__subcmd__help_commands() {
 'man:Write the roff manual page to stdout' \
 'keys:Print the HUD key catalog, or check a keys.toml overlay' \
 'bottlenecks:Graph bottlenecks over open blockers\: CPM critical path, Brandes betweenness centrality, and Tarjan articulation points' \
+'schedule:Wave and resource-conflict execution plan over open issues' \
 'metrics:Kanban and Little'\''s Law flow metrics\: cycle/lead time quantiles, rolling throughput, and WIP aging' \
 'query:Composable boolean query DSL over issues (AND/OR/NOT, parentheses, state\:, priority\:, tag\:, project\:, claimed\:, blocked\:, has\:, age\:)' \
 'init:Initialize an in-repo tracker under \`.ljos/tickets\` (or \`--dir\`) with append-only per-issue ledger mode and optional age encryption recipients' \
@@ -2119,6 +2147,11 @@ _vissue__subcmd__help__subcmd__roadmap_commands() {
 _vissue__subcmd__help__subcmd__satchel_commands() {
     local commands; commands=()
     _describe -t commands 'vissue help satchel commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__help__subcmd__schedule_commands] )) ||
+_vissue__subcmd__help__subcmd__schedule_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue help schedule commands' commands "$@"
 }
 (( $+functions[_vissue__subcmd__help__subcmd__seal_commands] )) ||
 _vissue__subcmd__help__subcmd__seal_commands() {
@@ -2407,6 +2440,11 @@ _vissue__subcmd__roadmap_commands() {
 _vissue__subcmd__satchel_commands() {
     local commands; commands=()
     _describe -t commands 'vissue satchel commands' commands "$@"
+}
+(( $+functions[_vissue__subcmd__schedule_commands] )) ||
+_vissue__subcmd__schedule_commands() {
+    local commands; commands=()
+    _describe -t commands 'vissue schedule commands' commands "$@"
 }
 (( $+functions[_vissue__subcmd__seal_commands] )) ||
 _vissue__subcmd__seal_commands() {

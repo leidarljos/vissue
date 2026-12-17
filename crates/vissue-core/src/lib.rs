@@ -32,6 +32,7 @@ pub mod related;
 pub mod report;
 pub mod router;
 pub mod satchel;
+pub mod schedule;
 pub mod sealed;
 pub mod store;
 pub mod surface;
@@ -58,6 +59,6 @@ pub use config::{
 };
 pub use error::{Error, Result};
 pub use model::{IssueHeading, LogEntry, READY_STATES, TODO_HEADER, TODO_KEYWORDS};
-pub use ops::{CreateOpts, RejectOpts, UpdatePred, Weighting};
+pub use ops::{CreateOpts, RejectOpts, UpdateOpts, UpdatePred, Weighting};
 pub use router::{ProjectRef, RouteHit, Router};
 pub use store::IssueDoc;

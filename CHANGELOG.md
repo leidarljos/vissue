@@ -6,6 +6,13 @@ All notable changes to vissue are recorded here. The format follows
 
 <!-- towncrier release notes start -->
 
+## [0.28.0](https://github.com/leidarljos/vissue/releases/tag/v0.28.0) - 2026-12-17
+
+### Added
+
+- Promote `:FILES:` and `:Effort:` drawer properties to first-class fields on `IssueRow`, `IssueDetail`, `CreateOpts`, `UpdateOpts`, CLI (`vissue create/update --files --effort`), and MCP (`vissue_create`/`vissue_update`).
+- Add `vissue_core::schedule` backed by `wavesched`, exposing `vissue schedule` CLI and `vissue_schedule` / `vissue_bottlenecks` MCP tools with live-claim fencing (`waits`), subtree clustering (`--group-subtrees`), `:ORDERED:` edge enforcement, CPM criticality ranking, LPT worker sharding, and explicit unscoped policies (`warn`, `serialize`, `project-lock`).
+
 ## [0.27.3](https://github.com/leidarljos/vissue/releases/tag/v0.27.3) - 2026-12-16
 
 ### Changed
