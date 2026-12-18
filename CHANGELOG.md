@@ -6,6 +6,15 @@ All notable changes to vissue are recorded here. The format follows
 
 <!-- towncrier release notes start -->
 
+## [0.28.2](https://github.com/leidarljos/vissue/releases/tag/v0.28.2) - 2026-12-17
+
+### Developer
+
+- The lock file names the 0.28.1 crates, and cargo deny accepts the
+  wavesched git source.
+  The manual page names 0.28.1.
+
+
 ## [0.28.1](https://github.com/leidarljos/vissue/releases/tag/v0.28.1) - 2026-12-17
 
 ### Fixed
