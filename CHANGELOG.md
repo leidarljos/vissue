@@ -6,6 +6,16 @@ All notable changes to vissue are recorded here. The format follows
 
 <!-- towncrier release notes start -->
 
+## [0.28.3](https://github.com/leidarljos/vissue/releases/tag/v0.28.3) - 2026-12-18
+
+### Changed
+
+- `list -p` and `schedule -p` read the named project instead of the whole
+  tracker. `schedule -p` and `schedule_layout` still honor a cross-project
+  `:ORDERED: t` parent. Project discovery skips `<project>/issues/` shard
+  directories. Scheduling uses wavesched 0.1.2.
+
+
 ## [0.28.2](https://github.com/leidarljos/vissue/releases/tag/v0.28.2) - 2026-12-17
 
 ### Developer
