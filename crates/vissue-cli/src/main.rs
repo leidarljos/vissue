@@ -3223,7 +3223,11 @@ fn filtered_routed(
     let mut rows: Vec<(vissue_core::views::IssueRow, String)> = Vec::new();
     if let Some(p) = project {
         let pref = router.route(p);
-        let recs = vissue_core::catalog::load_recs(&pref.layout)?;
+        let recs = if !ready_only && !json {
+            vissue_core::catalog::load_recs_for_project(&pref.layout, &pref.dir)?
+        } else {
+            vissue_core::catalog::load_recs(&pref.layout)?
+        };
         let by_id = vissue_core::catalog::index_by_id(&recs);
         let svc = vissue_core::catalog::CatalogService::from_recs_indexed(&recs, &by_id);
         collect_filtered_rows(&svc, &pref.dir, state, ready_only, filter, json, &mut rows)?;
@@ -3279,11 +3283,10 @@ fn collect_visible_recs(
 ) -> Result<Vec<vissue_core::views::IssueRec>> {
     if let Some(p) = project {
         let pref = router.route(p);
-        let recs = vissue_core::catalog::load_recs(&pref.layout)?;
-        return Ok(recs
-            .into_iter()
-            .filter(|rec| rec.project.eq_ignore_ascii_case(&pref.dir))
-            .collect());
+        return Ok(vissue_core::catalog::load_recs_for_project(
+            &pref.layout,
+            &pref.dir,
+        )?);
     }
     let mut out = Vec::new();
     let mut seen_ids = std::collections::HashSet::new();
@@ -3318,16 +3321,27 @@ fn run_schedule(
     fence_active_claims: bool,
     json: bool,
 ) -> Result<()> {
-    let recs = collect_visible_recs(router, project)?;
-    let resolved_project = project.map(|p| router.route(p).dir);
-    let opts = vissue_core::schedule::ScheduleOpts {
-        project: resolved_project,
-        workers,
-        group_subtrees,
-        unscoped,
-        fence_active_claims,
+    let view = if let Some(p) = project {
+        let pref = router.route(p);
+        let opts = vissue_core::schedule::ScheduleOpts {
+            project: Some(pref.dir),
+            workers,
+            group_subtrees,
+            unscoped,
+            fence_active_claims,
+        };
+        vissue_core::schedule::schedule_layout(&pref.layout, &opts)?
+    } else {
+        let recs = collect_visible_recs(router, None)?;
+        let opts = vissue_core::schedule::ScheduleOpts {
+            project: None,
+            workers,
+            group_subtrees,
+            unscoped,
+            fence_active_claims,
+        };
+        vissue_core::schedule::plan_schedule(&recs, &opts)
     };
-    let view = vissue_core::schedule::plan_schedule(&recs, &opts);
     if json {
         emitln!("{}", serde_json::to_string_pretty(&view)?);
     } else {

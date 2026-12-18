@@ -115,35 +115,59 @@ impl CatalogSnapshot {
 /// Returns an error if a project directory cannot be listed or an
 /// `issues.org` cannot be read or parsed.
 pub fn load_recs(layout: &Layout) -> Result<Vec<IssueRec>> {
+    load_recs_from_projects(layout, list_projects(layout)?)
+}
+
+/// Snapshot every heading in projects matching `project` (case-insensitively),
+/// avoiding directory walks and cache reads over unrelated projects.
+///
+/// # Errors
+///
+/// Returns an error if the projects directory cannot be read or a matching
+/// `issues.org` cannot be parsed.
+pub fn load_recs_for_project(layout: &Layout, project: &str) -> Result<Vec<IssueRec>> {
+    let projects = crate::store::list_projects_matching(layout, project)?;
+    load_recs_from_projects(layout, projects)
+}
+
+fn load_recs_from_projects(layout: &Layout, projects: Vec<String>) -> Result<Vec<IssueRec>> {
+    use rayon::prelude::*;
+    if projects.is_empty() {
+        return Ok(Vec::new());
+    }
+    let setup_files = crate::org::setup_file_cache();
+    let parse_one = |project: String| -> Result<Vec<IssueRec>> {
+        crate::org::with_setup_file_cache(&setup_files, || {
+            let path = layout.project_issues_path(&project);
+            let doc = IssueDoc::parse_file(&project, &path)?;
+            let tag_settings = doc.tag_settings.clone();
+            let files: Vec<std::path::PathBuf> = doc
+                .headings
+                .iter()
+                .map(|heading| doc.heading_path(&heading.id).to_path_buf())
+                .collect();
+            Ok(doc
+                .headings
+                .into_iter()
+                .zip(files)
+                .map(|(heading, file)| IssueRec {
+                    project: project.clone(),
+                    heading,
+                    path: file,
+                    tag_settings: tag_settings.clone(),
+                })
+                .collect())
+        })
+    };
+    if projects.len() == 1 {
+        let project = projects.into_iter().next().expect("non-empty projects");
+        return parse_one(project);
+    }
     // See `store::load_all`: one file per project, nothing shared, and the
     // collect keeps project order.
-    use rayon::prelude::*;
-    let setup_files = crate::org::setup_file_cache();
-    let per_project: Vec<Vec<IssueRec>> = list_projects(layout)?
+    let per_project: Vec<Vec<IssueRec>> = projects
         .into_par_iter()
-        .map(|project| {
-            crate::org::with_setup_file_cache(&setup_files, || {
-                let path = layout.project_issues_path(&project);
-                let doc = IssueDoc::parse_file(&project, &path)?;
-                let tag_settings = doc.tag_settings.clone();
-                let files: Vec<std::path::PathBuf> = doc
-                    .headings
-                    .iter()
-                    .map(|heading| doc.heading_path(&heading.id).to_path_buf())
-                    .collect();
-                Ok(doc
-                    .headings
-                    .into_iter()
-                    .zip(files)
-                    .map(|(heading, file)| IssueRec {
-                        project: project.clone(),
-                        heading,
-                        path: file,
-                        tag_settings: tag_settings.clone(),
-                    })
-                    .collect())
-            })
-        })
+        .map(parse_one)
         .collect::<Result<Vec<_>>>()?;
     Ok(per_project.into_iter().flatten().collect())
 }
@@ -1862,5 +1886,114 @@ mod shared_corpus_tests {
             "acme-1a2b"
         );
         assert_eq!(snapshot.into_records().len(), 1);
+    }
+
+    #[test]
+    fn load_recs_for_project_scopes_top_level_and_nested_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path(), "Software");
+        let acme = dir.path().join("Software/acme/issues.org");
+        let beta = dir.path().join("Software/beta/issues.org");
+        let nested = dir.path().join("Software/group/sub/issues.org");
+        let bogus_ledger = dir.path().join("Software/acme/issues/issues.org");
+        for p in [&acme, &beta, &nested, &bogus_ledger] {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        }
+        std::fs::write(
+            &acme,
+            "#+VISSUE: 1\n#+TODO: TODO | DONE\n\n* TODO Alpha\n:PROPERTIES:\n:ID: acme-1111\n:END:\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &beta,
+            "#+VISSUE: 1\n#+TODO: TODO | DONE\n\n* TODO Beta\n:PROPERTIES:\n:ID: beta-2222\n:END:\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &nested,
+            "#+VISSUE: 1\n#+TODO: TODO | DONE\n\n* TODO Nested\n:PROPERTIES:\n:ID: group/sub-3333\n:END:\n",
+        )
+        .unwrap();
+        // A stray issues.org inside acme/issues/ must not be discovered as a nested project.
+        std::fs::write(
+            &bogus_ledger,
+            "#+VISSUE: 1\n#+TODO: TODO | DONE\n\n* TODO Bogus\n:PROPERTIES:\n:ID: bogus-4444\n:END:\n",
+        )
+        .unwrap();
+
+        let acme_recs = load_recs_for_project(&layout, "ACME").unwrap();
+        assert_eq!(acme_recs.len(), 1);
+        assert_eq!(acme_recs[0].heading.id, "acme-1111");
+
+        let nested_recs = load_recs_for_project(&layout, "Group/SUB").unwrap();
+        assert_eq!(nested_recs.len(), 1);
+        assert_eq!(nested_recs[0].heading.id, "group/sub-3333");
+
+        assert!(
+            load_recs_for_project(&layout, "missing")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            load_recs_for_project(&layout, "acme/issues")
+                .unwrap()
+                .is_empty()
+        );
+
+        let all_projects = crate::store::list_projects(&layout).unwrap();
+        assert_eq!(all_projects, vec!["acme", "beta", "group/sub"]);
+    }
+
+    #[test]
+    fn list_projects_matching_preserves_case_sensitive_issues_skip_and_symlink_shadowing() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path(), "Software");
+        let acme = dir.path().join("Software/acme/issues.org");
+        let upper_issues = dir.path().join("Software/acme/Issues/issues.org");
+        let nested_brio = dir.path().join("Software/Infra/brio/issues.org");
+        for p in [&acme, &upper_issues, &nested_brio] {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        }
+        std::fs::write(
+            &acme,
+            "#+VISSUE: 1\n#+TODO: TODO | DONE\n\n* TODO Root\n:PROPERTIES:\n:ID: acme-1111\n:END:\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &upper_issues,
+            "#+VISSUE: 1\n#+TODO: TODO | DONE\n\n* TODO Upper\n:PROPERTIES:\n:ID: acme/Issues-2222\n:END:\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &nested_brio,
+            "#+VISSUE: 1\n#+TODO: TODO | DONE\n\n* TODO Brio\n:PROPERTIES:\n:ID: brio-3333\n:END:\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            dir.path().join("Software/Infra/brio"),
+            dir.path().join("Software/brio"),
+        )
+        .unwrap();
+
+        let all = crate::store::list_projects(&layout).unwrap();
+        assert!(all.contains(&"acme/Issues".to_string()), "{all:?}");
+        assert_eq!(
+            crate::store::list_projects_matching(&layout, "acme/Issues").unwrap(),
+            vec!["acme/Issues"]
+        );
+        #[cfg(unix)]
+        {
+            assert!(!all.contains(&"Infra/brio".to_string()), "{all:?}");
+            assert!(
+                crate::store::list_projects_matching(&layout, "Infra/brio")
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                crate::store::list_projects_matching(&layout, "brio").unwrap(),
+                vec!["brio"]
+            );
+        }
     }
 }

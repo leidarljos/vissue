@@ -1423,11 +1423,14 @@ pub fn list_projects(layout: &Layout) -> Result<Vec<String>> {
             continue;
         }
         let file = path.join("issues.org");
-        if let Some(key) = file_key(&file) {
+        let has_board = if let Some(key) = file_key(&file) {
             projects.push(name.to_string());
             held.insert(key);
-        }
-        parents.push((name.to_string(), path));
+            true
+        } else {
+            false
+        };
+        parents.push((name.to_string(), path, has_board));
     }
     // One level down: prefix/A/B/issues.org is the project A/B, whose ids
     // are A/B-{suffix}, when the file is stamped as a tracker. Every read
@@ -1435,7 +1438,7 @@ pub fn list_projects(layout: &Layout) -> Result<Vec<String>> {
     // fail ready and list for every seat. A file already listed at the top,
     // through a symlink such as prefix/B -> A/B, is that project and not a
     // second one. Deeper trees are notes, not trackers.
-    let scan_parent = |(name, path): (String, PathBuf)| -> Vec<(String, FileKey)> {
+    let scan_parent = |(name, path, has_board): (String, PathBuf, bool)| -> Vec<(String, FileKey)> {
         let Ok(inner) = fs::read_dir(&path) else {
             return Vec::new();
         };
@@ -1445,7 +1448,7 @@ pub fn list_projects(layout: &Layout) -> Result<Vec<String>> {
             let Some(sub_name) = sub_fname.to_str() else {
                 continue;
             };
-            if sub_name.starts_with('.') {
+            if sub_name.starts_with('.') || (has_board && sub_name == "issues") {
                 continue;
             }
             let sub_path = sub.path();
@@ -1471,6 +1474,122 @@ pub fn list_projects(layout: &Layout) -> Result<Vec<String>> {
         }
     }
     projects.sort();
+    Ok(projects)
+}
+
+/// Project directories matching `project` (case-insensitively) without
+/// walking unrelated projects in the tracker.
+///
+/// Matches top-level `prefix/<name>/issues.org` when `project` has no `/`,
+/// or nested `prefix/<parent>/<sub>/issues.org` (requiring `#+VISSUE:`) when
+/// `project` has one `/`.
+///
+/// # Errors
+///
+/// Returns an error if the projects directory exists but cannot be read.
+pub fn list_projects_matching(layout: &Layout, project: &str) -> Result<Vec<String>> {
+    let dir = layout.projects_dir();
+    let read = match fs::read_dir(&dir) {
+        Ok(read) => read,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(anyhow!("read dir {}: {err}", dir.display()).into()),
+    };
+
+    let mut projects = Vec::new();
+    let mut held = std::collections::HashSet::new();
+
+    if let Some((want_parent, want_sub)) = project.split_once('/') {
+        if want_parent.is_empty()
+            || want_sub.is_empty()
+            || want_sub.contains('/')
+            || want_parent.starts_with('.')
+            || want_sub.starts_with('.')
+        {
+            return Ok(Vec::new());
+        }
+        let mut matches = Vec::new();
+        for entry in read {
+            let entry = entry?;
+            let fname = entry.file_name();
+            let Some(name) = fname.to_str() else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            if !entry_is_dir(&entry, &path) {
+                continue;
+            }
+            let top_key = file_key(&path.join("issues.org"));
+            let has_board = if let Some(key) = top_key {
+                held.insert(key);
+                true
+            } else {
+                false
+            };
+            if !name.eq_ignore_ascii_case(want_parent) {
+                continue;
+            }
+            let Ok(inner) = fs::read_dir(&path) else {
+                continue;
+            };
+            for sub in inner.flatten() {
+                let sub_fname = sub.file_name();
+                let Some(sub_name) = sub_fname.to_str() else {
+                    continue;
+                };
+                if sub_name.starts_with('.')
+                    || (has_board && sub_name == "issues")
+                    || !sub_name.eq_ignore_ascii_case(want_sub)
+                {
+                    continue;
+                }
+                let sub_path = sub.path();
+                if !entry_is_dir(&sub, &sub_path) {
+                    continue;
+                }
+                if let Some(key) = stamped_tracker_key(&sub_path.join("issues.org")) {
+                    matches.push((format!("{name}/{sub_name}"), key));
+                }
+            }
+        }
+        matches.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, key) in matches {
+            if held.insert(key) {
+                projects.push(name);
+            }
+        }
+        return Ok(projects);
+    }
+
+    if project.is_empty() || project.starts_with('.') {
+        return Ok(Vec::new());
+    }
+    let mut matches = Vec::new();
+    for entry in read {
+        let entry = entry?;
+        let fname = entry.file_name();
+        let Some(name) = fname.to_str() else {
+            continue;
+        };
+        if name.starts_with('.') || !name.eq_ignore_ascii_case(project) {
+            continue;
+        }
+        let path = entry.path();
+        if !entry_is_dir(&entry, &path) {
+            continue;
+        }
+        if let Some(key) = file_key(&path.join("issues.org")) {
+            matches.push((name.to_string(), key));
+        }
+    }
+    matches.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, key) in matches {
+        if held.insert(key) {
+            projects.push(name);
+        }
+    }
     Ok(projects)
 }
 

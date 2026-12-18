@@ -3116,3 +3116,64 @@ fn create_update_and_schedule_handle_files_effort_and_waves() {
     assert!(detail_after.get("files").is_none(), "{detail_after}");
     assert!(detail_after.get("effort").is_none(), "{detail_after}");
 }
+
+/// `schedule -p` must keep a parent that lives in another project, including
+/// one whose id no longer names that project, so `:ORDERED: t` still sequences
+/// the children. A parent id that names nothing is not an error.
+#[test]
+fn schedule_project_preserves_cross_project_ordered_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let alpha = dir.path().join("Software/alpha/issues.org");
+    let archive = dir.path().join("Software/archive/issues.org");
+    fs::create_dir_all(alpha.parent().unwrap()).unwrap();
+    fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    fs::write(
+        &archive,
+        "#+VISSUE: 1\n#+TODO: TODO | DONE\n\n* TODO Refiled Parent\n:PROPERTIES:\n:ID: oldproj-p2\n:ORDERED: t\n:END:\n",
+    )
+    .unwrap();
+    fs::write(
+        &alpha,
+        "#+VISSUE: 1\n#+TODO: TODO | DONE\n\n\
+* TODO First\n:PROPERTIES:\n:ID: alpha-a1\n:PARENT: oldproj-p2\n:FILES: src/a.rs\n:END:\n\
+* TODO Second\n:PROPERTIES:\n:ID: alpha-a2\n:PARENT: oldproj-p2\n:FILES: src/b.rs\n:END:\n\
+* TODO Dangling\n:PROPERTIES:\n:ID: alpha-z\n:PARENT: nope-missing\n:FILES: src/z.rs\n:END:\n",
+    )
+    .unwrap();
+
+    let out = vissue_cmd()
+        .args([
+            "--root",
+            dir.path().to_str().unwrap(),
+            "schedule",
+            "-p",
+            "alpha",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let view: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    let waves = view["waves"].as_array().expect("waves");
+    assert_eq!(waves.len(), 2, "{view}");
+    let issues = |wave: &serde_json::Value| -> Vec<String> {
+        let mut ids = Vec::new();
+        for shard in wave["shards"].as_array().into_iter().flatten() {
+            for id in shard["issues"].as_array().into_iter().flatten() {
+                if let Some(text) = id.as_str() {
+                    ids.push(text.to_string());
+                }
+            }
+        }
+        ids
+    };
+    let w0 = issues(&waves[0]);
+    let w1 = issues(&waves[1]);
+    assert!(w0.iter().any(|id| id == "alpha-a1"), "{w0:?}");
+    assert!(w1.iter().any(|id| id == "alpha-a2"), "{w1:?}");
+    assert!(w0.iter().any(|id| id == "alpha-z"), "{w0:?}");
+}

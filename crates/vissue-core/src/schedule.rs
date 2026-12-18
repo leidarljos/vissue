@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use wavesched::scope::ResourceScope;
 use wavesched::{LiveHold, UnscopedPolicy, WaveConfig, WorkItem, plan_waves};
 
-use crate::catalog::load_recs;
+use crate::catalog::{load_recs, load_recs_for_project};
 use crate::config::Layout;
 use crate::error::Result;
 use crate::store::project_selected;
@@ -219,8 +219,163 @@ pub fn plan_schedule(recs: &[IssueRec], opts: &ScheduleOpts) -> ScheduleView {
 /// Returns an error if a project directory cannot be listed or an `issues.org`
 /// file cannot be read or parsed.
 pub fn schedule_layout(layout: &Layout, opts: &ScheduleOpts) -> Result<ScheduleView> {
-    let recs = load_recs(layout)?;
+    let recs = if let Some(proj) = opts.project.as_deref() {
+        load_scoped_with_parents(layout, proj)?
+    } else {
+        load_recs(layout)?
+    };
     Ok(plan_schedule(&recs, opts))
+}
+
+/// Load `proj` plus the cross-project `:ORDERED: t` parents its open issues name.
+///
+/// A parent id that names a project is read with that project. Every parent
+/// the name does not locate, whether refiled or absent, is resolved by one
+/// pass over the projects not already parsed.
+/// A heading found in that pass is kept as the record; the project file is
+/// not parsed again.
+fn load_scoped_with_parents(layout: &Layout, proj: &str) -> Result<Vec<IssueRec>> {
+    #[cfg(test)]
+    note_project_load(proj);
+    let mut recs = load_recs_for_project(layout, proj)?;
+    let mut loaded_ids: HashSet<String> = recs.iter().map(|rec| rec.heading.id.clone()).collect();
+    let mut loaded_projects: HashSet<String> = recs
+        .iter()
+        .map(|rec| rec.project.to_ascii_lowercase())
+        .collect();
+    loaded_projects.insert(proj.to_ascii_lowercase());
+
+    let mut missing_parents: Vec<String> = recs
+        .iter()
+        .filter(|rec| is_open(rec))
+        .filter_map(|rec| rec.heading.parent())
+        .filter(|pid| !loaded_ids.contains(*pid))
+        .map(str::to_string)
+        .collect();
+    missing_parents.sort();
+    missing_parents.dedup();
+    if missing_parents.is_empty() {
+        return Ok(recs);
+    }
+
+    let mut still_missing = Vec::new();
+    for pid in &missing_parents {
+        if loaded_ids.contains(pid) {
+            continue;
+        }
+        for extra in parent_project_candidates(layout, pid)? {
+            load_parent_project(
+                layout,
+                &extra,
+                &mut recs,
+                &mut loaded_ids,
+                &mut loaded_projects,
+            )?;
+        }
+        if !loaded_ids.contains(pid) {
+            still_missing.push(pid.clone());
+        }
+    }
+    if !still_missing.is_empty() {
+        attach_parents_in_one_scan(
+            layout,
+            &still_missing,
+            &mut recs,
+            &mut loaded_ids,
+            &mut loaded_projects,
+        )?;
+    }
+    Ok(recs)
+}
+
+/// Projects an id can name directly: the longest top-level directory, or the
+/// first dashed prefix that matches a project (including `group/sub`).
+fn parent_project_candidates(layout: &Layout, pid: &str) -> Result<Vec<String>> {
+    if let Some(direct) = crate::store::direct_named_project(layout, pid) {
+        return Ok(vec![direct]);
+    }
+    for (idx, _) in pid.rmatch_indices('-') {
+        if idx == 0 || idx + 1 >= pid.len() {
+            continue;
+        }
+        let matched = crate::store::list_projects_matching(layout, &pid[..idx])?;
+        if !matched.is_empty() {
+            return Ok(matched);
+        }
+    }
+    Ok(Vec::new())
+}
+
+fn load_parent_project(
+    layout: &Layout,
+    project: &str,
+    recs: &mut Vec<IssueRec>,
+    loaded_ids: &mut HashSet<String>,
+    loaded_projects: &mut HashSet<String>,
+) -> Result<()> {
+    if !loaded_projects.insert(project.to_ascii_lowercase()) {
+        return Ok(());
+    }
+    #[cfg(test)]
+    note_project_load(project);
+    let more = load_recs_for_project(layout, project)?;
+    for rec in &more {
+        loaded_ids.insert(rec.heading.id.clone());
+    }
+    recs.extend(more);
+    Ok(())
+}
+
+/// One vault pass for every parent the name lookup missed.
+///
+/// Already-parsed projects are skipped. Each remaining project file is parsed
+/// once, and a matching heading is appended directly from that parse.
+fn attach_parents_in_one_scan(
+    layout: &Layout,
+    still_missing: &[String],
+    recs: &mut Vec<IssueRec>,
+    loaded_ids: &mut HashSet<String>,
+    loaded_projects: &mut HashSet<String>,
+) -> Result<()> {
+    #[cfg(test)]
+    note_fallback_scan();
+    let wanted: HashSet<&str> = still_missing.iter().map(String::as_str).collect();
+    let mut remaining = wanted.len();
+    for project in crate::store::list_projects(layout)? {
+        if remaining == 0 {
+            break;
+        }
+        if !loaded_projects.insert(project.to_ascii_lowercase()) {
+            continue;
+        }
+        #[cfg(test)]
+        note_project_load(&project);
+        let path = layout.project_issues_path(&project);
+        let doc = crate::store::IssueDoc::parse_file(&project, &path)?;
+        let hits: Vec<_> = doc
+            .headings
+            .iter()
+            .filter(|heading| wanted.contains(heading.id.as_str()))
+            .map(|heading| (heading.clone(), doc.heading_path(&heading.id).to_path_buf()))
+            .collect();
+        if hits.is_empty() {
+            continue;
+        }
+        let tag_settings = doc.tag_settings.clone();
+        for (heading, path) in hits {
+            if !loaded_ids.insert(heading.id.clone()) {
+                continue;
+            }
+            remaining = remaining.saturating_sub(1);
+            recs.push(IssueRec {
+                project: project.clone(),
+                heading,
+                path,
+                tag_settings: tag_settings.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Render a [`ScheduleView`] as compact, aligned plain text.
@@ -492,6 +647,39 @@ fn map_wave_plan(plan: wavesched::WavePlan) -> ScheduleView {
         waits,
         unscoped: plan.unscoped,
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static FALLBACK_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PROJECT_LOADS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn note_fallback_scan() {
+    FALLBACK_SCANS.with(|scans| scans.set(scans.get() + 1));
+}
+
+#[cfg(test)]
+fn note_project_load(project: &str) {
+    PROJECT_LOADS.with(|loads| loads.borrow_mut().push(project.to_string()));
+}
+
+#[cfg(test)]
+fn reset_load_counters() {
+    FALLBACK_SCANS.with(|scans| scans.set(0));
+    PROJECT_LOADS.with(|loads| loads.borrow_mut().clear());
+}
+
+#[cfg(test)]
+fn fallback_scans() -> usize {
+    FALLBACK_SCANS.with(|scans| scans.get())
+}
+
+#[cfg(test)]
+fn project_loads() -> Vec<String> {
+    PROJECT_LOADS.with(|loads| loads.borrow().clone())
 }
 
 #[cfg(test)]
@@ -924,5 +1112,165 @@ mod tests {
         assert_eq!(view.makespan, 3);
         assert_eq!(view.waves.len(), 1);
         assert_eq!(view.waves[0].shards.len(), 1);
+    }
+
+    #[test]
+    fn schedule_layout_honors_ordered_cross_project_nested_and_refiled_parents() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path(), DEFAULT_PREFIX);
+        let alpha = dir.path().join("Software/alpha/issues.org");
+        let nested = dir.path().join("Software/group/sub/issues.org");
+        let refiled_host = dir.path().join("Software/archive/issues.org");
+        for p in [&alpha, &nested, &refiled_host] {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        }
+        std::fs::write(
+            &nested,
+            "#+VISSUE: 1\n#+TODO: TODO | DONE\n\n* TODO Nested Parent\n:PROPERTIES:\n:ID: group/sub-p1\n:ORDERED: t\n:END:\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &refiled_host,
+            "#+VISSUE: 1\n#+TODO: TODO | DONE\n\n* TODO Refiled Parent\n:PROPERTIES:\n:ID: oldproj-p2\n:ORDERED: t\n:END:\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &alpha,
+            "#+VISSUE: 1\n#+TODO: TODO | DONE\n\n\
+* TODO N1\n:PROPERTIES:\n:ID: alpha-n1\n:PARENT: group/sub-p1\n:FILES: src/n1.rs\n:END:\n\
+* TODO N2\n:PROPERTIES:\n:ID: alpha-n2\n:PARENT: group/sub-p1\n:FILES: src/n2.rs\n:END:\n\
+* TODO R1\n:PROPERTIES:\n:ID: alpha-r1\n:PARENT: oldproj-p2\n:FILES: src/r1.rs\n:END:\n\
+* TODO R2\n:PROPERTIES:\n:ID: alpha-r2\n:PARENT: oldproj-p2\n:FILES: src/r2.rs\n:END:\n",
+        )
+        .unwrap();
+
+        let view = schedule_layout(
+            &layout,
+            &ScheduleOpts {
+                project: Some("alpha".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            view.waves.len(),
+            2,
+            "ordered cross-project parents must serialize children into 2 waves: {view:?}"
+        );
+        let w0: Vec<&str> = view.waves[0]
+            .shards
+            .iter()
+            .flat_map(|s| s.issues.iter().map(String::as_str))
+            .collect();
+        let w1: Vec<&str> = view.waves[1]
+            .shards
+            .iter()
+            .flat_map(|s| s.issues.iter().map(String::as_str))
+            .collect();
+        assert!(
+            w0.contains(&"alpha-n1") && w0.contains(&"alpha-r1"),
+            "{w0:?}"
+        );
+        assert!(
+            w1.contains(&"alpha-n2") && w1.contains(&"alpha-r2"),
+            "{w1:?}"
+        );
+    }
+
+    #[test]
+    fn schedule_layout_one_scan_for_external_and_missing_parents() {
+        super::reset_load_counters();
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path(), DEFAULT_PREFIX);
+        let write = |rel: &str, body: &str| {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        };
+        let board = |body: &str| format!("#+VISSUE: 1\n#+TODO: TODO | DONE\n\n{body}");
+        let ordered = |title: &str, id: &str| {
+            board(&format!(
+                "* TODO {title}\n:PROPERTIES:\n:ID: {id}\n:ORDERED: t\n:END:\n"
+            ))
+        };
+        for row in [
+            "Software/group/sub/issues.org|Nested Parent|group/sub-p1",
+            "Software/delta/issues.org|Named Parent|delta-p",
+            "Software/archive/issues.org|Refiled Parent|oldproj-p2",
+            "Software/gamma/issues.org|Other Refiled|beta-ord",
+        ] {
+            let (rel, rest) = row.split_once('|').unwrap();
+            let (title, id) = rest.split_once('|').unwrap();
+            write(rel, &ordered(title, id));
+        }
+        write(
+            "Software/decoy/issues.org",
+            &board("* TODO Decoy\n:PROPERTIES:\n:ID: decoy-x\n:END:\n"),
+        );
+        let child = |id: &str, parent: &str, file: &str| {
+            format!(
+                "* TODO {id}\n:PROPERTIES:\n:ID: {id}\n:PARENT: {parent}\n:FILES: {file}\n:END:\n"
+            )
+        };
+        write(
+            "Software/alpha/issues.org",
+            &board(&format!(
+                "{}{}{}{}{}{}{}{}{}{}{}",
+                child("alpha-n1", "group/sub-p1", "src/n1.rs"),
+                child("alpha-n2", "group/sub-p1", "src/n2.rs"),
+                child("alpha-d1", "delta-p", "src/d1.rs"),
+                child("alpha-d2", "delta-p", "src/d2.rs"),
+                child("alpha-r1", "oldproj-p2", "src/r1.rs"),
+                child("alpha-r2", "oldproj-p2", "src/r2.rs"),
+                child("alpha-g1", "beta-ord", "src/g1.rs"),
+                child("alpha-g2", "beta-ord", "src/g2.rs"),
+                child("alpha-m1", "nope-1", "src/m1.rs"),
+                child("alpha-m2", "nope-2", "src/m2.rs"),
+                child("alpha-m3", "ghost-zzz", "src/m3.rs"),
+            )),
+        );
+
+        let view = schedule_layout(
+            &layout,
+            &ScheduleOpts {
+                project: Some("alpha".into()),
+                workers: 16,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let loads = super::project_loads();
+        let count = |name: &str| {
+            loads
+                .iter()
+                .filter(|loaded| loaded.as_str() == name)
+                .count()
+        };
+        assert_eq!(
+            super::fallback_scans(),
+            1,
+            "five unresolved parents must share one fallback scan, loads={loads:?}"
+        );
+        for name in ["alpha", "group/sub", "delta", "archive", "gamma", "decoy"] {
+            assert_eq!(count(name), 1, "{name} loads={loads:?}");
+        }
+        assert_eq!(loads.len(), 6, "{loads:?}");
+
+        assert_eq!(view.waves.len(), 2, "{view:?}");
+        let wave_issues = |idx: usize| -> Vec<&str> {
+            view.waves[idx]
+                .shards
+                .iter()
+                .flat_map(|shard| shard.issues.iter().map(String::as_str))
+                .collect()
+        };
+        let w0 = wave_issues(0);
+        let w1 = wave_issues(1);
+        for id in ["alpha-n1", "alpha-d1", "alpha-r1", "alpha-g1", "alpha-m1"] {
+            assert!(w0.contains(&id), "{id} missing from wave 0: {w0:?}");
+        }
+        for id in ["alpha-n2", "alpha-d2", "alpha-r2", "alpha-g2"] {
+            assert!(w1.contains(&id), "{id} missing from wave 1: {w1:?}");
+        }
     }
 }

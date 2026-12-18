@@ -6933,8 +6933,8 @@ dependencies = [
 
 [[package]]
 name = "wavesched"
-version = "0.1.1"
-source = "git+https://github.com/leidarljos/wavesched.git?tag=v0.1.1#1a16238085079a421eed1f8a557d8b3fd2b5f06b"
+version = "0.1.2"
+source = "git+https://github.com/leidarljos/wavesched?tag=v0.1.2#9b8f20327f5eb8a95e5e1239730f2d5b322a9d27"
 dependencies = [
  "serde",
 ]

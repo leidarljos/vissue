@@ -8,11 +8,11 @@ an agent over stdio.
 
 | Version | Supported |
 |---------|-----------|
+| 0.28.x  | Yes       |
 | 0.27.x  | Yes       |
-| 0.26.x  | Yes       |
-| < 0.26  | No        |
+| < 0.27  | No        |
 
-Security fixes apply to the latest `0.27.x` release and to `main`.
+Security fixes apply to the latest `0.28.x` release and to `main`.
 
 ## Trust boundaries
 

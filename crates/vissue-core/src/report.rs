@@ -8,7 +8,7 @@ use chrono::{Local, NaiveDate};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
-use crate::catalog::{CatalogService, load_recs};
+use crate::catalog::{CatalogService, load_recs, load_recs_for_project};
 use crate::config::Layout;
 use crate::graph::DependencyGraph;
 use crate::model::{IssueHeading, READY_STATES};
@@ -91,7 +91,10 @@ pub fn list(
     state_filter: Option<&str>,
     ready_only: bool,
 ) -> Result<String> {
-    let recs = load_recs(layout)?;
+    let recs = match (project_filter, ready_only) {
+        (Some(proj), false) => load_recs_for_project(layout, proj)?,
+        _ => load_recs(layout)?,
+    };
     list_in(&recs, project_filter, state_filter, ready_only)
 }
 
