@@ -19,6 +19,29 @@ use crate::views::{
 pub(crate) const BODY_EXCERPT_MAX_LINES: usize = 40;
 pub(crate) const BODY_EXCERPT_MAX_CHARS: usize = 4000;
 
+/// Line and character caps for one body excerpt.
+///
+/// [`Default`] is 40 lines and 4000 characters, the caps a preview used
+/// before a caller could pass its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExcerptLimits {
+    /// Most lines of the heading to keep.
+    pub lines: usize,
+    /// Most characters of that slice to keep.
+    ///
+    /// Counted in bytes, and stopped before a character would be split.
+    pub chars: usize,
+}
+
+impl Default for ExcerptLimits {
+    fn default() -> Self {
+        Self {
+            lines: BODY_EXCERPT_MAX_LINES,
+            chars: BODY_EXCERPT_MAX_CHARS,
+        }
+    }
+}
+
 /// Build an O(1) id-to-index map over `issues` for
 /// [`CatalogService::from_recs_indexed`].
 #[must_use]
@@ -483,7 +506,20 @@ impl<'a> CatalogService<'a> {
     /// Returns an error if `id` is not in the catalog, or the heading's file
     /// cannot be read.
     pub fn excerpt(&self, id: &str) -> Result<Excerpt> {
-        excerpt_from(self.rec(id)?)
+        self.excerpt_with(id, ExcerptLimits::default())
+    }
+
+    /// On-disk heading range, capped at `limits`.
+    ///
+    /// Credential-shaped text is labeled, not withheld. A sealed placeholder
+    /// is returned as written, whatever `limits` says.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `id` is not in the catalog, or the heading's file
+    /// cannot be read.
+    pub fn excerpt_with(&self, id: &str, limits: ExcerptLimits) -> Result<Excerpt> {
+        excerpt_from(self.rec(id)?, limits)
     }
 
     /// Case-insensitive substring scan over id, title, properties, and body.
@@ -573,7 +609,26 @@ impl<'a> CatalogService<'a> {
     /// Returns an error if `id` is not in the catalog, or the blocker graph
     /// cannot be built.
     pub fn recall(&self, id: &str, depth: usize, excerpts: bool) -> Result<crate::views::Recall> {
-        recall_from(self.issues, id, depth, excerpts)
+        self.recall_with(id, depth, excerpts, ExcerptLimits::default())
+    }
+
+    /// Same as [`Self::recall`], with excerpt caps in `limits`.
+    ///
+    /// The caps apply when `excerpts` is set. A sealed placeholder is
+    /// returned as written.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `id` is not in the catalog, or the blocker graph
+    /// cannot be built.
+    pub fn recall_with(
+        &self,
+        id: &str,
+        depth: usize,
+        excerpts: bool,
+        limits: ExcerptLimits,
+    ) -> Result<crate::views::Recall> {
+        recall_from_with(self.issues, id, depth, excerpts, limits)
     }
 
     /// Issues that refer to `id` through an edge, a parent, a discovered-from
@@ -884,15 +939,15 @@ fn issue_detail(rec: &IssueRec, is_known: &dyn Fn(&str) -> bool) -> IssueDetail 
     }
 }
 
-/// On-disk heading range, capped.
+/// On-disk heading range, capped at `limits`.
 ///
 /// Credential-shaped text is returned as stored. [`Excerpt::warning`] names
-/// the marker; it does not replace the range.
+/// the marker on that shortened text; it does not replace the range.
 ///
 /// # Errors
 ///
 /// Returns an error if the heading's file cannot be read.
-pub fn excerpt_from(rec: &IssueRec) -> Result<Excerpt> {
+pub fn excerpt_from(rec: &IssueRec, limits: ExcerptLimits) -> Result<Excerpt> {
     if rec.path.is_dir() {
         if crate::sealed::is_locked_placeholder(&rec.heading) {
             return Ok(Excerpt {
@@ -907,12 +962,9 @@ pub fn excerpt_from(rec: &IssueRec) -> Result<Excerpt> {
         }
         let rendered = rec.heading.render();
         let lines: Vec<&str> = rendered.lines().collect();
-        let end = lines.len().min(BODY_EXCERPT_MAX_LINES);
+        let end = lines.len().min(limits.lines);
         let mut text = lines[..end].join("\n");
-        if text.len() > BODY_EXCERPT_MAX_CHARS {
-            text.truncate(BODY_EXCERPT_MAX_CHARS);
-            text.push_str("\n...");
-        }
+        clip_to_chars(&mut text, limits.chars);
         let warning = secret_warning(&rec.heading.id, &text);
         return Ok(Excerpt {
             id: rec.heading.id.clone(),
@@ -931,12 +983,9 @@ pub fn excerpt_from(rec: &IssueRec) -> Result<Excerpt> {
         .heading
         .line_end
         .min(lines.len())
-        .min(from + BODY_EXCERPT_MAX_LINES);
+        .min(from.saturating_add(limits.lines));
     let mut text = lines[from..to].join("\n");
-    if text.len() > BODY_EXCERPT_MAX_CHARS {
-        text.truncate(BODY_EXCERPT_MAX_CHARS);
-        text.push_str("\n...");
-    }
+    clip_to_chars(&mut text, limits.chars);
     let warning = secret_warning(&rec.heading.id, &text);
     Ok(Excerpt {
         id: rec.heading.id.clone(),
@@ -947,6 +996,22 @@ pub fn excerpt_from(rec: &IssueRec) -> Result<Excerpt> {
         suppressed: false,
         warning,
     })
+}
+
+/// Shorten `text` to `max_chars` bytes and mark the cut.
+///
+/// The cut moves back to a character boundary when `max_chars` would split
+/// one. The `...` marker is the same one a preview has always used.
+fn clip_to_chars(text: &mut String, max_chars: usize) {
+    if text.len() <= max_chars {
+        return;
+    }
+    let mut end = max_chars;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text.push_str("\n...");
 }
 
 /// The heading's on-disk text in full.
@@ -1016,12 +1081,12 @@ fn emit_secret_warning(id: &str, text: &str) {
 }
 
 /// Text shape of [`crate::agent::body_excerpt`].
-pub(crate) fn format_body_excerpt(excerpt: &Excerpt) -> String {
+pub(crate) fn format_body_excerpt(excerpt: &Excerpt, limits: ExcerptLimits) -> String {
     if excerpt.suppressed {
         return excerpt.text.clone();
     }
     let from = excerpt.line_start.saturating_sub(1);
-    let to = excerpt.line_end.min(from + BODY_EXCERPT_MAX_LINES);
+    let to = excerpt.line_end.min(from.saturating_add(limits.lines));
     let body = format!(
         "id: {}\nfile: {}:{}-{}\n--- excerpt (lines {}-{}) ---\n{}\n",
         excerpt.id,
@@ -1486,6 +1551,16 @@ fn walk_from(issues: &[IssueRec], id: &str, depth: usize, kind: WalkKind) -> Res
 /// Returns an error if `id` is not in the catalog, or the blocker graph cannot
 /// be built.
 pub fn recall_from(issues: &[IssueRec], id: &str, depth: usize, excerpts: bool) -> Result<Recall> {
+    recall_from_with(issues, id, depth, excerpts, ExcerptLimits::default())
+}
+
+fn recall_from_with(
+    issues: &[IssueRec],
+    id: &str,
+    depth: usize,
+    excerpts: bool,
+    limits: ExcerptLimits,
+) -> Result<Recall> {
     let rec = issues
         .iter()
         .find(|r| r.heading.id == id)
@@ -1540,7 +1615,7 @@ pub fn recall_from(issues: &[IssueRec], id: &str, depth: usize, excerpts: bool) 
         } else {
             format!("blocked-by:{distance}")
         };
-        inputs.push(recall_input(orec, &relation, excerpts));
+        inputs.push(recall_input(orec, &relation, excerpts, limits));
     }
     // Where the work came from is an input a blocker edge does not carry: a
     // bounce names its origin and nothing else points back at it.
@@ -1549,7 +1624,7 @@ pub fn recall_from(issues: &[IssueRec], id: &str, depth: usize, excerpts: bool) 
         && !inputs.iter().any(|i| i.id == origin)
         && let Some(orec) = issues.iter().find(|r| r.heading.id == origin)
     {
-        inputs.push(recall_input(orec, "discovered-from", excerpts));
+        inputs.push(recall_input(orec, "discovered-from", excerpts, limits));
     }
 
     Ok(Recall {
@@ -1566,7 +1641,12 @@ pub fn recall_from(issues: &[IssueRec], id: &str, depth: usize, excerpts: bool) 
     })
 }
 
-fn recall_input(rec: &IssueRec, relation: &str, excerpts: bool) -> RecallInput {
+fn recall_input(
+    rec: &IssueRec,
+    relation: &str,
+    excerpts: bool,
+    limits: ExcerptLimits,
+) -> RecallInput {
     RecallInput {
         id: rec.heading.id.clone(),
         project: rec.project.clone(),
@@ -1581,7 +1661,7 @@ fn recall_input(rec: &IssueRec, relation: &str, excerpts: bool) -> RecallInput {
         // the whole working set over: the rest of the answer is still correct.
         excerpt: excerpts
             .then(|| {
-                excerpt_from(rec).ok().map(|e| match e.warning {
+                excerpt_from(rec, limits).ok().map(|e| match e.warning {
                     Some(label) => format!("{label}\n{}", e.text),
                     None => e.text,
                 })

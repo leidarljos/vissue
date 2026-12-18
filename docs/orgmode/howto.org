@@ -62,8 +62,11 @@ $ vissue show --org parser-1a2b > ISSUE.org
 #+end_src
 
 Use this rather than =body-excerpt= whenever the text is the thing being
-worked from. =body-excerpt= is a preview and stops at 40 lines, so a
-longer issue loses its tail without saying so. The logbook travels with
+worked from. =body-excerpt= is a preview.
+It keeps 40 lines and 4000 characters unless =--lines= or =--chars= sets another cap.
+=VISSUE_EXCERPT_LINES= and =VISSUE_EXCERPT_CHARS= change those defaults.
+A longer issue still loses its tail past the line cap, without a marker for that cut.
+The logbook travels with
 the export, carrying the notes written when the work was
 handed over.
 

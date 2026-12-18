@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use vissue_core::catalog::{CatalogService, excerpt_from, load_recs};
+use vissue_core::catalog::{CatalogService, ExcerptLimits, excerpt_from, load_recs};
 use vissue_core::config::{DEFAULT_PREFIX, Layout};
 use vissue_core::error::Error;
 use vissue_core::graph::DependencyGraph;
@@ -1239,7 +1239,7 @@ fn excerpt_from_reads_the_on_disk_heading_range() {
         .iter()
         .find(|r| r.heading.id == "atlas-1a2b")
         .expect("parser issue");
-    let excerpt = excerpt_from(rec).unwrap();
+    let excerpt = excerpt_from(rec, ExcerptLimits::default()).unwrap();
     assert!(!excerpt.suppressed, "{excerpt:?}");
     assert!(
         excerpt.text.contains(":CLAIMED_BY: fixture-agent"),
@@ -1286,7 +1286,7 @@ fn excerpt_from_returns_a_credential_shaped_line() {
         .iter()
         .find(|r| r.heading.id == "atlas-1a2b")
         .expect("parser issue");
-    let excerpt = excerpt_from(rec).unwrap();
+    let excerpt = excerpt_from(rec, ExcerptLimits::default()).unwrap();
     assert!(!excerpt.suppressed, "{excerpt:?}");
     assert!(
         excerpt.text.contains("9f8e7d6c5b4a3210ff"),

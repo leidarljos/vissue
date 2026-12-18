@@ -5,7 +5,7 @@ use crate::error::Result;
 use serde_json::Value;
 use std::fmt::Write as _;
 
-use crate::catalog::{CatalogService, excerpt_from, format_body_excerpt, load_recs};
+use crate::catalog::{CatalogService, ExcerptLimits, excerpt_from, format_body_excerpt, load_recs};
 use crate::config::Layout;
 use crate::error::Error;
 use crate::ops;
@@ -113,12 +113,26 @@ pub fn claim(layout: &Layout, id: &str, force: bool) -> Result<String> {
 /// Returns an error if `id` is not in the corpus, or the heading's file
 /// cannot be read.
 pub fn body_excerpt(layout: &Layout, id: &str) -> Result<String> {
+    body_excerpt_with(layout, id, ExcerptLimits::default())
+}
+
+/// The first lines of an issue's file range, capped at `limits`.
+///
+/// Credential-shaped text is included. A `[warn]` line names the marker on
+/// the shortened text.
+///
+/// # Errors
+///
+/// Returns an error if `id` is not in the corpus, or the heading's file
+/// cannot be read.
+pub fn body_excerpt_with(layout: &Layout, id: &str, limits: ExcerptLimits) -> Result<String> {
     let recs = load_recs(layout)?;
     let rec = recs
         .iter()
         .find(|r| r.heading.id == id)
         .ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
-    Ok(format_body_excerpt(&excerpt_from(rec)?))
+    let excerpt = excerpt_from(rec, limits)?;
+    Ok(format_body_excerpt(&excerpt, limits))
 }
 
 /// One issue's org text, in full, ready to write to a file.

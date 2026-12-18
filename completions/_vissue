@@ -273,6 +273,8 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '-d+[Hops of the blocker walk. One is enough when the deeds carry their own sources, which \`deedar trail\` walks]:DEPTH:_default' \
 '--depth=[Hops of the blocker walk. One is enough when the deeds carry their own sources, which \`deedar trail\` walks]:DEPTH:_default' \
+'--lines=[With \`--excerpts\`, most heading lines to keep. Default 40, or \`VISSUE_EXCERPT_LINES\`]:N:_default' \
+'--chars=[With \`--excerpts\`, most characters of those lines. Default 4000, or \`VISSUE_EXCERPT_CHARS\`]:N:_default' \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '(--json)--deeds-only[Print only the deed accessions, one per line]' \
@@ -418,6 +420,8 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (body-excerpt)
 _arguments "${_arguments_options[@]}" : \
+'--lines=[Most heading lines to keep. Default 40, or \`VISSUE_EXCERPT_LINES\`]:N:_default' \
+'--chars=[Most characters of those lines. Default 4000, or \`VISSUE_EXCERPT_CHARS\`]:N:_default' \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--json[Emit a JSON object instead of text]' \

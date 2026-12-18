@@ -690,12 +690,20 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__body__subcmd__excerpt)
-            opts="-h --json --root --prefix --no-route --in-repo --help"
+            opts="-h --lines --chars --json --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --lines)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --chars)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --root)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
@@ -3050,7 +3058,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__recall)
-            opts="-d -h --depth --deeds-only --excerpts --json --root --prefix --no-route --in-repo --help"
+            opts="-d -h --depth --deeds-only --excerpts --lines --chars --json --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3061,6 +3069,14 @@ _vissue() {
                     return 0
                     ;;
                 -d)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --lines)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --chars)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

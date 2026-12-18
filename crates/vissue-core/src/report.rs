@@ -8,7 +8,7 @@ use chrono::{Local, NaiveDate};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
-use crate::catalog::{CatalogService, load_recs, load_recs_for_project};
+use crate::catalog::{CatalogService, ExcerptLimits, load_recs, load_recs_for_project};
 use crate::config::Layout;
 use crate::graph::DependencyGraph;
 use crate::model::{IssueHeading, READY_STATES};
@@ -591,7 +591,25 @@ pub fn plan_consensus(layout: &Layout, id: &str) -> Result<String> {
 /// Returns an error if the corpus cannot be read, `id` is not in it, or the
 /// blocker graph cannot be built.
 pub fn recall(layout: &Layout, id: &str, depth: usize, excerpts: bool) -> Result<String> {
-    let set = CatalogService::from_recs(&load_recs(layout)?).recall(id, depth, excerpts)?;
+    recall_with(layout, id, depth, excerpts, ExcerptLimits::default())
+}
+
+/// Same as [`recall`], with excerpt caps in `limits`.
+///
+/// The caps apply when `excerpts` is set.
+///
+/// # Errors
+///
+/// Same as [`recall`].
+pub fn recall_with(
+    layout: &Layout,
+    id: &str,
+    depth: usize,
+    excerpts: bool,
+    limits: ExcerptLimits,
+) -> Result<String> {
+    let set =
+        CatalogService::from_recs(&load_recs(layout)?).recall_with(id, depth, excerpts, limits)?;
     let mut out = String::new();
     writeln!(
         out,

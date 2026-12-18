@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use vissue_core::catalog::{
-    CatalogService, agenda_rows_from, backlinks_from, children_from, claims_from, excerpt_from,
-    issues_rows_from, recall_from, search_hits_from, tree_from, tree_text_from,
+    CatalogService, ExcerptLimits, agenda_rows_from, backlinks_from, children_from, claims_from,
+    excerpt_from, issues_rows_from, recall_from, search_hits_from, tree_from, tree_text_from,
 };
 use vissue_core::error::Error;
 use vissue_core::model::IssueHeading;
@@ -610,7 +610,7 @@ fn an_excerpt_reads_the_file_range_including_a_credential() {
     .unwrap();
     let mut rec = issue("demo", "demo-aaaa", "TODO", "Ordinary");
     rec.path = path.clone();
-    let excerpt = excerpt_from(&rec).unwrap();
+    let excerpt = excerpt_from(&rec, ExcerptLimits::default()).unwrap();
     assert!(!excerpt.suppressed);
     assert!(excerpt.text.contains("Ordinary"), "{}", excerpt.text);
 
@@ -619,7 +619,7 @@ fn an_excerpt_reads_the_file_range_including_a_credential() {
         "* TODO [#B] Leaky\n:PROPERTIES:\n:ID:         demo-aaaa\n:END:\n\napi_key = 9f8e7d6c5b4a3210ff\n",
     )
     .unwrap();
-    let leaked = excerpt_from(&rec).unwrap();
+    let leaked = excerpt_from(&rec, ExcerptLimits::default()).unwrap();
     assert!(!leaked.suppressed, "{}", leaked.text);
     assert!(
         leaked.text.contains("9f8e7d6c5b4a3210ff"),
@@ -639,7 +639,119 @@ fn an_excerpt_reads_the_file_range_including_a_credential() {
 fn an_excerpt_of_a_file_that_is_gone_is_an_error_not_a_panic() {
     let mut rec = issue("demo", "demo-aaaa", "TODO", "Missing file");
     rec.path = PathBuf::from("/nonexistent/does/not/exist.org");
-    assert!(matches!(excerpt_from(&rec).unwrap_err(), Error::Other(_)));
+    assert!(matches!(
+        excerpt_from(&rec, ExcerptLimits::default()).unwrap_err(),
+        Error::Other(_)
+    ));
+}
+
+fn limits_of(lines: usize, chars: usize) -> ExcerptLimits {
+    ExcerptLimits { lines, chars }
+}
+
+fn rendered_prefix(rec: &IssueRec, lines: usize) -> String {
+    rec.heading
+        .render()
+        .lines()
+        .take(lines)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A directory-form issue is the heading rendered from memory.
+#[test]
+fn excerpt_with_caps_a_directory_form_issue() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rec = with_body(
+        issue("demo", "demo-dir1", "TODO", "Directory form"),
+        "one\ntwo\nthree\nfour",
+    );
+    rec.path = dir.path().to_path_buf();
+    assert!(rec.path.is_dir());
+    let svc = CatalogService::from_recs(std::slice::from_ref(&rec));
+
+    let one = svc.excerpt_with("demo-dir1", limits_of(1, 4000)).unwrap();
+    assert_eq!(one.text, rendered_prefix(&rec, 1));
+    assert_eq!(one.text.lines().count(), 1);
+    assert!(!one.text.ends_with("\n..."));
+
+    let three = svc.excerpt_with("demo-dir1", limits_of(3, 4000)).unwrap();
+    assert_eq!(three.text, rendered_prefix(&rec, 3));
+    assert_eq!(three.text.lines().count(), 3);
+
+    let five = svc.excerpt_with("demo-dir1", limits_of(40, 5)).unwrap();
+    assert!(five.text.ends_with("\n..."), "{}", five.text);
+    assert_eq!(five.text.strip_suffix("\n...").unwrap().len(), 5);
+    assert_eq!(&rendered_prefix(&rec, 40)[..5], &five.text[..5]);
+
+    let at_default = svc
+        .excerpt_with("demo-dir1", ExcerptLimits::default())
+        .unwrap();
+    assert_eq!(at_default, svc.excerpt("demo-dir1").unwrap());
+}
+
+/// A file-form issue is the on-disk line window, not the rendered heading.
+#[test]
+fn excerpt_with_caps_a_file_form_issue() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("issues.org");
+    std::fs::write(
+        &path,
+        "file-one\nfile-two\nfile-three\napi_key = 9f8e7d6c5b4a3210ff\n",
+    )
+    .unwrap();
+    let mut rec = issue("demo", "demo-file", "TODO", "File form");
+    rec.path = path;
+    rec.heading.line_start = 1;
+    rec.heading.line_end = 4;
+    assert!(rec.path.is_file());
+    let svc = CatalogService::from_recs(std::slice::from_ref(&rec));
+
+    let two = svc.excerpt_with("demo-file", limits_of(2, 4000)).unwrap();
+    assert_eq!(two.text, "file-one\nfile-two");
+    assert!(two.warning.is_none(), "{:?}", two.warning);
+
+    let three = svc.excerpt_with("demo-file", limits_of(3, 4000)).unwrap();
+    assert_eq!(three.text, "file-one\nfile-two\nfile-three");
+
+    let five = svc.excerpt_with("demo-file", limits_of(40, 5)).unwrap();
+    assert!(five.text.ends_with("\n..."), "{}", five.text);
+    assert_eq!(five.text.strip_suffix("\n...").unwrap(), "file-");
+    assert!(five.warning.is_none(), "the cut text is not the credential");
+
+    let kept = svc.excerpt_with("demo-file", limits_of(40, 4000)).unwrap();
+    assert!(kept.text.contains("9f8e7d6c5b4a3210ff"), "{}", kept.text);
+    let warning = kept.warning.expect("the shortened-or-full text is labeled");
+    assert!(warning.contains("[warn]"), "{warning}");
+    assert!(!warning.contains("9f8e7d6c5b4a3210ff"), "{warning}");
+
+    let at_default = svc
+        .excerpt_with("demo-file", ExcerptLimits::default())
+        .unwrap();
+    assert_eq!(at_default, svc.excerpt("demo-file").unwrap());
+}
+
+/// A sealed placeholder is the notice, not a capped slice of it.
+#[test]
+fn a_sealed_excerpt_stays_a_placeholder() {
+    let dir = tempfile::tempdir().unwrap();
+    let heading = vissue_core::sealed::locked_placeholder_heading("demo-seal", "ops", 2);
+    let mut rec = issue("demo", "demo-seal", "TODO", "ignored");
+    rec.heading = heading;
+    rec.path = dir.path().to_path_buf();
+    let svc = CatalogService::from_recs(std::slice::from_ref(&rec));
+    let excerpt = svc.excerpt_with("demo-seal", limits_of(1, 5)).unwrap();
+    assert!(excerpt.suppressed);
+    assert_eq!(
+        excerpt.text,
+        format!("[sealed: {} ({})]\n", rec.heading.id, rec.heading.title)
+    );
+    assert!(excerpt.warning.is_none());
+    assert_eq!(
+        excerpt,
+        svc.excerpt_with("demo-seal", ExcerptLimits::default())
+            .unwrap()
+    );
 }
 
 #[test]

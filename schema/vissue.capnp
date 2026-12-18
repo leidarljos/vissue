@@ -302,7 +302,9 @@ const operations :List(Operation) = [
       ( cli = "depth", tool = "depth", socket = "depth", note = "", toolType = "Option<usize>", socketType = "Option<usize>" ),
       ( cli = "json", tool = "", socket = "", note = "the remote surfaces answer in structure already, so they need no flag to ask for it", toolType = "", socketType = "" ),
       ( cli = "deeds-only", tool = "", socket = "", note = "a shell-substitutable list of accessions, which the remote surfaces already carry as a field of the structure they answer with", toolType = "", socketType = "" ),
-      ( cli = "excerpts", tool = "excerpts", socket = "excerpts", note = "splice in what each input concluded, which lives in its body rather than in the deed it named", toolType = "Option<bool>", socketType = "bool", omittable = true )
+      ( cli = "excerpts", tool = "excerpts", socket = "excerpts", note = "splice in what each input concluded, which lives in its body rather than in the deed it named", toolType = "Option<bool>", socketType = "bool", omittable = true ),
+      ( cli = "lines", tool = "", socket = "", note = "with excerpts, a line cap for this one call; the socket and the tool keep 40", toolType = "", socketType = "" ),
+      ( cli = "chars", tool = "", socket = "", note = "with excerpts, a character cap for this one call; the socket and the tool keep 4000", toolType = "", socketType = "" )
     ] ),
   ( cli = "consensus", socket = "issue/consensus", mcp = "vissue_consensus", mutates = false, local = false,
     note = "",
@@ -356,6 +358,8 @@ const operations :List(Operation) = [
   ( cli = "body-excerpt", socket = "issue/excerpt", mcp = "vissue_body_excerpt", mutates = false, local = false,
     note = "the method is named for the excerpt and the tool for the body it comes from",
     fields = [
+      ( cli = "lines", tool = "", socket = "", note = "a line cap for this one call; the socket and the tool keep 40", toolType = "", socketType = "" ),
+      ( cli = "chars", tool = "", socket = "", note = "a character cap for this one call; the socket and the tool keep 4000", toolType = "", socketType = "" ),
       ( cli = "json", tool = "", socket = "", note = "the remote surfaces answer in structure already, so they need no flag to ask for it", toolType = "", socketType = "" )
     ] ),
   ( cli = "children", socket = "issue/children", mcp = "vissue_children", mutates = false, local = false,

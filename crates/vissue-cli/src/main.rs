@@ -424,6 +424,14 @@ enum Command {
         /// Include a capped excerpt of each input's heading.
         #[arg(long)]
         excerpts: bool,
+        /// With `--excerpts`, most heading lines to keep.
+        /// Default 40, or `VISSUE_EXCERPT_LINES`.
+        #[arg(long, value_name = "N", allow_hyphen_values = true)]
+        lines: Option<String>,
+        /// With `--excerpts`, most characters of those lines.
+        /// Default 4000, or `VISSUE_EXCERPT_CHARS`.
+        #[arg(long, value_name = "N", allow_hyphen_values = true)]
+        chars: Option<String>,
         /// Emit a JSON object instead of text
         #[arg(long)]
         json: bool,
@@ -556,6 +564,12 @@ enum Command {
     #[command(name = "body-excerpt")]
     BodyExcerpt {
         id: String,
+        /// Most heading lines to keep. Default 40, or `VISSUE_EXCERPT_LINES`.
+        #[arg(long, value_name = "N", allow_hyphen_values = true)]
+        lines: Option<String>,
+        /// Most characters of those lines. Default 4000, or `VISSUE_EXCERPT_CHARS`.
+        #[arg(long, value_name = "N", allow_hyphen_values = true)]
+        chars: Option<String>,
         /// Emit a JSON object instead of text
         #[arg(long)]
         json: bool,
@@ -2012,6 +2026,111 @@ fn quorum_met(id: &str, cast: usize, quorum: Option<usize>) -> bool {
     }
 }
 
+const EXCERPT_LINES_MAX: u64 = 10_000;
+const EXCERPT_CHARS_MAX: u64 = 1_000_000;
+
+fn excerpt_limits_for_body(
+    lines: Option<&str>,
+    chars: Option<&str>,
+) -> vissue_core::catalog::ExcerptLimits {
+    resolve_excerpt_limits(lines, chars, true)
+}
+
+fn excerpt_limits_for_recall(
+    lines: Option<&str>,
+    chars: Option<&str>,
+    excerpts: bool,
+) -> vissue_core::catalog::ExcerptLimits {
+    let limits = resolve_excerpt_limits(lines, chars, excerpts);
+    if !excerpts && (lines.is_some() || chars.is_some()) {
+        refuse_excerpt_flags(lines.is_some(), chars.is_some());
+    }
+    limits
+}
+
+fn resolve_excerpt_limits(
+    lines: Option<&str>,
+    chars: Option<&str>,
+    read_env: bool,
+) -> vissue_core::catalog::ExcerptLimits {
+    vissue_core::catalog::ExcerptLimits {
+        lines: one_excerpt_cap(
+            lines,
+            read_env,
+            "--lines",
+            "VISSUE_EXCERPT_LINES",
+            vissue_core::catalog::ExcerptLimits::default().lines,
+            EXCERPT_LINES_MAX,
+        ),
+        chars: one_excerpt_cap(
+            chars,
+            read_env,
+            "--chars",
+            "VISSUE_EXCERPT_CHARS",
+            vissue_core::catalog::ExcerptLimits::default().chars,
+            EXCERPT_CHARS_MAX,
+        ),
+    }
+}
+
+fn one_excerpt_cap(
+    flag: Option<&str>,
+    read_env: bool,
+    flag_name: &str,
+    env_name: &str,
+    default: usize,
+    max: u64,
+) -> usize {
+    if let Some(raw) = flag {
+        return parse_excerpt_cap(raw, flag_name, max);
+    }
+    if !read_env {
+        return default;
+    }
+    match std::env::var_os(env_name) {
+        None => default,
+        Some(raw) => {
+            let Some(text) = raw.to_str() else {
+                refuse_excerpt_cap(env_name, max);
+            };
+            if text.is_empty() {
+                refuse_excerpt_cap(env_name, max);
+            }
+            parse_excerpt_cap(text, env_name, max)
+        }
+    }
+}
+
+fn parse_excerpt_cap(raw: &str, name: &str, max: u64) -> usize {
+    let text = raw.trim();
+    let digits = text.strip_prefix('+').unwrap_or(text);
+    if !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(value) = digits.parse::<u64>()
+        && (1..=max).contains(&value)
+    {
+        return value as usize;
+    }
+    refuse_excerpt_cap(name, max)
+}
+
+fn refuse_excerpt_cap(name: &str, max: u64) -> ! {
+    eprintln!("{name} accepts an integer from 1 to {max}");
+    std::process::exit(2);
+}
+
+fn refuse_excerpt_flags(has_lines: bool, has_chars: bool) -> ! {
+    let line = if has_lines && has_chars {
+        "--lines and --chars apply only with --excerpts"
+    } else if has_lines {
+        "--lines applies only with --excerpts"
+    } else {
+        "--chars applies only with --excerpts"
+    };
+    eprintln!("{line}");
+    std::process::exit(2);
+}
+
 fn run() -> Result<()> {
     let cli = Cli::parse();
     // git runs the merge driver in any repository, tracker or not.
@@ -2373,16 +2492,19 @@ fn run() -> Result<()> {
             depth,
             deeds_only,
             excerpts,
+            lines,
+            chars,
             json,
         } => {
+            let limits = excerpt_limits_for_recall(lines.as_deref(), chars.as_deref(), excerpts);
             let found = layout_for_id(&router, &id)?;
             if deeds_only {
                 emit!("{}", report::recall_deeds(&found, &id, depth)?);
             } else {
                 emit_shape(
                     json,
-                    || with_catalog(&found, |svc| svc.recall(&id, depth, excerpts)),
-                    || report::recall(&found, &id, depth, excerpts),
+                    || with_catalog(&found, |svc| svc.recall_with(&id, depth, excerpts, limits)),
+                    || report::recall_with(&found, &id, depth, excerpts, limits),
                 )?;
             }
         }
@@ -2559,12 +2681,18 @@ fn run() -> Result<()> {
             let found = layout_for_id(&router, &id)?;
             emit!("{}", agent::waiting_on(&found, &id)?)
         }
-        Command::BodyExcerpt { id, json } => {
+        Command::BodyExcerpt {
+            id,
+            lines,
+            chars,
+            json,
+        } => {
+            let limits = excerpt_limits_for_body(lines.as_deref(), chars.as_deref());
             let found = layout_for_id(&router, &id)?;
             emit_shape(
                 json,
-                || with_catalog(&found, |svc| svc.excerpt(&id)),
-                || agent::body_excerpt(&found, &id),
+                || with_catalog(&found, |svc| svc.excerpt_with(&id, limits)),
+                || agent::body_excerpt_with(&found, &id, limits),
             )?;
         }
         Command::Find { prop } => {

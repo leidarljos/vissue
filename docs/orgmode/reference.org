@@ -353,6 +353,8 @@ Usage: =vissue recall [OPTIONS] <ID>=
 | =-d=, =--depth= =<DEPTH>= | Hops of the blocker walk. One is enough when the deeds carry their own sources, which =deedar trail= walks =[default: 1]= |
 | =--deeds-only= | Print only the deed accessions, one per line |
 | =--excerpts= | Include a capped excerpt of each input's heading |
+| =--lines= =<N>= | With =--excerpts=, most heading lines to keep. Default 40, or =VISSUE_EXCERPT_LINES= |
+| =--chars= =<N>= | With =--excerpts=, most characters of those lines. Default 4000, or =VISSUE_EXCERPT_CHARS= |
 | =--json= | Emit a JSON object instead of text |
 
 ** =consensus=
@@ -498,6 +500,8 @@ Usage: =vissue body-excerpt [OPTIONS] <ID>=
 
 | Flag | Meaning |
 |------+---------|
+| =--lines= =<N>= | Most heading lines to keep. Default 40, or =VISSUE_EXCERPT_LINES= |
+| =--chars= =<N>= | Most characters of those lines. Default 4000, or =VISSUE_EXCERPT_CHARS= |
 | =--json= | Emit a JSON object instead of text |
 
 ** =find=
@@ -1419,6 +1423,8 @@ socket.
 | =VISSUE_AGENT=   | Identity a claim or a ballot records, ahead of the config file |
 | =VISSUE_ID_SEED= | Pins the id seed, making a minting sequence reproducible     |
 | =VISSUE_EVENTS=          | =0= suppresses the change stream entirely                          |
+| =VISSUE_EXCERPT_CHARS=   | Character cap for =body-excerpt= and =recall --excerpts=. =--chars= wins. An integer from 1 to 1000000; unset means 4000 |
+| =VISSUE_EXCERPT_LINES=   | Line cap for =body-excerpt= and =recall --excerpts=. =--lines= wins. An integer from 1 to 10000; unset means 40 |
 | =VISSUE_CONTROL_SOCKET=  | Unix control socket path                                           |
 | =VISSUE_ACCEPT_TIMEOUT_MS= | Milliseconds to wait for a freshly started owner to accept; default 15000 |
 | =VISSUE_SERVE_LOG=       | Detached serve log; default is =control.log= next to the socket    |

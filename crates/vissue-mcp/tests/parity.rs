@@ -26,7 +26,18 @@ const VERBS: &[&str] = &[
 /// `--secrets` decrypts sealed secret values on `vissue show`, which MCP
 /// deliberately omits from `vissue_show` so decrypted secrets are not pulled
 /// into context unless explicitly requested. `--help` is clap's.
-const RENDERING: &[&str] = &["json", "help", "org", "all", "deeds-only", "secrets"];
+/// `--lines` and `--chars` size one excerpt. The recall tool still uses
+/// 40 and 4000.
+const RENDERING: &[&str] = &[
+    "json",
+    "help",
+    "org",
+    "all",
+    "deeds-only",
+    "secrets",
+    "lines",
+    "chars",
+];
 
 /// Flags that choose the tracker, not the rows inside it.
 ///

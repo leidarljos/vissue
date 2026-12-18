@@ -3177,3 +3177,319 @@ fn schedule_project_preserves_cross_project_ordered_parent() {
     assert!(w1.iter().any(|id| id == "alpha-a2"), "{w1:?}");
     assert!(w0.iter().any(|id| id == "alpha-z"), "{w0:?}");
 }
+
+fn own_tracker(dir: &Path, args: &[&str]) -> std::process::Output {
+    vissue_cmd()
+        .env_remove("VISSUE_EXCERPT_LINES")
+        .env_remove("VISSUE_EXCERPT_CHARS")
+        .args(["--root", dir.to_str().unwrap()])
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn excerpt_payload(text: &str) -> String {
+    let rest = text
+        .split_once("--- excerpt")
+        .unwrap_or_else(|| panic!("no excerpt marker: {text}"))
+        .1;
+    rest.split_once('\n')
+        .unwrap_or_else(|| panic!("excerpt header had no body: {text}"))
+        .1
+        .trim_end_matches('\n')
+        .to_string()
+}
+
+fn fresh_issue(dir: &Path, body: &str) -> String {
+    fs::create_dir_all(dir.join("Software")).unwrap();
+    stdout(&own_tracker(
+        dir,
+        &["create", "-p", "demo", "--body", body, "Tall preview", "-q"],
+    ))
+    .trim()
+    .to_string()
+}
+
+fn assert_one_refusal(out: &std::process::Output, name: &str, range: &str) {
+    assert_eq!(out.status.code(), Some(2), "{}", stdout(out));
+    let err = String::from_utf8(out.stderr.clone()).unwrap();
+    let line = err.trim_end_matches('\n');
+    assert_eq!(line.lines().count(), 1, "{err}");
+    assert!(line.contains(name), "{line}");
+    assert!(line.contains(range), "{line}");
+    assert!(stdout(out).is_empty(), "{}", stdout(out));
+}
+
+/// `--lines` and `--chars` size one preview. A variable sets the default.
+/// A flag wins over its variable, including a variable that would be refused.
+#[test]
+fn body_excerpt_lines_and_chars_size_the_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = fresh_issue(dir.path(), "zeta-marker-unique\nsecond-body-line");
+    let own = |args: &[&str]| own_tracker(dir.path(), args);
+
+    let two = own(&["body-excerpt", &id, "--lines", "2"]);
+    assert!(
+        two.status.success(),
+        "{}",
+        String::from_utf8_lossy(&two.stderr)
+    );
+    let payload = excerpt_payload(&stdout(&two));
+    assert_eq!(payload.lines().count(), 2, "{payload}");
+    assert!(!payload.contains("zeta-marker-unique"), "{payload}");
+
+    let cut = own(&["body-excerpt", &id, "--chars", "10"]);
+    assert!(
+        cut.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cut.stderr)
+    );
+    let payload = excerpt_payload(&stdout(&cut));
+    assert!(payload.ends_with("\n..."), "{payload}");
+    assert_eq!(
+        payload.strip_suffix("\n...").unwrap().len(),
+        10,
+        "{payload}"
+    );
+    assert!(!payload.contains("zeta-marker-unique"), "{payload}");
+
+    let json: serde_json::Value = serde_json::from_str(&stdout(&own(&[
+        "body-excerpt",
+        &id,
+        "--lines",
+        "1",
+        "--json",
+    ])))
+    .unwrap();
+    assert_eq!(json["text"].as_str().unwrap().lines().count(), 1, "{json}");
+
+    let from_lines = vissue_cmd()
+        .env_remove("VISSUE_EXCERPT_CHARS")
+        .env("VISSUE_EXCERPT_LINES", "2")
+        .args(["--root", dir.path().to_str().unwrap(), "body-excerpt", &id])
+        .output()
+        .unwrap();
+    assert!(from_lines.status.success(), "{:?}", from_lines.stderr);
+    assert_eq!(
+        excerpt_payload(&stdout(&from_lines)).lines().count(),
+        2,
+        "{}",
+        stdout(&from_lines)
+    );
+
+    let from_chars = vissue_cmd()
+        .env_remove("VISSUE_EXCERPT_LINES")
+        .env("VISSUE_EXCERPT_CHARS", "10")
+        .args(["--root", dir.path().to_str().unwrap(), "body-excerpt", &id])
+        .output()
+        .unwrap();
+    assert!(from_chars.status.success(), "{:?}", from_chars.stderr);
+    let payload = excerpt_payload(&stdout(&from_chars));
+    assert!(payload.ends_with("\n..."), "{payload}");
+    assert_eq!(
+        payload.strip_suffix("\n...").unwrap().len(),
+        10,
+        "{payload}"
+    );
+
+    let flag_wins = vissue_cmd()
+        .env("VISSUE_EXCERPT_LINES", "1")
+        .env_remove("VISSUE_EXCERPT_CHARS")
+        .args([
+            "--root",
+            dir.path().to_str().unwrap(),
+            "body-excerpt",
+            &id,
+            "--lines",
+            "3",
+        ])
+        .output()
+        .unwrap();
+    assert!(flag_wins.status.success(), "{:?}", flag_wins.stderr);
+    assert_eq!(
+        excerpt_payload(&stdout(&flag_wins)).lines().count(),
+        3,
+        "{}",
+        stdout(&flag_wins)
+    );
+
+    let flag_beats_bad_env = vissue_cmd()
+        .env("VISSUE_EXCERPT_LINES", "nope")
+        .env_remove("VISSUE_EXCERPT_CHARS")
+        .args([
+            "--root",
+            dir.path().to_str().unwrap(),
+            "body-excerpt",
+            &id,
+            "--lines",
+            "2",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        flag_beats_bad_env.status.success(),
+        "{:?}",
+        flag_beats_bad_env.stderr
+    );
+    assert_eq!(
+        excerpt_payload(&stdout(&flag_beats_bad_env))
+            .lines()
+            .count(),
+        2
+    );
+
+    assert!(
+        own(&["body-excerpt", &id, "--lines", "10000"])
+            .status
+            .success()
+    );
+    assert!(
+        own(&["body-excerpt", &id, "--chars", "1000000"])
+            .status
+            .success()
+    );
+}
+
+/// Zero, a negative, a non-number, or a value past the ceiling is one line
+/// and exit 2. The line names the flag or the variable and the range.
+#[test]
+fn bad_excerpt_caps_exit_2_with_the_range() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = fresh_issue(dir.path(), "body");
+    let flags = [
+        ("--lines", "0", "--lines", "1 to 10000"),
+        ("--lines", "-1", "--lines", "1 to 10000"),
+        ("--lines", "nope", "--lines", "1 to 10000"),
+        ("--lines", "10001", "--lines", "1 to 10000"),
+        ("--chars", "0", "--chars", "1 to 1000000"),
+        ("--chars", "-2", "--chars", "1 to 1000000"),
+        ("--chars", "xyz", "--chars", "1 to 1000000"),
+        ("--chars", "1000001", "--chars", "1 to 1000000"),
+    ];
+    for (flag, value, name, range) in flags {
+        let out = own_tracker(dir.path(), &["body-excerpt", &id, flag, value]);
+        assert_one_refusal(&out, name, range);
+    }
+    let vars = [
+        (
+            "VISSUE_EXCERPT_LINES",
+            "0",
+            "VISSUE_EXCERPT_LINES",
+            "1 to 10000",
+        ),
+        (
+            "VISSUE_EXCERPT_LINES",
+            "-1",
+            "VISSUE_EXCERPT_LINES",
+            "1 to 10000",
+        ),
+        (
+            "VISSUE_EXCERPT_LINES",
+            "nope",
+            "VISSUE_EXCERPT_LINES",
+            "1 to 10000",
+        ),
+        (
+            "VISSUE_EXCERPT_LINES",
+            "10001",
+            "VISSUE_EXCERPT_LINES",
+            "1 to 10000",
+        ),
+        (
+            "VISSUE_EXCERPT_CHARS",
+            "0",
+            "VISSUE_EXCERPT_CHARS",
+            "1 to 1000000",
+        ),
+        (
+            "VISSUE_EXCERPT_CHARS",
+            "-3",
+            "VISSUE_EXCERPT_CHARS",
+            "1 to 1000000",
+        ),
+        (
+            "VISSUE_EXCERPT_CHARS",
+            "nope",
+            "VISSUE_EXCERPT_CHARS",
+            "1 to 1000000",
+        ),
+        (
+            "VISSUE_EXCERPT_CHARS",
+            "1000001",
+            "VISSUE_EXCERPT_CHARS",
+            "1 to 1000000",
+        ),
+    ];
+    for (var, value, name, range) in vars {
+        let out = vissue_cmd()
+            .env_remove("VISSUE_EXCERPT_LINES")
+            .env_remove("VISSUE_EXCERPT_CHARS")
+            .env(var, value)
+            .args(["--root", dir.path().to_str().unwrap(), "body-excerpt", &id])
+            .output()
+            .unwrap();
+        assert_one_refusal(&out, name, range);
+    }
+}
+
+/// `recall --excerpts --lines 1` shortens every input. The flags without
+/// `--excerpts` are refused.
+#[test]
+fn recall_excerpts_honor_lines_and_refuse_them_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("Software")).unwrap();
+    let id_of = |title: &str, body: &str| -> String {
+        stdout(&own_tracker(
+            dir.path(),
+            &["create", "-p", "demo", "--body", body, title, "-q"],
+        ))
+        .trim()
+        .to_string()
+    };
+    let first = id_of("First input", "alpha-concluded-marker");
+    let second = id_of("Second input", "beta-concluded-marker");
+    let next = id_of("The dependent", "itself");
+    assert!(
+        own_tracker(dir.path(), &["update", &next, "--block", &first])
+            .status
+            .success()
+    );
+    assert!(
+        own_tracker(dir.path(), &["update", &next, "--block", &second])
+            .status
+            .success()
+    );
+
+    let full = stdout(&own_tracker(dir.path(), &["recall", &next, "--excerpts"]));
+    assert!(full.contains("alpha-concluded-marker"), "{full}");
+    assert!(full.contains("beta-concluded-marker"), "{full}");
+
+    let short_out = own_tracker(dir.path(), &["recall", &next, "--excerpts", "--lines", "1"]);
+    assert!(
+        short_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&short_out.stderr)
+    );
+    let short = stdout(&short_out);
+    assert!(short.contains("* TODO"), "{short}");
+    assert!(!short.contains("alpha-concluded-marker"), "{short}");
+    assert!(!short.contains("beta-concluded-marker"), "{short}");
+
+    let lines = own_tracker(dir.path(), &["recall", &next, "--lines", "1"]);
+    assert_one_refusal(&lines, "--lines", "--excerpts");
+    let chars = own_tracker(dir.path(), &["recall", &next, "--chars", "4"]);
+    assert_one_refusal(&chars, "--chars", "--excerpts");
+    let both = own_tracker(
+        dir.path(),
+        &["recall", &next, "--lines", "1", "--chars", "4"],
+    );
+    assert_eq!(both.status.code(), Some(2));
+    let err = String::from_utf8(both.stderr).unwrap();
+    let line = err.trim_end_matches('\n');
+    assert_eq!(line.lines().count(), 1, "{err}");
+    assert!(
+        line.contains("--lines") && line.contains("--chars"),
+        "{line}"
+    );
+    assert!(line.contains("--excerpts"), "{line}");
+}

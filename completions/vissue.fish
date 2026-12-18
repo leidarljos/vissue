@@ -249,6 +249,8 @@ complete -c vissue -n "__fish_vissue_using_subcommand deed" -l no-route -d 'Igno
 complete -c vissue -n "__fish_vissue_using_subcommand deed" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
 complete -c vissue -n "__fish_vissue_using_subcommand deed" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand recall" -s d -l depth -d 'Hops of the blocker walk. One is enough when the deeds carry their own sources, which `deedar trail` walks' -r
+complete -c vissue -n "__fish_vissue_using_subcommand recall" -l lines -d 'With `--excerpts`, most heading lines to keep. Default 40, or `VISSUE_EXCERPT_LINES`' -r
+complete -c vissue -n "__fish_vissue_using_subcommand recall" -l chars -d 'With `--excerpts`, most characters of those lines. Default 4000, or `VISSUE_EXCERPT_CHARS`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand recall" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand recall" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand recall" -l deeds-only -d 'Print only the deed accessions, one per line'
@@ -327,6 +329,8 @@ complete -c vissue -n "__fish_vissue_using_subcommand waiting-on" -l prefix -d '
 complete -c vissue -n "__fish_vissue_using_subcommand waiting-on" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand waiting-on" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
 complete -c vissue -n "__fish_vissue_using_subcommand waiting-on" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand body-excerpt" -l lines -d 'Most heading lines to keep. Default 40, or `VISSUE_EXCERPT_LINES`' -r
+complete -c vissue -n "__fish_vissue_using_subcommand body-excerpt" -l chars -d 'Most characters of those lines. Default 4000, or `VISSUE_EXCERPT_CHARS`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand body-excerpt" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand body-excerpt" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand body-excerpt" -l json -d 'Emit a JSON object instead of text'
