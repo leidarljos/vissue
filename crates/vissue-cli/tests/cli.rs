@@ -3493,3 +3493,24 @@ fn recall_excerpts_honor_lines_and_refuse_them_alone() {
     );
     assert!(line.contains("--excerpts"), "{line}");
 }
+
+/// With no flag and no variable, a preview keeps 40 lines and 4000 bytes.
+#[test]
+fn body_excerpt_defaults_to_40_lines_and_4000_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let tall: Vec<String> = (1..=60).map(|i| format!("row-{i:02}")).collect();
+    let tall_id = fresh_issue(dir.path(), &tall.join("\n"));
+    let wide_id = fresh_issue(dir.path(), &"w".repeat(5000));
+
+    let tall_out = stdout(&own_tracker(dir.path(), &["body-excerpt", &tall_id]));
+    let payload = excerpt_payload(&tall_out);
+    assert_eq!(payload.lines().count(), 40, "{payload}");
+    assert!(!payload.ends_with("\n..."), "{payload}");
+
+    let wide_out = stdout(&own_tracker(dir.path(), &["body-excerpt", &wide_id]));
+    let payload = excerpt_payload(&wide_out);
+    let kept = payload
+        .strip_suffix("\n...")
+        .unwrap_or_else(|| panic!("no cut marker: {payload}"));
+    assert_eq!(kept.len(), 4000, "{payload}");
+}
