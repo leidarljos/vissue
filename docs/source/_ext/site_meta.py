@@ -35,6 +35,8 @@ _GENERATED = {
 
 _RAW = "https://raw.githubusercontent.com/leidarljos/vissue/refs/heads/main/"
 _BLOB = "https://github.com/leidarljos/vissue/blob/main/"
+_CANONICAL_SITE = "https://vissue.rgoswami.me/"
+_STALE_SITE = "https://leidarljos.github.io/vissue"
 _SOURCE_SUFFIXES = (".rst.txt", ".rst", ".org", ".md", ".txt")
 
 
@@ -119,6 +121,14 @@ def _retarget_source_links(app: Sphinx) -> None:
     app.builder.templates.environment.globals["edit_source_link"] = edit_source_link
 
 
+def _public_base(configured: object) -> str:
+    """JSON-LD site URL. The github.io default is not the published site."""
+    base = str(configured or "").strip().rstrip("/")
+    if not base or base == _STALE_SITE:
+        return _CANONICAL_SITE
+    return f"{base}/"
+
+
 def _page_meta(
     app: Sphinx,
     pagename: str,
@@ -127,6 +137,7 @@ def _page_meta(
     doctree: object,
 ) -> None:
     del templatename, doctree
+    context["vi_baseurl"] = _public_base(app.config.html_baseurl)
     fields = _page_fields(pagename)
     if fields is None:
         return
@@ -135,10 +146,7 @@ def _page_meta(
     context["vi_title"] = page_title
     context["vi_document_title"] = _document_title(page_title, pagename, site)
     context["vi_description"] = description
-    base = str(app.config.html_baseurl or "").rstrip("/")
-    if base:
-        context["vi_baseurl"] = f"{base}/"
-        context["vi_og_image"] = f"{base}/_static/og.png"
+    context["vi_og_image"] = f"{context['vi_baseurl']}_static/og.png"
     body = context.get("body") or ""
     # Search and the general index put their h1 in the page template, which
     # does not use this body. A body that already has an h1 keeps it.
