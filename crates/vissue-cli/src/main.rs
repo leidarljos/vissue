@@ -2989,16 +2989,7 @@ fn run() -> Result<()> {
         // Answered before the router is built; git runs it anywhere.
         Command::MergeDriver { .. } => {}
         Command::Man => {
-            let mut buffer: Vec<u8> = Vec::new();
-            clap_mangen::Man::new(Cli::command())
-                .render(&mut buffer)
-                .context("render the manual page")?;
-            let mut page = trim_man_trailing_space(&String::from_utf8_lossy(&buffer));
-            if !page.ends_with('\n') {
-                page.push('\n');
-            }
-            page.push_str(EXCERPT_MAN);
-            emit!("{}", page);
+            emit!("{}", render_man_page()?);
         }
         Command::Identity => {
             run_identity(&router, &layout)?;
@@ -3071,6 +3062,19 @@ fn run() -> Result<()> {
     // the caller as a status instead of being dropped on the way out.
     std::io::stdout().flush()?;
     Ok(())
+}
+
+fn render_man_page() -> Result<String> {
+    let mut buffer: Vec<u8> = Vec::new();
+    clap_mangen::Man::new(Cli::command())
+        .render(&mut buffer)
+        .context("render the manual page")?;
+    let mut page = trim_man_trailing_space(&String::from_utf8_lossy(&buffer));
+    if !page.ends_with('\n') {
+        page.push('\n');
+    }
+    page.push_str(EXCERPT_MAN);
+    Ok(page)
 }
 
 /// `--lines`, `--chars`, and their defaults. clap_mangen lists subcommands
