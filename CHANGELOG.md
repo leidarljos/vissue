@@ -8,6 +8,15 @@ All notable changes to vissue are recorded here. The format follows
 
 ## [0.28.4](https://github.com/leidarljos/vissue/releases/tag/v0.28.4) - 2026-12-18
 
+### Added
+
+- `body-excerpt` and `recall --excerpts` take `--lines` and `--chars`.
+  `VISSUE_EXCERPT_LINES` and `VISSUE_EXCERPT_CHARS` set the defaults.
+  A flag wins over its variable. Zero, a negative, or a non-number is
+  refused. A line cap above 10000 is refused. A character cap above
+  1000000 is refused. `recall` refuses those flags without `--excerpts`.
+  `--chars` counts Unicode scalar values.
+
 ### Fixed
 
 - Guard inverted or truncated line ranges in `heading_line_bounds`, bound unclosed `:PROPERTIES:`/`:LOGBOOK:` drawers at the next headline, and replace quadratic `ORDERED` sibling checks with single-pass earliest-line tracking.

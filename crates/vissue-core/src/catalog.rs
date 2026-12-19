@@ -29,7 +29,7 @@ pub struct ExcerptLimits {
     pub lines: usize,
     /// Most characters of that slice to keep.
     ///
-    /// Counted in bytes, and stopped before a character would be split.
+    /// Counted as Unicode scalar values, not UTF-8 bytes.
     pub chars: usize,
 }
 
@@ -1110,18 +1110,15 @@ fn join_line_window(bytes: &[u8], from: usize, to: usize) -> String {
     out
 }
 
-/// Shorten `text` to `max_chars` bytes and mark the cut.
+/// Shorten `text` to `max_chars` Unicode scalar values and mark the cut.
 ///
-/// The cut moves back to a character boundary when `max_chars` would split
-/// one. The `...` marker is the same one a preview has always used.
+/// A text of `max_chars` characters or fewer is left whole. The `...`
+/// marker is the same one a preview has always used, and it is not part
+/// of the count.
 fn clip_to_chars(text: &mut String, max_chars: usize) {
-    if text.len() <= max_chars {
+    let Some((end, _)) = text.char_indices().nth(max_chars) else {
         return;
-    }
-    let mut end = max_chars;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
+    };
     text.truncate(end);
     text.push_str("\n...");
 }

@@ -432,7 +432,9 @@ pub(super) fn read_lock_pid(socket: &Path) -> Option<u32> {
 fn accept_is_transient(err: &io::Error) -> bool {
     matches!(
         err.kind(),
-        io::ErrorKind::ConnectionAborted | io::ErrorKind::Interrupted
+        io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::Interrupted
     )
 }
 
@@ -789,6 +791,10 @@ mod tests {
         assert!(accept_is_transient(&io::Error::new(
             io::ErrorKind::ConnectionAborted,
             "reset"
+        )));
+        assert!(accept_is_transient(&io::Error::new(
+            io::ErrorKind::ConnectionReset,
+            "peer reset"
         )));
         assert!(accept_is_transient(&io::Error::new(
             io::ErrorKind::Interrupted,

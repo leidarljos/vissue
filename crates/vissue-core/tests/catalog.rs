@@ -763,14 +763,16 @@ fn excerpt_with_caps_a_file_form_issue() {
     assert_eq!(at_default, svc.excerpt("demo-file").unwrap());
 }
 
-/// The character cap counts bytes. A text of exactly the cap is kept whole
-/// with no marker, and a cap that lands inside a character cuts before it.
+/// The character cap counts Unicode scalar values. A text of exactly the
+/// cap is kept whole with no marker. `aaaaé` is 5 characters, so cap 5
+/// keeps it, cap 4 keeps `aaaa`, and cap 6 keeps six characters.
 #[test]
 fn excerpt_chars_cap_is_exact_and_stops_on_a_character_boundary() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("issues.org");
-    // é is bytes 4..6 and 😀 is bytes 7..11 of this 12-byte line.
+    // 8 characters, 12 bytes. é is one character; the emoji is one character.
     let line = "aaaaéZ😀x";
+    assert_eq!(line.chars().count(), 8);
     assert_eq!(line.len(), 12);
     std::fs::write(&path, format!("{line}\n")).unwrap();
     let mut rec = issue("demo", "demo-utf8", "TODO", "Multibyte");
@@ -784,18 +786,12 @@ fn excerpt_chars_cap_is_exact_and_stops_on_a_character_boundary() {
             .text
     };
 
-    assert_eq!(cut(13), line);
     assert_eq!(cut(12), line);
-    assert_eq!(cut(11), "aaaaéZ😀\n...");
-    assert_eq!(cut(6), "aaaaé\n...");
-    assert_eq!(cut(5), "aaaa\n...");
-    for inside_the_emoji in 8..=10 {
-        assert_eq!(
-            cut(inside_the_emoji),
-            "aaaaéZ\n...",
-            "cap {inside_the_emoji}"
-        );
-    }
+    assert_eq!(cut(8), line);
+    assert_eq!(cut(7), "aaaaéZ😀\n...");
+    assert_eq!(cut(6), "aaaaéZ\n...");
+    assert_eq!(cut(5), "aaaaé\n...");
+    assert_eq!(cut(4), "aaaa\n...");
     assert_eq!(cut(1), "a\n...");
 }
 

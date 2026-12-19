@@ -2993,10 +2993,12 @@ fn run() -> Result<()> {
             clap_mangen::Man::new(Cli::command())
                 .render(&mut buffer)
                 .context("render the manual page")?;
-            emit!(
-                "{}",
-                trim_man_trailing_space(&String::from_utf8_lossy(&buffer))
-            );
+            let mut page = trim_man_trailing_space(&String::from_utf8_lossy(&buffer));
+            if !page.ends_with('\n') {
+                page.push('\n');
+            }
+            page.push_str(EXCERPT_MAN);
+            emit!("{}", page);
         }
         Command::Identity => {
             run_identity(&router, &layout)?;
@@ -3070,6 +3072,23 @@ fn run() -> Result<()> {
     std::io::stdout().flush()?;
     Ok(())
 }
+
+/// `--lines`, `--chars`, and their defaults. clap_mangen lists subcommands
+/// without their flags, and the committed page is `vissue man` byte for byte.
+const EXCERPT_MAN: &str = r".SH EXCERPT SIZE
+.TP
+\fB\-\-lines\fR \fI<N>\fR
+Most heading lines to keep for \fBbody\-excerpt\fR and \fBrecall \-\-excerpts\fR. Default 40, or \fBVISSUE_EXCERPT_LINES\fR. An integer from 1 to 10000. \fBrecall\fR accepts it only with \fB\-\-excerpts\fR
+.TP
+\fB\-\-chars\fR \fI<N>\fR
+Most characters of those lines for \fBbody\-excerpt\fR and \fBrecall \-\-excerpts\fR. Counted as Unicode scalar values. Default 4000, or \fBVISSUE_EXCERPT_CHARS\fR. An integer from 1 to 1000000
+.TP
+\fBVISSUE_EXCERPT_LINES\fR
+Line cap for \fBbody\-excerpt\fR and \fBrecall \-\-excerpts\fR. \fB\-\-lines\fR wins. An integer from 1 to 10000; unset means 40
+.TP
+\fBVISSUE_EXCERPT_CHARS\fR
+Character cap for \fBbody\-excerpt\fR and \fBrecall \-\-excerpts\fR. \fB\-\-chars\fR wins. An integer from 1 to 1000000; unset means 4000
+";
 
 /// clap_mangen pads `.TH` with a trailing space. prek trailing-whitespace
 /// rejects that, so strip per-line padding from the generated page.

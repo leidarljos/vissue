@@ -3494,9 +3494,9 @@ fn recall_excerpts_honor_lines_and_refuse_them_alone() {
     assert!(line.contains("--excerpts"), "{line}");
 }
 
-/// With no flag and no variable, a preview keeps 40 lines and 4000 bytes.
+/// With no flag and no variable, a preview keeps 40 lines and 4000 characters.
 #[test]
-fn body_excerpt_defaults_to_40_lines_and_4000_bytes() {
+fn body_excerpt_defaults_to_40_lines_and_4000_characters() {
     let dir = tempfile::tempdir().unwrap();
     let tall: Vec<String> = (1..=60).map(|i| format!("row-{i:02}")).collect();
     let tall_id = fresh_issue(dir.path(), &tall.join("\n"));
@@ -3512,14 +3512,13 @@ fn body_excerpt_defaults_to_40_lines_and_4000_bytes() {
     let kept = payload
         .strip_suffix("\n...")
         .unwrap_or_else(|| panic!("no cut marker: {payload}"));
-    assert_eq!(kept.len(), 4000, "{payload}");
+    assert_eq!(kept.chars().count(), 4000, "{payload}");
 }
 
-/// `--chars` counts bytes and steps back to a character boundary. A cap that
-/// lands inside `é` or inside an emoji must not split that character, and
-/// `--json` carries the same clipped text.
+/// `--chars` counts Unicode scalar values. A cap keeps that many characters,
+/// so `é` and an emoji stay whole, and `--json` carries the same text.
 #[test]
-fn body_excerpt_chars_stop_on_a_utf8_boundary() {
+fn body_excerpt_chars_count_unicode_scalars() {
     let dir = tempfile::tempdir().unwrap();
     let titled = fresh_issue_title(dir.path(), "aaaaéZ😀x");
     let full = excerpt_payload(&stdout(&own_tracker(
@@ -3533,32 +3532,50 @@ fn body_excerpt_chars_stop_on_a_utf8_boundary() {
             "1000000",
         ],
     )));
-    let mid = (1..full.len())
-        .find(|i| !full.is_char_boundary(*i))
-        .unwrap_or_else(|| panic!("no multibyte boundary in {full:?}"));
-    let cut = own_tracker(
-        dir.path(),
-        &[
-            "body-excerpt",
-            &titled,
-            "--lines",
-            "1",
-            "--chars",
-            &mid.to_string(),
-        ],
-    );
-    assert!(
-        cut.status.success(),
-        "{}",
-        String::from_utf8_lossy(&cut.stderr)
-    );
-    let payload = excerpt_payload(&stdout(&cut));
-    let kept = payload
+    assert!(full.contains("aaaaéZ😀x"), "{full}");
+    let chars: Vec<char> = full.chars().collect();
+    let at = chars
+        .iter()
+        .position(|c| *c == 'é')
+        .unwrap_or_else(|| panic!("no é in {full:?}"));
+    let emoji = chars
+        .iter()
+        .position(|c| *c == '😀')
+        .unwrap_or_else(|| panic!("no emoji in {full:?}"));
+    let clip = |n: usize| {
+        let out = own_tracker(
+            dir.path(),
+            &[
+                "body-excerpt",
+                &titled,
+                "--lines",
+                "1",
+                "--chars",
+                &n.to_string(),
+            ],
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        excerpt_payload(&stdout(&out))
+    };
+    let through = clip(at + 1);
+    let kept = through
         .strip_suffix("\n...")
-        .unwrap_or_else(|| panic!("no cut marker: {payload}"));
-    assert!(full.is_char_boundary(kept.len()), "{payload}");
-    assert!(full.starts_with(kept), "{payload}");
-    assert!(kept.len() < mid, "{payload}");
+        .unwrap_or_else(|| panic!("no cut marker: {through}"));
+    assert_eq!(kept.chars().count(), at + 1, "{through}");
+    assert!(kept.ends_with('é'), "{through}");
+    assert!(full.starts_with(kept), "{through}");
+    let with_emoji = clip(emoji + 1);
+    let kept_emoji = with_emoji
+        .strip_suffix("\n...")
+        .unwrap_or_else(|| panic!("no cut marker: {with_emoji}"));
+    assert_eq!(kept_emoji.chars().count(), emoji + 1, "{with_emoji}");
+    assert!(kept_emoji.ends_with('😀'), "{with_emoji}");
+    assert_eq!(clip(chars.len()), full);
+    assert_eq!(clip(chars.len() + 3), full);
     let json: serde_json::Value = serde_json::from_str(&stdout(&own_tracker(
         dir.path(),
         &[
@@ -3567,12 +3584,12 @@ fn body_excerpt_chars_stop_on_a_utf8_boundary() {
             "--lines",
             "1",
             "--chars",
-            &mid.to_string(),
+            &(at + 1).to_string(),
             "--json",
         ],
     )))
     .unwrap();
-    assert_eq!(json["text"].as_str().unwrap(), payload);
+    assert_eq!(json["text"].as_str().unwrap(), through);
 
     let huge = own_tracker(
         dir.path(),

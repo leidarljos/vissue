@@ -1423,7 +1423,7 @@ socket.
 | =VISSUE_AGENT=   | Identity a claim or a ballot records, ahead of the config file |
 | =VISSUE_ID_SEED= | Pins the id seed, making a minting sequence reproducible     |
 | =VISSUE_EVENTS=          | =0= suppresses the change stream entirely                          |
-| =VISSUE_EXCERPT_CHARS=   | Character cap for =body-excerpt= and =recall --excerpts=. =--chars= wins. An integer from 1 to 1000000; unset means 4000 |
+| =VISSUE_EXCERPT_CHARS=   | Character cap for =body-excerpt= and =recall --excerpts=. =--chars= wins and counts Unicode scalar values. An integer from 1 to 1000000; unset means 4000 |
 | =VISSUE_EXCERPT_LINES=   | Line cap for =body-excerpt= and =recall --excerpts=. =--lines= wins. An integer from 1 to 10000; unset means 40 |
 | =VISSUE_CONTROL_SOCKET=  | Unix control socket path                                           |
 | =VISSUE_ACCEPT_TIMEOUT_MS= | Milliseconds to wait for a freshly started owner to accept; default 15000 |

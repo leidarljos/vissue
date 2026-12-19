@@ -1129,28 +1129,31 @@ fn is_vissue_headline(lines: &[&str], i: usize, keywords: &[String]) -> bool {
     peek_heading_id(lines, i).is_none_or(|id| !crate::org::is_gcal_event_id(id))
 }
 
-/// The `:ID:` of the heading at `start`, borrowed from the line it sits on;
-/// [`is_vissue_headline`] calls this once per line.
 /// Where a drawer that starts at `start` stops.
 ///
 /// A `:END:` closes it, even when a headline-looking line sits inside, so a
-/// finished drawer keeps its text. A later `:PROPERTIES:` means that headline
-/// opened the next heading and this drawer never closed. A tear with neither
-/// ends the drawer at the headline, or at EOF when there is no headline.
+/// finished drawer keeps its text. A headline followed by another drawer
+/// (`:PROPERTIES:`, `:LOGBOOK:`, or any other) means that headline opened the
+/// next heading and this drawer never closed. The later `:END:` belongs to
+/// the next heading, so the tear ends at the headline. A tear with no later
+/// drawer ends at the headline, or at EOF when there is no headline.
 fn drawer_limit(lines: &[&str], start: usize) -> usize {
     let mut headline_at = None;
     let mut i = start;
     while i < lines.len() {
         let trimmed = lines[i].trim();
+        if let Some(at) = headline_at {
+            // A drawer here belongs to the headline, so this one never closed.
+            if opens_a_drawer(trimmed) {
+                return at;
+            }
+        } else if is_headline(lines[i]) {
+            headline_at = Some(i);
+        }
+        // A `:END:` before any later drawer still closes this one, which is
+        // how a finished drawer keeps a headline-looking line.
         if trimmed.eq_ignore_ascii_case(":END:") {
             return i;
-        }
-        if headline_at.is_none() && is_headline(lines[i]) {
-            headline_at = Some(i);
-        } else if let Some(at) = headline_at
-            && trimmed.eq_ignore_ascii_case(":PROPERTIES:")
-        {
-            return at;
         }
         i += 1;
     }
@@ -1163,6 +1166,8 @@ fn consume_drawer_end(lines: &[&str], i: &mut usize) {
     }
 }
 
+/// The `:ID:` of the heading at `start`, borrowed from the line it sits on.
+/// [`is_vissue_headline`] calls this once per line.
 fn peek_heading_id<'a>(lines: &[&'a str], start: usize) -> Option<&'a str> {
     let mut i = start + 1;
     while i < lines.len()
@@ -2818,6 +2823,92 @@ mod tests {
             ["x-aaaa", "x-bbbb"]
         );
         assert_eq!(doc.headings[1].body, "Second body.");
+    }
+
+    #[test]
+    fn an_unclosed_drawer_stops_before_the_next_issue_logbook() {
+        let logs = |heading: &IssueHeading| -> String {
+            heading
+                .logbook
+                .iter()
+                .map(|entry| {
+                    entry
+                        .note
+                        .clone()
+                        .or_else(|| entry.raw.clone())
+                        .unwrap_or_default()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let check = |content: &str, first_note: Option<&str>| {
+            let doc = IssueDoc::parse("x", PathBuf::from("/tmp/x.org"), content).unwrap();
+            assert_eq!(
+                doc.headings
+                    .iter()
+                    .map(|h| h.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["x-aaaa", "x-bbbb"]
+            );
+            assert_eq!(doc.headings[0].title, "First");
+            assert_eq!(doc.headings[1].title, "Second");
+            assert_eq!(doc.headings[1].body, "Second body.");
+            let first_logs = logs(&doc.headings[0]);
+            let second_logs = logs(&doc.headings[1]);
+            assert!(
+                second_logs.contains("second log"),
+                "second logbook: {second_logs:?}"
+            );
+            assert!(
+                !first_logs.contains("second log"),
+                "first logbook swallowed the next issue: {first_logs:?}"
+            );
+            assert!(
+                !doc.headings[0].body.contains("x-bbbb"),
+                "first body: {:?}",
+                doc.headings[0].body
+            );
+            if let Some(note) = first_note {
+                assert!(first_logs.contains(note), "first logbook: {first_logs:?}");
+            }
+        };
+        check(
+            concat!(
+                "#+TITLE: x issues\n\n",
+                "* TODO [#A] First\n",
+                ":PROPERTIES:\n",
+                ":ID:         x-aaaa\n",
+                "* TODO [#B] Second\n",
+                ":LOGBOOK:\n",
+                "- Note: \"second log\" [2026-10-17 Sat 12:00]\n",
+                ":END:\n",
+                ":PROPERTIES:\n",
+                ":ID:         x-bbbb\n",
+                ":END:\n\n",
+                "Second body.\n",
+            ),
+            None,
+        );
+        check(
+            concat!(
+                "#+TITLE: x issues\n\n",
+                "* TODO [#A] First\n",
+                ":PROPERTIES:\n",
+                ":ID:         x-aaaa\n",
+                ":END:\n",
+                ":LOGBOOK:\n",
+                "- Note: \"first torn\" [2026-10-17 Sat 12:00]\n",
+                "* TODO [#B] Second\n",
+                ":LOGBOOK:\n",
+                "- Note: \"second log\" [2026-10-17 Sat 12:00]\n",
+                ":END:\n",
+                ":PROPERTIES:\n",
+                ":ID:         x-bbbb\n",
+                ":END:\n\n",
+                "Second body.\n",
+            ),
+            Some("first torn"),
+        );
     }
 
     #[test]
