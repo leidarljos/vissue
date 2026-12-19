@@ -6,6 +6,14 @@ All notable changes to vissue are recorded here. The format follows
 
 <!-- towncrier release notes start -->
 
+## [0.28.4](https://github.com/leidarljos/vissue/releases/tag/v0.28.4) - 2026-12-18
+
+### Fixed
+
+- Guard inverted or truncated line ranges in `heading_line_bounds`, bound unclosed `:PROPERTIES:`/`:LOGBOOK:` drawers at the next headline, and replace quadratic `ORDERED` sibling checks with single-pass earliest-line tracking.
+- Align `search --json`, `agenda --json`, and MCP `search`/`agenda`/`count` routing with text commands across routed project aliases and global `--limit`, and exit cleanly on `BrokenPipe`.
+- Tie `vissue-serve` catalog reloads to `OwnerState.publish` revision/generation, filter temp/backup watcher noise with a 1 s coalesce ceiling, and exclude cross-project dependency-cycle issues from runnable wavesched shards.
+
 ## [0.28.3](https://github.com/leidarljos/vissue/releases/tag/v0.28.3) - 2026-12-18
 
 ### Changed

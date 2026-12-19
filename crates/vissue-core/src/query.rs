@@ -445,10 +445,14 @@ fn eval_predicate(
                 .is_some_and(|who| who.to_ascii_lowercase().contains(needle)),
         },
         Predicate::Blocked(want) => {
-            let is_blocked = h
-                .blocked_by()
-                .iter()
-                .any(|dep| open_ids.contains(dep.as_str()));
+            let mut is_blocked = false;
+            crate::org::visit_blocker_ids(&h.properties, |dep| {
+                if open_ids.contains(dep) {
+                    is_blocked = true;
+                    return false;
+                }
+                true
+            });
             is_blocked == *want
         }
         Predicate::Parent(val) => {

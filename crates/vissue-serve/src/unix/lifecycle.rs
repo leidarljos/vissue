@@ -18,7 +18,9 @@ use serde_json::json;
 use vissue_control::client::Client;
 use vissue_core::events;
 
-use super::owner::{lock_is_free, log_path, prepare_socket_dir, read_pid_file, remove_pid_file};
+use super::owner::{
+    lock_is_free, log_path, prepare_socket_dir, read_lock_pid, read_pid_file, remove_pid_file,
+};
 use crate::{EnsureResult, SERVE_REVISION, ServeConfig, Status};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -233,6 +235,12 @@ pub fn stop(cfg: &ServeConfig) -> Result<i32> {
         remove_pid_file(socket);
         eprintln!("already stopped  socket={}", socket.display());
         return Ok(0);
+    }
+
+    // The lock file is rewritten when the lock is taken, before the pid file.
+    // A reused pid-file number must not be signaled while that owner lives.
+    if let Some(owner_pid) = read_lock_pid(socket).filter(|pid| pid_is_alive(*pid)) {
+        return stop_pid(owner_pid, socket);
     }
 
     if accepts {
@@ -561,6 +569,53 @@ mod tests {
             "stop must not signal a pid-file number when the lock is free"
         );
         assert!(read_pid_file(&cfg.socket).is_none());
+    }
+
+    /// The pid file can name a live process that does not hold the lock.
+    /// Stop signals the pid written into the lock file instead.
+    #[test]
+    fn stop_signals_the_lock_pid_not_a_live_pid_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = cfg(dir.path());
+        prepare_socket_dir(&cfg.socket).unwrap();
+        let ready = dir.path().join("ready");
+        let lock_path = vissue_control::socket_lock_path(&cfg.socket);
+        let mut child = std::process::Command::new("python3")
+            .arg("-c")
+            .arg(
+                "import fcntl, os, sys, time\n\
+                 pid = os.fork()\n\
+                 if pid != 0:\n\
+                 \tos._exit(0)\n\
+                 fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)\n\
+                 os.ftruncate(fd, 0)\n\
+                 os.write(fd, str(os.getpid()).encode() + b'\\n')\n\
+                 os.fsync(fd)\n\
+                 fcntl.flock(fd, fcntl.LOCK_EX)\n\
+                 open(sys.argv[2], 'w').write('ready\\n')\n\
+                 time.sleep(30)\n",
+            )
+            .arg(&lock_path)
+            .arg(&ready)
+            .spawn()
+            .expect("python3");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !ready.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "lock holder did not become ready"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = child.wait();
+        let us = std::process::id();
+        write_pid_file(&cfg.socket, us).unwrap();
+        assert!(!lock_is_free(&cfg.socket));
+        let holder = read_lock_pid(&cfg.socket).expect("lock pid");
+        assert_ne!(holder, us);
+        assert_eq!(stop(&cfg).unwrap(), 0);
+        assert!(pid_is_alive(us), "stop signaled the pid file");
+        assert!(!pid_is_alive(holder), "lock holder was not signaled");
     }
 
     #[test]

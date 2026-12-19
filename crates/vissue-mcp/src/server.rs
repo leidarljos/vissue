@@ -17,17 +17,129 @@ use vissue_core::views::{ClaimRow, IssueDetail, IssueRec, IssueRow, ListQuery, S
 use vissue_core::{agent, events, report};
 
 /// A structured answer (`structuredContent` plus its text), or the protocol's error.
-fn structured<T, E: std::fmt::Display>(result: Result<T, E>) -> Result<Json<T>, McpError> {
-    result
-        .map(Json)
-        .map_err(|e| McpError::internal_error(format!("{e}"), None))
+fn structured<T>(result: vissue_core::Result<T>) -> Result<Json<T>, McpError> {
+    result.map(Json).map_err(tool_error)
 }
 
 use crate::tools::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::SystemTime;
+
+/// Most rows a list, search, or event read returns. Zero and past this are
+/// refused so a caller cannot ask for an empty board by accident or for a
+/// limit the process cannot bound.
+const ROW_LIMIT_MAX: usize = 10_000;
+
+fn bound_row_limit(name: &str, value: usize) -> Result<usize, McpError> {
+    if (1..=ROW_LIMIT_MAX).contains(&value) {
+        return Ok(value);
+    }
+    Err(McpError::invalid_params(
+        format!("{name} accepts an integer from 1 to {ROW_LIMIT_MAX}"),
+        Some(serde_json::json!({
+            "code": "invalid_limit",
+            "name": name,
+            "max": ROW_LIMIT_MAX,
+        })),
+    ))
+}
+
+const BAD_ISSUE_ID: &str = "issue_id must be 1 to 200 bytes without whitespace";
+
+fn checked_issue_id(id: &str) -> vissue_core::Result<()> {
+    if id.is_empty() || id.len() > 200 || id.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(Error::Other(anyhow::anyhow!(BAD_ISSUE_ID)));
+    }
+    Ok(())
+}
+
+/// Map a core error onto an MCP error that names the failure.
+///
+/// Not-found and a lease refused on a main ref keep the codes `target` already
+/// published. Caller mistakes are invalid params with a `code`. I/O stays an
+/// internal error, and the message is the whole cause chain.
+fn tool_error(err: Error) -> McpError {
+    if let Error::Other(inner) = &err {
+        let line = vissue_core::error::chain_line(inner);
+        // A blank id is a caller mistake. Other untyped failures stay internal
+        // errors: the control socket reports them that way, and a lease rule
+        // the server does not know is one of them.
+        if line == BAD_ISSUE_ID {
+            return McpError::invalid_params(
+                line,
+                Some(serde_json::json!({ "code": "invalid_id" })),
+            );
+        }
+        return McpError::internal_error(line, None);
+    }
+    let message = err.to_string();
+    match err {
+        Error::IssueNotFound { id } => McpError::new(
+            rmcp::model::ErrorCode(-32004),
+            message,
+            Some(serde_json::json!({ "code": "not_found", "id": id })),
+        ),
+        Error::LeaseRewriteOnMain { branch } => McpError::new(
+            rmcp::model::ErrorCode(-32010),
+            message,
+            Some(serde_json::json!({
+                "code": "lease_rewrite_on_main",
+                "branch": branch,
+            })),
+        ),
+        Error::NotATracker { .. } => McpError::invalid_params(
+            message,
+            Some(serde_json::json!({ "code": "not_a_tracker" })),
+        ),
+        Error::DuplicateId { id, .. } => McpError::invalid_params(
+            message,
+            Some(serde_json::json!({ "code": "duplicate_id", "id": id })),
+        ),
+        Error::ClaimConflict { id, holder, .. } => McpError::invalid_params(
+            message,
+            Some(serde_json::json!({
+                "code": "claim_conflict",
+                "id": id,
+                "holder": holder,
+            })),
+        ),
+        Error::BlockerCycle { blocker, issue } => McpError::invalid_params(
+            message,
+            Some(serde_json::json!({
+                "code": "blocker_cycle",
+                "blocker": blocker,
+                "issue": issue,
+            })),
+        ),
+        Error::InvalidState { id, state } => McpError::invalid_params(
+            message,
+            Some(serde_json::json!({
+                "code": "invalid_state",
+                "id": id,
+                "state": state,
+            })),
+        ),
+        Error::StaleWrite { id, .. } => McpError::invalid_params(
+            message,
+            Some(serde_json::json!({ "code": "stale_write", "id": id })),
+        ),
+        Error::InvalidBranch { branch } => McpError::invalid_params(
+            message,
+            Some(serde_json::json!({ "code": "invalid_branch", "branch": branch })),
+        ),
+        Error::RetargetNeedsBoth => McpError::invalid_params(
+            message,
+            Some(serde_json::json!({ "code": "retarget_needs_both" })),
+        ),
+        Error::TerminalConflict { id, .. } => McpError::invalid_params(
+            message,
+            Some(serde_json::json!({ "code": "terminal_conflict", "id": id })),
+        ),
+        Error::Other(_) => unreachable!("handled above"),
+    }
+}
 
 type FileStamp = (Option<SystemTime>, u64);
 
@@ -60,6 +172,9 @@ pub struct VissueServer {
     layout: Layout,
     router: Router,
     cache: Arc<RwLock<HashMap<PathBuf, CachedCatalog>>>,
+    /// One catalog load at a time. Concurrent tool calls share that parse
+    /// instead of each retaining its own copy of the corpus.
+    loads: Arc<Mutex<()>>,
 }
 
 async fn run_blocking<T, F>(f: F) -> Result<T, McpError>
@@ -124,10 +239,8 @@ fn stamp_issues_dir(dir: &Path) -> (usize, u64, Option<SystemTime>) {
     (count, total_len, max_mtime)
 }
 
-fn collect_mtimes(layout: &Layout) -> Vec<ProjectStamp> {
-    let Ok(projects) = vissue_core::store::list_projects(layout) else {
-        return Vec::new();
-    };
+fn collect_mtimes(layout: &Layout) -> vissue_core::Result<Vec<ProjectStamp>> {
+    let projects = vissue_core::store::list_projects(layout)?;
     let mut out = Vec::with_capacity(projects.len());
     for project in projects {
         let path = layout.project_issues_path(&project);
@@ -143,7 +256,7 @@ fn collect_mtimes(layout: &Layout) -> Vec<ProjectStamp> {
             ledger_summary,
         });
     }
-    out
+    Ok(out)
 }
 
 /// Which list a completion request is asking for.
@@ -162,38 +275,14 @@ struct RejectDest {
 fn target_result(result: vissue_core::Result<String>) -> Result<CallToolResult, McpError> {
     match result {
         Ok(text) => Ok(CallToolResult::success(vec![ContentBlock::text(text)])),
-        Err(Error::LeaseRewriteOnMain { branch }) => Err(McpError::new(
-            rmcp::model::ErrorCode(-32010),
-            format!("lease-rewrite is refused on a main ref: {branch}"),
-            Some(serde_json::json!({
-                "code": "lease_rewrite_on_main",
-                "branch": branch,
-            })),
-        )),
-        Err(Error::InvalidBranch { branch }) => Err(McpError::invalid_params(
-            format!("invalid branch: {branch}"),
-            Some(serde_json::json!({
-                "code": "invalid_branch",
-                "branch": branch,
-            })),
-        )),
-        Err(Error::RetargetNeedsBoth) => Err(McpError::invalid_params(
-            "retarget needs --from and --to",
-            Some(serde_json::json!({ "code": "retarget_needs_both" })),
-        )),
-        Err(Error::IssueNotFound { id }) => Err(McpError::new(
-            rmcp::model::ErrorCode(-32004),
-            format!("issue {id} not found"),
-            Some(serde_json::json!({ "code": "not_found", "id": id })),
-        )),
-        Err(err) => Err(McpError::internal_error(format!("{err}"), None)),
+        Err(err) => Err(tool_error(err)),
     }
 }
 
-fn text<E: std::fmt::Display>(result: Result<String, E>) -> Result<CallToolResult, McpError> {
+fn text(result: vissue_core::Result<String>) -> Result<CallToolResult, McpError> {
     match result {
         Ok(s) => Ok(CallToolResult::success(vec![ContentBlock::text(s)])),
-        Err(e) => Err(McpError::internal_error(format!("{e}"), None)),
+        Err(e) => Err(tool_error(e)),
     }
 }
 
@@ -208,22 +297,29 @@ impl VissueServer {
             layout,
             router,
             cache: Arc::new(RwLock::new(HashMap::new())),
+            loads: Arc::new(Mutex::new(())),
         })
     }
 
     #[cfg(test)]
     pub fn with_layout(layout: Layout) -> Self {
+        Self::with_router(Router::unrouted(layout))
+    }
+
+    #[cfg(test)]
+    fn with_router(router: Router) -> Self {
         Self {
-            router: Router::unrouted(layout.clone()),
-            layout,
+            layout: router.default_layout().clone(),
+            router,
             cache: Arc::new(RwLock::new(HashMap::new())),
+            loads: Arc::new(Mutex::new(())),
         }
     }
 
     fn layout_for_id(&self, id: &str) -> vissue_core::Result<Layout> {
-        if self.router.unique_layouts().len() == 1
-            && let Some(cat) = self.valid_cached_catalog(&self.layout)
-        {
+        checked_issue_id(id)?;
+        if self.router.unique_layouts().len() == 1 {
+            let cat = self.cached_catalog(&self.layout)?;
             return if cat.by_id.contains_key(id) {
                 Ok(self.layout.clone())
             } else {
@@ -310,6 +406,10 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<ListArgs>,
     ) -> Result<Json<Vec<IssueRow>>, McpError> {
+        let limit = args
+            .limit
+            .map(|n| bound_row_limit("limit", n))
+            .transpose()?;
         let server = self.clone();
         run_blocking(move || {
             structured(server.list_rows_cached(
@@ -321,7 +421,7 @@ impl VissueServer {
                     args.claimed_by,
                     args.parent,
                     args.tag,
-                    args.limit,
+                    limit,
                 ),
             ))
         })
@@ -340,6 +440,10 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<ReadyArgs>,
     ) -> Result<Json<Vec<IssueRow>>, McpError> {
+        let limit = args
+            .limit
+            .map(|n| bound_row_limit("limit", n))
+            .transpose()?;
         let server = self.clone();
         run_blocking(move || {
             structured(server.list_rows_cached(
@@ -351,7 +455,7 @@ impl VissueServer {
                     args.claimed_by,
                     args.parent,
                     args.tag,
-                    args.limit,
+                    limit,
                 ),
             ))
         })
@@ -853,16 +957,9 @@ impl VissueServer {
         Parameters(args): Parameters<AgendaArgs>,
     ) -> Result<CallToolResult, McpError> {
         let server = self.clone();
-        run_blocking(move || {
-            text(server.cached_catalog(&server.layout).and_then(|cat| {
-                report::agenda_in(
-                    &cat.issues,
-                    args.days.unwrap_or(14),
-                    args.project.as_deref(),
-                )
-            }))
-        })
-        .await
+        let days = args.days.unwrap_or(14);
+        let project = args.project.clone();
+        run_blocking(move || text(server.agenda_text(days, project.as_deref()))).await
     }
 
     #[tool(
@@ -899,14 +996,11 @@ impl VissueServer {
     ) -> Result<CallToolResult, McpError> {
         let server = self.clone();
         run_blocking(move || {
-            text(server.cached_catalog(&server.layout).and_then(|cat| {
-                report::count_in(
-                    &cat.issues,
-                    args.project.as_deref(),
-                    args.state.as_deref(),
-                    args.ready.unwrap_or(false),
-                )
-            }))
+            text(server.count_text(
+                args.project.as_deref(),
+                args.state.as_deref(),
+                args.ready.unwrap_or(false),
+            ))
         })
         .await
     }
@@ -923,13 +1017,16 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<SearchArgs>,
     ) -> Result<CallToolResult, McpError> {
+        if args.query.trim().is_empty() {
+            return Err(McpError::invalid_params(
+                "search query must not be empty",
+                Some(serde_json::json!({ "code": "invalid_query" })),
+            ));
+        }
+        let limit = bound_row_limit("limit", args.limit.unwrap_or(SEARCH_DEFAULT_LIMIT))?;
         let server = self.clone();
         run_blocking(move || {
-            json_rows(server.search_rows_cached(
-                &args.query,
-                args.limit.unwrap_or(SEARCH_DEFAULT_LIMIT),
-                args.project.as_deref(),
-            ))
+            json_rows(server.search_rows_cached(&args.query, limit, args.project.as_deref()))
         })
         .await
     }
@@ -946,6 +1043,7 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<RelatedArgs>,
     ) -> Result<CallToolResult, McpError> {
+        let limit = bound_row_limit("limit", args.limit.unwrap_or(20))?;
         let server = self.clone();
         run_blocking(move || {
             text(server.layout_for_id(&args.issue_id).and_then(|layout| {
@@ -953,7 +1051,7 @@ impl VissueServer {
                     &layout,
                     &args.issue_id,
                     args.depth.unwrap_or(2),
-                    args.limit.unwrap_or(20),
+                    limit,
                     args.format.as_deref().unwrap_or("text"),
                 )
             }))
@@ -1029,10 +1127,14 @@ impl VissueServer {
     ) -> Result<CallToolResult, McpError> {
         let server = self.clone();
         run_blocking(move || {
+            let limits = vissue_core::catalog::ExcerptLimits::default();
             text(
                 server
-                    .layout_for_id(&args.issue_id)
-                    .and_then(|layout| agent::body_excerpt(&layout, &args.issue_id)),
+                    .cached_catalog_for_id(&args.issue_id)
+                    .and_then(|(_, cat)| {
+                        let excerpt = cat.service().excerpt_with(&args.issue_id, limits)?;
+                        Ok(catalog::format_body_excerpt(&excerpt, limits))
+                    }),
             )
         })
         .await
@@ -1283,12 +1385,13 @@ impl VissueServer {
         &self,
         Parameters(args): Parameters<EventsArgs>,
     ) -> Result<CallToolResult, McpError> {
+        let limit = bound_row_limit("limit", args.limit.unwrap_or(50))?;
         let server = self.clone();
         run_blocking(move || {
             text(events::since_report(
                 &server.layout,
                 args.since.unwrap_or(0),
-                args.limit.unwrap_or(50),
+                limit,
             ))
         })
         .await
@@ -1745,11 +1848,22 @@ impl Narrow {
     }
 }
 
+fn merge_search_hits(mut hits: Vec<SearchHit>, limit: usize) -> Vec<SearchHit> {
+    hits.sort_by(|a, b| {
+        a.priority
+            .cmp(&b.priority)
+            .then_with(|| a.state.cmp(&b.state))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    hits.truncate(limit);
+    hits
+}
+
 /// A read's JSON rows, as text and as structured content.
 fn json_rows<T: serde::Serialize>(
     result: vissue_core::Result<T>,
 ) -> Result<CallToolResult, McpError> {
-    let value = result.map_err(|err| McpError::internal_error(format!("{err}"), None))?;
+    let value = result.map_err(tool_error)?;
     let json = serde_json::to_value(&value)
         .map_err(|err| McpError::internal_error(format!("{err}"), None))?;
     Ok(CallToolResult::structured(json))
@@ -1827,55 +1941,70 @@ fn collect_list_rows(
 }
 
 impl VissueServer {
-    fn valid_cached_catalog(&self, layout: &Layout) -> Option<CachedCatalog> {
-        let key = layout.projects_dir();
+    fn cache_key(layout: &Layout) -> PathBuf {
+        let path = layout.projects_dir();
+        path.canonicalize().unwrap_or(path)
+    }
+
+    fn lookup_fresh(&self, layout: &Layout) -> vissue_core::Result<Option<CachedCatalog>> {
+        let key = Self::cache_key(layout);
         let generation = events::generation(layout);
-        let mtimes = collect_mtimes(layout);
+        let mtimes = collect_mtimes(layout)?;
         let guard = self
             .cache
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
+        Ok(guard
             .get(&key)
             .filter(|entry| entry.generation == generation && entry.mtimes == mtimes)
-            .cloned()
+            .cloned())
     }
 
     fn cached_catalog(&self, layout: &Layout) -> vissue_core::Result<CachedCatalog> {
-        let key = layout.projects_dir();
-        let generation = events::generation(layout);
-        let mtimes = collect_mtimes(layout);
-        {
-            let guard = self
-                .cache
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(entry) = guard.get(&key)
-                && entry.generation == generation
-                && entry.mtimes == mtimes
-            {
-                return Ok(entry.clone());
-            }
+        if let Some(hit) = self.lookup_fresh(layout)? {
+            return Ok(hit);
         }
+        let _load = self
+            .loads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(hit) = self.lookup_fresh(layout)? {
+            return Ok(hit);
+        }
+        let key = Self::cache_key(layout);
+        let generation = events::generation(layout);
+        let mtimes = collect_mtimes(layout)?;
         let issues = Arc::new(catalog::load_recs(layout)?);
         let by_id = Arc::new(catalog::index_by_id(&issues));
-        // Store the pre-load `(generation, mtimes)` stamp so a concurrent
-        // external write during `load_recs` is detected on the next read.
         let fresh = CachedCatalog {
             generation,
-            mtimes,
+            mtimes: mtimes.clone(),
             issues,
             by_id,
         };
-        let mut guard = self
-            .cache
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.insert(key, fresh.clone());
+        // A write that landed during the read changed the stamp. Keep the
+        // bytes for this caller and leave them out of the map, so the next
+        // call reloads instead of trusting a torn snapshot.
+        let generation_now = events::generation(layout);
+        let mtimes_now = collect_mtimes(layout)?;
+        if generation_now == generation && mtimes_now == mtimes {
+            let mut guard = self
+                .cache
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(existing) = guard.get(&key)
+                && existing.generation == generation
+                && existing.mtimes == mtimes
+            {
+                return Ok(existing.clone());
+            }
+            guard.insert(key, fresh.clone());
+        }
         Ok(fresh)
     }
 
     fn cached_catalog_for_id(&self, id: &str) -> vissue_core::Result<(Layout, CachedCatalog)> {
+        checked_issue_id(id)?;
         if self.router.unique_layouts().len() == 1 {
             let cat = self.cached_catalog(&self.layout)?;
             if !cat.by_id.contains_key(id) {
@@ -2018,30 +2147,67 @@ impl VissueServer {
     }
 
     /// Search hits in the order `vissue search --json` prints them.
+    ///
+    /// A named project is the directory the route stores, which is not always
+    /// the key the caller typed. With no project, every tracker is one list
+    /// under one limit.
     fn search_rows_cached(
         &self,
         query: &str,
         limit: usize,
         project: Option<&str>,
     ) -> vissue_core::Result<Vec<SearchHit>> {
-        // The project argument selects the tracker `route` names, then keeps
-        // issues whose project is that same string. `vissue search --json` does
-        // this, so a routed name and a directory name stay in step.
-        let home = match project {
-            Some(name) => self.router.route(name).layout,
-            None => self.layout.clone(),
-        };
-        let cat = self.cached_catalog(&home)?;
         if let Some(name) = project {
+            let pref = self.router.route(name);
+            let cat = self.cached_catalog(&pref.layout)?;
             let filtered: Vec<IssueRec> = cat
                 .issues
                 .iter()
-                .filter(|rec| rec.project == name)
+                .filter(|rec| rec.project == pref.dir)
                 .cloned()
                 .collect();
             return CatalogService::from_recs(&filtered).search(query, limit);
         }
-        cat.service().search(query, limit)
+        let layouts = self.router.unique_layouts();
+        if layouts.len() == 1 {
+            let cat = self.cached_catalog(layouts[0])?;
+            return cat.service().search(query, limit);
+        }
+        let mut hits = Vec::new();
+        for layout in layouts {
+            let cat = self.cached_catalog(layout)?;
+            let cap = cat.issues.len().max(1);
+            hits.extend(cat.service().search(query, cap)?);
+        }
+        Ok(merge_search_hits(hits, limit))
+    }
+
+    fn agenda_text(&self, days: i64, project: Option<&str>) -> vissue_core::Result<String> {
+        if !self.router.is_routed() {
+            let cat = self.cached_catalog(&self.layout)?;
+            return report::agenda_in(&cat.issues, days, project);
+        }
+        if let Some(name) = project {
+            let pref = self.router.route(name);
+            let cat = self.cached_catalog(&pref.layout)?;
+            return report::agenda_in(&cat.issues, days, Some(&pref.dir));
+        }
+        let (recs, _) = self.collect_visible_recs_cached(None)?;
+        report::agenda_in(&recs, days, None)
+    }
+
+    fn count_text(
+        &self,
+        project: Option<&str>,
+        state: Option<&str>,
+        ready: bool,
+    ) -> vissue_core::Result<String> {
+        if !self.router.is_routed() {
+            let cat = self.cached_catalog(&self.layout)?;
+            return report::count_in(&cat.issues, project, state, ready);
+        }
+        let (recs, _) = self.collect_visible_recs_cached(project)?;
+        report::count_in(&recs, None, state, ready)
     }
 
     /// One issue's org text, addressed rather than queried.
@@ -3350,5 +3516,150 @@ mod tests {
         );
         let info = server.get_info();
         assert!(info.capabilities.tools.is_some());
+    }
+
+    #[test]
+    fn the_catalog_cache_is_shared_until_the_corpus_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path(), DEFAULT_PREFIX);
+        std::fs::create_dir_all(layout.projects_dir()).unwrap();
+        ops::create(&layout, "demo", "one", CreateOpts::default()).unwrap();
+        let server = VissueServer::with_layout(layout.clone());
+        let first = server.cached_catalog(&layout).unwrap();
+        let second = server.cached_catalog(&layout).unwrap();
+        assert!(Arc::ptr_eq(&first.issues, &second.issues));
+        assert_eq!(server.cache.read().unwrap().len(), 1);
+
+        let mut threads = Vec::new();
+        for _ in 0..8 {
+            let server = server.clone();
+            let layout = layout.clone();
+            threads.push(std::thread::spawn(move || {
+                server.cached_catalog(&layout).unwrap()
+            }));
+        }
+        for thread in threads {
+            let hit = thread.join().unwrap();
+            assert!(Arc::ptr_eq(&first.issues, &hit.issues));
+        }
+        assert_eq!(server.cache.read().unwrap().len(), 1);
+
+        ops::create(&layout, "demo", "two", CreateOpts::default()).unwrap();
+        let third = server.cached_catalog(&layout).unwrap();
+        assert!(!Arc::ptr_eq(&first.issues, &third.issues));
+        assert_eq!(third.issues.len(), 2);
+        assert_eq!(server.cache.read().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn search_follows_a_route_whose_directory_is_not_its_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("vault");
+        let work = tmp.path().join("work");
+        std::fs::create_dir_all(vault.join("Software")).unwrap();
+        std::fs::create_dir_all(work.join("Issues")).unwrap();
+        let cfg = tmp.path().join("config.toml");
+        std::fs::write(
+            &cfg,
+            format!(
+                "[layouts.work]\nroot = \"{}\"\nprefix = \"Issues\"\n\n[routes]\nalias = {{ layout = \"work\", project_dir = \"aliasdir\" }}\n",
+                work.display()
+            ),
+        )
+        .unwrap();
+        let router = Router::from_file(Layout::new(&vault, DEFAULT_PREFIX), &cfg).unwrap();
+        let pref = router.route("alias");
+        ops::create(
+            &pref.layout,
+            &pref.dir,
+            "routedneedle",
+            CreateOpts {
+                deadline: Some("<2020-01-01 Wed>"),
+                ..CreateOpts::default()
+            },
+        )
+        .unwrap();
+        let server = VissueServer::with_router(router);
+        let hits = server
+            .search_rows_cached("routedneedle", 20, Some("alias"))
+            .unwrap();
+        assert!(hits.iter().any(|hit| hit.project == "aliasdir"), "{hits:?}");
+        let all = server.search_rows_cached("routedneedle", 20, None).unwrap();
+        assert!(all.iter().any(|hit| hit.project == "aliasdir"), "{all:?}");
+        let agenda = server.agenda_text(1, Some("alias")).unwrap();
+        assert!(agenda.contains("aliasdir"), "{agenda}");
+        let counted = server.count_text(Some("alias"), None, false).unwrap();
+        assert_eq!(counted.trim(), "1", "{counted}");
+    }
+
+    #[tokio::test]
+    async fn a_blank_id_and_a_zero_limit_are_invalid_parameters() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path(), DEFAULT_PREFIX);
+        std::fs::create_dir_all(layout.projects_dir()).unwrap();
+        ops::create(&layout, "demo", "one", CreateOpts::default()).unwrap();
+        let server = VissueServer::with_layout(layout);
+        let id = vissue_core::store::load_all(&server.layout).unwrap()[0]
+            .1
+            .id
+            .clone();
+
+        let missing = match server
+            .vissue_show(Parameters(IdArgs {
+                issue_id: "missing-id".into(),
+            }))
+            .await
+        {
+            Err(err) => format!("{err:?}"),
+            Ok(_) => panic!("missing id was accepted"),
+        };
+        assert!(missing.contains("missing-id"), "{missing}");
+        assert!(missing.contains("not_found"), "{missing}");
+
+        let blank = match server
+            .vissue_show(Parameters(IdArgs {
+                issue_id: "  ".into(),
+            }))
+            .await
+        {
+            Err(err) => format!("{err:?}"),
+            Ok(_) => panic!("blank id was accepted"),
+        };
+        assert!(blank.contains("invalid_id"), "{blank}");
+        assert!(blank.contains("issue_id"), "{blank}");
+
+        let zero = match server
+            .vissue_list(Parameters(ListArgs {
+                limit: Some(0),
+                ..Default::default()
+            }))
+            .await
+        {
+            Err(err) => format!("{err:?}"),
+            Ok(_) => panic!("limit 0 was accepted"),
+        };
+        assert!(zero.contains("invalid_limit"), "{zero}");
+        assert!(zero.contains("1 to 10000"), "{zero}");
+
+        let weight = match server
+            .vissue_update(Parameters(UpdateArgs {
+                issue_id: id,
+                state: None,
+                priority: None,
+                block: Some("demo-other".into()),
+                unblock: None,
+                weight: Some(0.0),
+                edge: None,
+                if_state: None,
+                if_gen: None,
+                files: None,
+                effort: None,
+            }))
+            .await
+        {
+            Err(err) => format!("{err:?}"),
+            Ok(_) => panic!("weight 0 was accepted"),
+        };
+        assert!(weight.contains("greater than zero"), "{weight}");
     }
 }

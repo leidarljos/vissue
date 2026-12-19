@@ -148,11 +148,14 @@ fn project_of_id(state: &OwnerState, id: &str) -> Option<String> {
 /// Reload the full catalog from disk. Used for multi-project operations whose
 /// touched set is not known ahead of time (`release`, whole-vault `normalize`).
 fn refresh_full(state: &OwnerState) -> Arc<Catalog> {
+    let _gate = state.publish.lock().unwrap_or_else(|p| p.into_inner());
     let Ok(recs) = load_recs(&state.layout) else {
         return state.snapshot();
     };
+    let projects = vissue_core::store::list_projects(&state.layout).unwrap_or_default();
+    let generation = events::generation(&state.layout);
     let mut guard = state.catalog.write().unwrap_or_else(|p| p.into_inner());
-    Arc::make_mut(&mut *guard).apply_full(&state.layout, recs, Vec::new(), None);
+    Arc::make_mut(&mut *guard).install_full(generation, projects, recs, Vec::new(), None);
     Arc::clone(&*guard)
 }
 
@@ -169,15 +172,19 @@ fn refresh_projects(state: &OwnerState, projects: &[String]) -> Arc<Catalog> {
     if unique.is_empty() {
         return refresh_full(state);
     }
+    let _gate = state.publish.lock().unwrap_or_else(|p| p.into_inner());
     let mut parts = Vec::with_capacity(unique.len());
     for project in unique {
         let Ok(recs) = load_project_recs(&state.layout, project) else {
+            drop(_gate);
             return refresh_full(state);
         };
-        parts.push((project.to_string(), recs));
+        let listed = state.layout.project_issues_path(project).exists();
+        parts.push((project.to_string(), recs, listed));
     }
+    let generation = events::generation(&state.layout);
     let mut guard = state.catalog.write().unwrap_or_else(|p| p.into_inner());
-    Arc::make_mut(&mut *guard).replace_projects(&state.layout, parts);
+    Arc::make_mut(&mut *guard).install_projects(generation, parts);
     Arc::clone(&*guard)
 }
 

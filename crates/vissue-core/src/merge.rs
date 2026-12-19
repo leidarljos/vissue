@@ -411,9 +411,13 @@ const LIST_PROPERTIES: &[&str] = &[
 /// A set property merged by token: ours as written, less what either side
 /// removed, then what theirs added.
 fn merge_tokens(base: Option<&str>, ours: Option<&str>, theirs: Option<&str>) -> Option<String> {
+    // Same separators as `:FILES:` and `:BLOCKED_BY:` readers. A comma list
+    // and a space list are one set, so two writers can add tokens together.
     let split = |v: Option<&str>| -> Vec<String> {
         v.unwrap_or("")
-            .split_whitespace()
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
             .map(str::to_string)
             .collect()
     };
@@ -1289,6 +1293,28 @@ mod tests {
         assert_eq!(
             heading(&m.text, "acme-1a2b").properties["DEEDS"],
             "deed-a deed-b deed-c"
+        );
+    }
+
+    /// Comma-separated files and space-separated files are one token set.
+    #[test]
+    fn files_added_on_both_sides_merge_commas_and_spaces() {
+        let with = |files: &str| {
+            format!(
+                "{HEAD}* TODO [#A] Work\n:PROPERTIES:\n:ID:       acme-1a2b\n:FILES:    {files}\n:END:\n"
+            )
+        };
+        let m = merge_tracker(
+            "acme",
+            &with("a.rs"),
+            &with("a.rs b.rs"),
+            &with("a.rs, c.rs,d.rs"),
+        )
+        .unwrap();
+        assert_eq!(m.conflicts, 0, "{}", m.text);
+        assert_eq!(
+            heading(&m.text, "acme-1a2b").properties["FILES"],
+            "a.rs b.rs c.rs d.rs"
         );
     }
 

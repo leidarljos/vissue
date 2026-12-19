@@ -1131,6 +1131,38 @@ fn is_vissue_headline(lines: &[&str], i: usize, keywords: &[String]) -> bool {
 
 /// The `:ID:` of the heading at `start`, borrowed from the line it sits on;
 /// [`is_vissue_headline`] calls this once per line.
+/// Where a drawer that starts at `start` stops.
+///
+/// A `:END:` closes it, even when a headline-looking line sits inside, so a
+/// finished drawer keeps its text. A later `:PROPERTIES:` means that headline
+/// opened the next heading and this drawer never closed. A tear with neither
+/// ends the drawer at the headline, or at EOF when there is no headline.
+fn drawer_limit(lines: &[&str], start: usize) -> usize {
+    let mut headline_at = None;
+    let mut i = start;
+    while i < lines.len() {
+        let trimmed = lines[i].trim();
+        if trimmed.eq_ignore_ascii_case(":END:") {
+            return i;
+        }
+        if headline_at.is_none() && is_headline(lines[i]) {
+            headline_at = Some(i);
+        } else if let Some(at) = headline_at
+            && trimmed.eq_ignore_ascii_case(":PROPERTIES:")
+        {
+            return at;
+        }
+        i += 1;
+    }
+    headline_at.unwrap_or(i)
+}
+
+fn consume_drawer_end(lines: &[&str], i: &mut usize) {
+    if *i < lines.len() && lines[*i].trim().eq_ignore_ascii_case(":END:") {
+        *i += 1;
+    }
+}
+
 fn peek_heading_id<'a>(lines: &[&'a str], start: usize) -> Option<&'a str> {
     let mut i = start + 1;
     while i < lines.len()
@@ -1150,7 +1182,8 @@ fn peek_heading_id<'a>(lines: &[&'a str], start: usize) -> Option<&'a str> {
         }
         if trimmed.eq_ignore_ascii_case(":PROPERTIES:") {
             i += 1;
-            while i < lines.len() && !lines[i].trim().eq_ignore_ascii_case(":END:") {
+            let end = drawer_limit(lines, i);
+            while i < end {
                 let line = lines[i].trim();
                 if let Some(rest) = line.strip_prefix(':')
                     && let Some((key, value)) = rest.split_once(':')
@@ -1168,12 +1201,8 @@ fn peek_heading_id<'a>(lines: &[&'a str], start: usize) -> Option<&'a str> {
             return None;
         }
         i += 1;
-        while i < lines.len() && !lines[i].trim().eq_ignore_ascii_case(":END:") {
-            i += 1;
-        }
-        if i < lines.len() {
-            i += 1;
-        }
+        i = drawer_limit(lines, i);
+        consume_drawer_end(lines, &mut i);
     }
     None
 }
@@ -1232,7 +1261,8 @@ fn parse_heading(
         }
         if trimmed.eq_ignore_ascii_case(":PROPERTIES:") {
             i += 1;
-            while i < lines.len() && !lines[i].trim().eq_ignore_ascii_case(":END:") {
+            let end = drawer_limit(lines, i);
+            while i < end {
                 let line = lines[i].trim();
                 if let Some(rest) = line.strip_prefix(':')
                     && let Some(idx) = rest.find(':')
@@ -1261,32 +1291,25 @@ fn parse_heading(
                 }
                 i += 1;
             }
-            if i < lines.len() {
-                i += 1;
-            }
+            consume_drawer_end(lines, &mut i);
             continue;
         }
         if trimmed.eq_ignore_ascii_case(":LOGBOOK:") {
             i += 1;
-            while i < lines.len() && !lines[i].trim().eq_ignore_ascii_case(":END:") {
+            let end = drawer_limit(lines, i);
+            while i < end {
                 if !lines[i].trim().is_empty() {
                     logbook.push(parse_log_line(lines[i]));
                 }
                 i += 1;
             }
-            if i < lines.len() {
-                i += 1;
-            }
+            consume_drawer_end(lines, &mut i);
             continue;
         }
         let drawer_start = i;
         i += 1;
-        while i < lines.len() && !lines[i].trim().eq_ignore_ascii_case(":END:") {
-            i += 1;
-        }
-        if i < lines.len() {
-            i += 1;
-        }
+        i = drawer_limit(lines, i);
+        consume_drawer_end(lines, &mut i);
         let mut drawer = lines[drawer_start..i].join("\n");
         drawer.push('\n');
         extra_drawers.push(drawer);
@@ -1609,6 +1632,27 @@ fn stamped_tracker_key(path: &Path) -> Option<FileKey> {
 
 /// Direct lookup of the longest top-level exact-case project named by `id`
 /// without walking the entire projects directory.
+/// A project-relative path of one or two components, with no `..` escape.
+fn project_rel_is_safe(candidate: &str) -> bool {
+    if candidate.is_empty()
+        || candidate.starts_with('/')
+        || candidate.starts_with('\\')
+        || candidate.contains("..")
+        || candidate.contains('\\')
+        || candidate.contains('\0')
+    {
+        return false;
+    }
+    let mut parts = 0usize;
+    for part in candidate.split('/') {
+        parts += 1;
+        if parts > 2 || part.is_empty() || part.starts_with('.') {
+            return false;
+        }
+    }
+    true
+}
+
 pub(crate) fn direct_named_project(layout: &Layout, id: &str) -> Option<String> {
     let projects_dir = layout.projects_dir();
     for (idx, _) in id.rmatch_indices('-') {
@@ -1616,17 +1660,24 @@ pub(crate) fn direct_named_project(layout: &Layout, id: &str) -> Option<String> 
             continue;
         }
         let candidate = &id[..idx];
-        if candidate.starts_with('.')
-            || candidate.contains('/')
-            || candidate.contains('\\')
-            || candidate.contains("..")
-        {
+        if !project_rel_is_safe(candidate) {
             continue;
         }
         let dir = projects_dir.join(candidate);
-        if dir.join("issues.org").exists() && dir.is_dir() {
-            return Some(candidate.to_string());
+        let board = dir.join("issues.org");
+        if !dir.is_dir() || !board.exists() {
+            continue;
         }
+        // A nested `parent/sub` is a tracker only when it carries the stamp.
+        // A notes file that happens to be named `issues.org` is not one, and
+        // parsing it as a project would fail a show of a slash id.
+        if candidate.contains('/') {
+            if stamped_tracker_key(&board).is_some() {
+                return Some(candidate.to_string());
+            }
+            continue;
+        }
+        return Some(candidate.to_string());
     }
     None
 }
@@ -2742,6 +2793,108 @@ mod tests {
         let found = find_by_id(&layout, "Infra/brio-3c4d")
             .unwrap()
             .expect("nested id resolves");
+        assert_eq!(found.2, "Infra/brio");
+    }
+
+    #[test]
+    fn an_unclosed_drawer_does_not_swallow_the_next_issue() {
+        let content = concat!(
+            "#+TITLE: x issues\n\n",
+            "* TODO [#A] First\n",
+            ":PROPERTIES:\n",
+            ":ID:         x-aaaa\n",
+            "* TODO [#B] Second\n",
+            ":PROPERTIES:\n",
+            ":ID:         x-bbbb\n",
+            ":END:\n\n",
+            "Second body.\n",
+        );
+        let doc = IssueDoc::parse("x", PathBuf::from("/tmp/x.org"), content).unwrap();
+        assert_eq!(
+            doc.headings
+                .iter()
+                .map(|h| h.id.as_str())
+                .collect::<Vec<_>>(),
+            ["x-aaaa", "x-bbbb"]
+        );
+        assert_eq!(doc.headings[1].body, "Second body.");
+    }
+
+    #[test]
+    fn a_closed_drawer_keeps_a_headline_looking_line() {
+        let content = concat!(
+            "#+TITLE: x issues\n\n",
+            "* TODO [#A] First\n",
+            ":PROPERTIES:\n",
+            ":ID:         x-aaaa\n",
+            ":END:\n",
+            ":LOGBOOK:\n",
+            "* TODO quoted inside\n",
+            ":END:\n\n",
+            "Body.\n\n",
+            "* TODO [#B] Second\n",
+            ":PROPERTIES:\n",
+            ":ID:         x-bbbb\n",
+            ":END:\n",
+        );
+        let doc = IssueDoc::parse("x", PathBuf::from("/tmp/x.org"), content).unwrap();
+        assert_eq!(
+            doc.headings
+                .iter()
+                .map(|h| h.id.as_str())
+                .collect::<Vec<_>>(),
+            ["x-aaaa", "x-bbbb"]
+        );
+        assert_eq!(doc.headings[0].body, "Body.");
+        assert!(
+            doc.headings[0].logbook.iter().any(|entry| entry
+                .raw
+                .as_deref()
+                .unwrap_or("")
+                .contains("quoted")),
+            "{:?}",
+            doc.headings[0].logbook
+        );
+    }
+
+    #[test]
+    fn direct_named_project_resolves_a_nested_id_and_rejects_dotdot() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path(), "Software");
+        let heading = |id: &str| {
+            format!(
+                "#+VISSUE: 1\n#+TODO: TODO | DONE\n\n* TODO Work\n:PROPERTIES:\n:ID: {id}\n:END:\n"
+            )
+        };
+        for (rel, id) in [
+            ("acme", "acme-1a2b"),
+            ("Infra/brio", "Infra/brio-3c4d"),
+            ("Infra/notes", "Infra/notes-9z9z"),
+        ] {
+            let path = dir.path().join("Software").join(rel).join("issues.org");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let text = if rel.ends_with("notes") {
+                "* TODO no id here\n".to_string()
+            } else {
+                heading(id)
+            };
+            fs::write(&path, text).unwrap();
+        }
+        assert_eq!(
+            direct_named_project(&layout, "acme-1a2b").as_deref(),
+            Some("acme")
+        );
+        assert_eq!(
+            direct_named_project(&layout, "Infra/brio-3c4d").as_deref(),
+            Some("Infra/brio")
+        );
+        assert!(direct_named_project(&layout, "Infra/notes-9z9z").is_none());
+        assert!(direct_named_project(&layout, "../brio-3c4d").is_none());
+        assert!(direct_named_project(&layout, "Infra/../../brio-3c4d").is_none());
+        assert!(direct_named_project(&layout, "Infra/brio/deep-1a2b").is_none());
+        let found = find_by_id(&layout, "Infra/brio-3c4d")
+            .unwrap()
+            .expect("nested id");
         assert_eq!(found.2, "Infra/brio");
     }
 

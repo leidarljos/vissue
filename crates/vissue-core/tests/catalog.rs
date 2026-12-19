@@ -336,6 +336,38 @@ fn ready_waits_on_an_ordered_sibling() {
     );
 }
 
+/// Order is `line_start`, not the order the children were stored. The earliest
+/// open sibling is the only ready one, however many follow it.
+#[test]
+fn ready_holds_every_later_ordered_sibling_by_line() {
+    let mut parent = issue("atlas", "atlas-root", "TODO", "Sequence");
+    parent
+        .heading
+        .properties
+        .insert("ORDERED".into(), "t".into());
+    parent.heading.line_start = 1;
+    let mut kids = Vec::new();
+    for (n, line) in [(0, 30usize), (1, 10), (2, 20), (3, 40)] {
+        let mut kid = issue("atlas", &format!("atlas-c{n}"), "TODO", "Step");
+        kid.heading
+            .properties
+            .insert("PARENT".into(), "atlas-root".into());
+        kid.heading.line_start = line;
+        kids.push(kid);
+    }
+    let mut recs = vec![parent];
+    recs.extend(kids);
+    let held = CatalogService::from_recs(&recs).ready(None).unwrap();
+    let ready = ids(&held);
+    assert!(
+        ready.contains(&"atlas-c1"),
+        "earliest line was held: {ready:?}"
+    );
+    assert!(!ready.contains(&"atlas-c0"), "{ready:?}");
+    assert!(!ready.contains(&"atlas-c2"), "{ready:?}");
+    assert!(!ready.contains(&"atlas-c3"), "{ready:?}");
+}
+
 #[test]
 fn search_matches_filetags_and_a_group_tag() {
     let mut recs = corpus();
@@ -765,6 +797,41 @@ fn excerpt_chars_cap_is_exact_and_stops_on_a_character_boundary() {
         );
     }
     assert_eq!(cut(1), "a\n...");
+}
+
+/// A torn range used to panic on `lines[from..to]` when `to < from`. A bad
+/// byte outside the window is not part of the excerpt. A bad byte inside it
+/// is replaced, and the read still returns.
+#[test]
+fn excerpt_survives_an_inverted_range_and_bad_utf8() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("issues.org");
+    let mut bytes = b"one\n".to_vec();
+    bytes.extend_from_slice(&[0xff, 0xfe]);
+    bytes.extend_from_slice(b"\nthree\n");
+    std::fs::write(&path, &bytes).unwrap();
+
+    let mut rec = issue("demo", "demo-bounds", "TODO", "Bounds");
+    rec.path = path;
+    rec.heading.line_start = 5;
+    rec.heading.line_end = 1;
+    let inverted = excerpt_from(&rec, ExcerptLimits::default()).unwrap();
+    assert_eq!(inverted.text, "");
+
+    rec.heading.line_start = 3;
+    rec.heading.line_end = 3;
+    let third = excerpt_from(&rec, limits_of(40, 4000)).unwrap();
+    assert_eq!(third.text, "three");
+
+    rec.heading.line_start = 2;
+    rec.heading.line_end = 2;
+    let bad = excerpt_from(&rec, limits_of(40, 4000)).unwrap();
+    assert_eq!(bad.text, "\u{FFFD}\u{FFFD}");
+
+    rec.heading.line_start = 1;
+    rec.heading.line_end = 1;
+    let first = excerpt_from(&rec, limits_of(0, 4000)).unwrap();
+    assert_eq!(first.text, "");
 }
 
 /// A sealed placeholder is the notice, not a capped slice of it.

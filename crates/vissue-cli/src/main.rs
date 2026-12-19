@@ -52,7 +52,22 @@ fn is_broken_pipe(error: &anyhow::Error) -> bool {
     error
         .chain()
         .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
-        .any(|io| io.kind() == std::io::ErrorKind::BrokenPipe)
+        .any(io_is_broken_pipe)
+}
+
+fn io_is_broken_pipe(io: &std::io::Error) -> bool {
+    if io.kind() == std::io::ErrorKind::BrokenPipe {
+        return true;
+    }
+    // A raw EPIPE / ERROR_BROKEN_PIPE sometimes arrives as an uncategorized
+    // kind. Treat that the same as `ErrorKind::BrokenPipe`.
+    match io.raw_os_error() {
+        #[cfg(unix)]
+        Some(32) => true,
+        #[cfg(windows)]
+        Some(109) => true,
+        _ => false,
+    }
 }
 
 #[derive(Parser)]
@@ -1241,7 +1256,10 @@ static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 fn main() {
     if let Err(e) = run() {
         if is_broken_pipe(&e) {
-            return;
+            // Skip destructors. A flush of the stdio buffer while the reader
+            // is already gone panics, and that panic is an exit 101 from a
+            // closed pipe.
+            std::process::exit(0);
         }
         eprintln!("vissue: {}", vissue_core::error::chain_line(&e));
         std::process::exit(1);
@@ -1316,7 +1334,7 @@ fn merge_driver(
                 "merge-driver: warning: the event log and locks may still be tracked; run git rm --cached on them before committing"
             );
         }
-        println!(
+        emitln!(
             "merge-driver: registered as {driver}; {} names issues.org and issues/*.org, {} keeps the event log and locks out of git; commit both so every clone merges the same way",
             attrs.display(),
             ignore.display()
@@ -2029,6 +2047,17 @@ fn quorum_met(id: &str, cast: usize, quorum: Option<usize>) -> bool {
 const EXCERPT_LINES_MAX: u64 = 10_000;
 const EXCERPT_CHARS_MAX: u64 = 1_000_000;
 
+/// Most rows `list`, `ready`, `search`, `related`, `events`, and `query` return.
+const ROW_LIMIT_MAX: usize = 10_000;
+
+fn enforce_row_limit(name: &str, value: usize) {
+    if (1..=ROW_LIMIT_MAX).contains(&value) {
+        return;
+    }
+    eprintln!("{name} accepts an integer from 1 to {ROW_LIMIT_MAX}");
+    std::process::exit(2);
+}
+
 fn excerpt_limits_for_body(
     lines: Option<&str>,
     chars: Option<&str>,
@@ -2600,7 +2629,7 @@ fn run() -> Result<()> {
                         })
                     })
                     .collect();
-                emit!("{}", serde_json::Value::Array(rows))
+                emitln!("{}", serde_json::to_string_pretty(&rows)?)
             } else {
                 let who = vissue_core::config::identity(&found);
                 let confidence = confidence.map(|p| p.to_string());
@@ -2668,13 +2697,7 @@ fn run() -> Result<()> {
             days,
             project,
             json,
-        } => {
-            emit_shape(
-                json,
-                || with_catalog(&layout, |svc| svc.agenda(days, project.as_deref())),
-                || agenda_routed(&router, days, project.as_deref()),
-            )?;
-        }
+        } => run_agenda(&router, &layout, days, project.as_deref(), json)?,
         Command::Hygiene { stale_days } => emit!("{}", hygiene_routed(&router, stale_days)?),
         Command::Whoami => emitln!("{}", vissue_core::config::identity(&layout)),
         Command::WaitingOn { id } => {
@@ -2703,29 +2726,7 @@ fn run() -> Result<()> {
             limit,
             json,
             project,
-        } => {
-            // A named project reads the tracker that project routes to.
-            let home = project
-                .as_deref()
-                .map_or_else(|| layout.clone(), |p| router.route(p).layout);
-            emit_shape(
-                json,
-                || -> Result<_> {
-                    let mut recs = vissue_core::catalog::load_recs(&home)?;
-                    if let Some(p) = project.as_deref() {
-                        recs.retain(|r| r.project == p);
-                    }
-                    Ok(vissue_core::catalog::CatalogService::from_recs(&recs)
-                        .search(&query, limit)?)
-                },
-                || -> Result<String> {
-                    match project.as_deref() {
-                        Some(p) => Ok(report::search_in(&home, &query, limit, Some(p))?),
-                        None => search_routed(&router, &query, limit),
-                    }
-                },
-            )?;
-        }
+        } => run_search(&router, &query, limit, project.as_deref(), json)?,
         Command::Children { id, json } => {
             let found = layout_for_id(&router, &id)?;
             emit_shape(
@@ -2756,6 +2757,7 @@ fn run() -> Result<()> {
             limit,
             format,
         } => {
+            enforce_row_limit("--limit", limit);
             let found = layout_for_id(&router, &id)?;
             emit!("{}", report::related(&found, &id, depth, limit, &format)?)
         }
@@ -2853,6 +2855,7 @@ fn run() -> Result<()> {
             run_project(&router, &layout, check)?;
         }
         Command::Events { since, limit } => {
+            enforce_row_limit("--limit", limit);
             emit!("{}", events::since_report(&layout, since, limit)?)
         }
         Command::Ping { detail } => {
@@ -3294,6 +3297,9 @@ fn print_rows(
     filter: &RowFilter,
     json: bool,
 ) -> Result<()> {
+    if let Some(n) = filter.limit {
+        enforce_row_limit("--limit", n);
+    }
     if filter.is_set() {
         emit!(
             "{}",
@@ -3496,6 +3502,9 @@ fn run_query(
     limit: Option<usize>,
     json: bool,
 ) -> Result<()> {
+    if let Some(n) = limit {
+        enforce_row_limit("--limit", n);
+    }
     let parsed = vissue_core::query::parse_query(expr)?;
     let recs = collect_visible_recs(router, project)?;
     let mut hits = vissue_core::query::filter_records_today(&parsed, &recs);
@@ -3672,7 +3681,10 @@ fn claims_routed(
 fn claims_json_routed(router: &Router, by: Option<&str>, project: Option<&str>) -> Result<String> {
     if let Some(p) = project {
         let pref = router.route(p);
-        return Ok(report::claims(&pref.layout, by, Some(&pref.dir), true)?);
+        let part = report::claims(&pref.layout, by, Some(&pref.dir), true)?;
+        let rows: Vec<serde_json::Value> = serde_json::from_str(part.trim())
+            .with_context(|| format!("parsing the claims of {}", pref.dir))?;
+        return Ok(format!("{}\n", serde_json::to_string_pretty(&rows)?));
     }
     vissue_core::catalog::with_shared_corpus(true, || {
         let mut rows: Vec<serde_json::Value> = Vec::new();
@@ -3682,7 +3694,7 @@ fn claims_json_routed(router: &Router, by: Option<&str>, project: Option<&str>) 
                 .with_context(|| format!("parsing the claims of {}", pref.dir))?;
             rows.extend(parsed);
         }
-        Ok(format!("{}\n", serde_json::to_string(&rows)?))
+        Ok(format!("{}\n", serde_json::to_string_pretty(&rows)?))
     })
 }
 
@@ -3821,12 +3833,120 @@ fn find_routed(router: &Router, spec: &str) -> Result<String> {
     Ok(out)
 }
 
-fn search_routed(router: &Router, query: &str, limit: usize) -> Result<String> {
-    let mut out = String::new();
-    for layout in router.unique_layouts() {
-        out.push_str(&report::search(layout, query, limit)?);
+fn run_agenda(
+    router: &Router,
+    layout: &Layout,
+    days: i64,
+    project: Option<&str>,
+    json: bool,
+) -> Result<()> {
+    // One layout keeps the catalog answer. A routed seat has to read every
+    // visible project, or `--json` stays on the process default while the
+    // text form follows the alias.
+    if json && router.is_routed() {
+        let rows = agenda_rows_routed(router, days, project)?;
+        emitln!("{}", serde_json::to_string_pretty(&rows)?);
+    } else {
+        emit_shape(
+            json,
+            || with_catalog(layout, |svc| svc.agenda(days, project)),
+            || agenda_routed(router, days, project),
+        )?;
     }
-    Ok(out)
+    Ok(())
+}
+
+fn run_search(
+    router: &Router,
+    query: &str,
+    limit: usize,
+    project: Option<&str>,
+    json: bool,
+) -> Result<()> {
+    if query.trim().is_empty() {
+        bail!("search query must not be empty");
+    }
+    enforce_row_limit("--limit", limit);
+    // Text and `--json` share one hit list: the routed directory, one limit
+    // across every tracker, and the same order.
+    let hits = search_hits(router, query, limit, project)?;
+    if json {
+        emitln!("{}", serde_json::to_string_pretty(&hits)?);
+    } else {
+        emit!("{}", format_search_hits(&hits));
+    }
+    Ok(())
+}
+
+fn search_hits(
+    router: &Router,
+    query: &str,
+    limit: usize,
+    project: Option<&str>,
+) -> Result<Vec<vissue_core::views::SearchHit>> {
+    if let Some(name) = project {
+        let pref = router.route(name);
+        let mut recs = vissue_core::catalog::load_recs(&pref.layout)?;
+        // The route key and the directory can differ (`project_dir`). The
+        // heading's project is the directory.
+        recs.retain(|r| r.project == pref.dir);
+        return Ok(vissue_core::catalog::CatalogService::from_recs(&recs).search(query, limit)?);
+    }
+    let layouts = router.unique_layouts();
+    if layouts.len() == 1 {
+        let recs = vissue_core::catalog::load_recs(layouts[0])?;
+        return Ok(vissue_core::catalog::CatalogService::from_recs(&recs).search(query, limit)?);
+    }
+    let mut hits = Vec::new();
+    for layout in layouts {
+        let recs = vissue_core::catalog::load_recs(layout)?;
+        let cap = recs.len().max(1);
+        hits.extend(vissue_core::catalog::CatalogService::from_recs(&recs).search(query, cap)?);
+    }
+    Ok(merge_search_hits(hits, limit))
+}
+
+fn merge_search_hits(
+    mut hits: Vec<vissue_core::views::SearchHit>,
+    limit: usize,
+) -> Vec<vissue_core::views::SearchHit> {
+    hits.sort_by(|a, b| {
+        a.priority
+            .cmp(&b.priority)
+            .then_with(|| a.state.cmp(&b.state))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    hits.truncate(limit);
+    hits
+}
+
+fn format_search_hits(hits: &[vissue_core::views::SearchHit]) -> String {
+    let mut out = String::new();
+    for h in hits {
+        out.push_str(&format!(
+            "{:<22} {:<9} [#{}]  {}  ({})\n",
+            h.id, h.state, h.priority, h.title, h.project
+        ));
+    }
+    out
+}
+
+fn agenda_rows_routed(
+    router: &Router,
+    days: i64,
+    project: Option<&str>,
+) -> Result<Vec<vissue_core::views::AgendaRow>> {
+    if let Some(name) = project {
+        let pref = router.route(name);
+        let recs = vissue_core::catalog::load_recs(&pref.layout)?;
+        return Ok(vissue_core::catalog::agenda_rows_from(
+            &recs,
+            days,
+            Some(&pref.dir),
+        )?);
+    }
+    let recs = collect_visible_recs(router, None)?;
+    Ok(vissue_core::catalog::agenda_rows_from(&recs, days, None)?)
 }
 
 fn normalize_routed(router: &Router, project: Option<&str>, dry_run: bool) -> Result<String> {

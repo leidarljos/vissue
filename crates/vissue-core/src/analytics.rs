@@ -101,10 +101,15 @@ pub fn parse_effort_hours(raw: &str) -> Option<f64> {
         return (total.is_finite() && total > 0.0).then_some(total);
     }
     let lower = s.to_ascii_lowercase();
+    // `min` / `mins` before a bare `m`: `30min`.strip_suffix('m') is `30ni`.
     let (num_str, scale) = if let Some(n) = lower.strip_suffix('d') {
         (n, 8.0)
     } else if let Some(n) = lower.strip_suffix('h') {
         (n, 1.0)
+    } else if let Some(n) = lower.strip_suffix("mins") {
+        (n, 1.0 / 60.0)
+    } else if let Some(n) = lower.strip_suffix("min") {
+        (n, 1.0 / 60.0)
     } else if let Some(n) = lower.strip_suffix('m') {
         (n, 1.0 / 60.0)
     } else if let Some(n) = lower.strip_suffix('w') {
@@ -1104,6 +1109,8 @@ mod tests {
         assert!((parse_effort_hours("4h").unwrap() - 4.0).abs() < 1e-9);
         assert!((parse_effort_hours("1.5d").unwrap() - 12.0).abs() < 1e-9);
         assert!((parse_effort_hours("30m").unwrap() - 0.5).abs() < 1e-9);
+        assert!((parse_effort_hours("90min").unwrap() - 1.5).abs() < 1e-9);
+        assert!((parse_effort_hours("45mins").unwrap() - 0.75).abs() < 1e-9);
         assert!(parse_effort_hours("0h").is_none());
     }
 }

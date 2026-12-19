@@ -13,7 +13,7 @@ use vissue_core::config::Layout;
 use vissue_core::events;
 use vissue_core::store::list_projects;
 
-use super::catalog::{load_project_recs, project_from_path};
+use super::catalog::{Catalog, load_project_recs, project_from_path};
 use super::owner::OwnerState;
 
 /// Quiet time after the last signal before one rebuild takes them all.
@@ -32,6 +32,13 @@ use super::owner::OwnerState;
 /// So 200 is a measured budget, not a derived value, checked against `scripts/bench/data/watch_timing/` and `scripts/bench/data/rebuild_timing/`.
 /// It is 53.33 times the longest gap on Linux, but only 1.82 times the longest on macOS.
 const COALESCE_MS: u64 = 200;
+/// Upper bound on how long a continuous event stream can postpone one rebuild.
+///
+/// The quiet window alone never fires while events keep arriving inside
+/// [`COALESCE_MS`]. A save storm would then leave every other client on the
+/// catalog from before the storm. One second is the same wait budget named
+/// above, so a storm still publishes about once a second.
+const COALESCE_CAP_MS: u64 = 1000;
 /// Interval of the generation and mtime poll, the path for changes the file watcher misses.
 ///
 /// It must outlast the slowest tick, or ticks are skipped, and keep the slowest wait under the one second named at `COALESCE_MS`:
@@ -48,6 +55,7 @@ const GEN_POLL_MS: u64 = 250;
 const EVENT_READ_LIMIT: usize = 256;
 
 struct Pending {
+    first_signal: Instant,
     last_signal: Instant,
     full: bool,
     dirty: HashSet<String>,
@@ -59,6 +67,34 @@ impl Pending {
         self.full |= full;
         self.dirty.extend(dirty);
     }
+
+    fn delay(&self, now: Instant) -> Duration {
+        coalesce_delay(self.first_signal, self.last_signal, now)
+    }
+}
+
+/// Time until the next rebuild. Quiet time after the latest event, but never
+/// later than `COALESCE_CAP_MS` after the first event of this batch.
+fn coalesce_delay(first: Instant, last: Instant, now: Instant) -> Duration {
+    let quiet =
+        Duration::from_millis(COALESCE_MS).saturating_sub(now.saturating_duration_since(last));
+    let cap =
+        Duration::from_millis(COALESCE_CAP_MS).saturating_sub(now.saturating_duration_since(first));
+    quiet.min(cap)
+}
+
+/// Editor swap files and atomic-write temps are not tracker changes.
+/// `.vault-events.gen` and `.vault-events.jsonl` are the generation log.
+fn event_name_is_noise(name: &str) -> bool {
+    if name == ".vault-events.gen" || name == ".vault-events.jsonl" {
+        return false;
+    }
+    name.starts_with('.')
+        || name.starts_with('#')
+        || name.ends_with('~')
+        || name.ends_with(".swp")
+        || name.ends_with(".swx")
+        || name.contains(".tmp.")
 }
 
 pub async fn run(state: Arc<OwnerState>) -> Result<()> {
@@ -83,9 +119,7 @@ pub async fn run(state: Arc<OwnerState>) -> Result<()> {
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
-        let wait = pending
-            .as_ref()
-            .map(|p| Duration::from_millis(COALESCE_MS).saturating_sub(p.last_signal.elapsed()));
+        let wait = pending.as_ref().map(|p| p.delay(Instant::now()));
         tokio::select! {
             ev = rx.recv() => {
                 let Some(ev) = ev else {
@@ -100,11 +134,7 @@ pub async fn run(state: Arc<OwnerState>) -> Result<()> {
                     // queueing a job here regardless would turn any stray
                     // event into a full reload and a broadcast to every client.
                     if full || !dirty.is_empty() {
-                        pending.get_or_insert_with(|| Pending {
-                            last_signal: Instant::now(),
-                            full: false,
-                            dirty: HashSet::new(),
-                        }).mark(full, dirty);
+                        note_pending(&mut pending, full, dirty);
                     }
                 }
             }
@@ -132,17 +162,13 @@ pub async fn run(state: Arc<OwnerState>) -> Result<()> {
                     last_mtimes = mtimes;
                 }
                 if full || !dirty.is_empty() {
-                    pending.get_or_insert_with(|| Pending {
-                        last_signal: Instant::now(),
-                        full: false,
-                        dirty: HashSet::new(),
-                    }).mark(full, dirty);
+                    note_pending(&mut pending, full, dirty);
                 }
             }
             _ = sleep_optional(wait) => {
                 if let Some(job) = pending.take() {
                     rebuild(
-                        &state,
+                        Arc::clone(&state),
                         job.dirty,
                         job.full,
                         &mut published,
@@ -164,6 +190,19 @@ async fn sleep_optional(wait: Option<Duration>) {
     }
 }
 
+fn note_pending(pending: &mut Option<Pending>, full: bool, dirty: HashSet<String>) {
+    let slot = pending.get_or_insert_with(|| {
+        let now = Instant::now();
+        Pending {
+            first_signal: now,
+            last_signal: now,
+            full: false,
+            dirty: HashSet::new(),
+        }
+    });
+    slot.mark(full, dirty);
+}
+
 fn classify_event(layout: &Layout, event: &Event, dirty: &mut HashSet<String>, full: &mut bool) {
     // Reading is not changing. The generation poll opens the projects
     // directory every tick, and inotify reports that open against the very
@@ -174,6 +213,9 @@ fn classify_event(layout: &Layout, event: &Event, dirty: &mut HashSet<String>, f
     }
     for path in &event.paths {
         if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+            if event_name_is_noise(name) {
+                continue;
+            }
             if name.starts_with(".vault-events") {
                 *full = true;
                 continue;
@@ -275,8 +317,8 @@ fn dirty_projects_from_events(
 /// server refreshes it without a broadcast, and the rebuild its events cause
 /// here is how other clients hear of that write.
 async fn rebuild(
-    state: &OwnerState,
-    mut dirty: HashSet<String>,
+    state: Arc<OwnerState>,
+    dirty: HashSet<String>,
     full: bool,
     published: &mut u64,
     last_event_seq: &mut u64,
@@ -285,109 +327,180 @@ async fn rebuild(
     let Ok(permit) = state.reload_sem.acquire().await else {
         return;
     };
-    let layout = state.layout.clone();
-    let pre_gen = events::generation(&layout);
-    let pre_mtimes = collect_mtimes(&layout);
-    let (mtime_dirty, _) = diff_mtimes(last_mtimes, &pre_mtimes);
-    dirty.extend(mtime_dirty);
+    let state_bg = Arc::clone(&state);
+    let seq = *last_event_seq;
+    let mtimes = last_mtimes.clone();
+    let published_at = *published;
+    let joined = tokio::task::spawn_blocking(move || -> Result<RebuildDone> {
+        let snap_rev = state_bg.snapshot().revision;
+        let snap_gen = events::generation(&state_bg.layout);
+        let cached = observe(&state_bg.layout, dirty.clone(), full, seq, &mtimes)?;
+        let _gate = state_bg.publish.lock().unwrap_or_else(|p| p.into_inner());
+        let live_rev = state_bg.snapshot().revision;
+        let live_gen = events::generation(&state_bg.layout);
+        let observed = select_fresh(live_rev, snap_rev, live_gen, snap_gen, cached, || {
+            observe(&state_bg.layout, dirty, full, seq, &mtimes)
+        })?;
+        Ok(finish_reload(&state_bg, observed, published_at))
+    })
+    .await;
+    drop(permit);
+    let Ok(Ok(done)) = joined else {
+        return;
+    };
+    *last_event_seq = done.event_seq;
+    *last_mtimes = done.mtimes;
+    if let Some(note) = done.note {
+        if let Notification::VaultChanged(ref changed) = note {
+            *published = changed.revision;
+        }
+        state.bus.broadcast(&note);
+    }
+}
 
-    let (do_full, next_event_seq) = if pre_gen > *last_event_seq {
+/// A snapshot taken before the publish lock is stale once the catalog or the
+/// generation has moved. The caller re-reads under the lock in that case.
+fn select_fresh<T, E>(
+    live_rev: u64,
+    snap_rev: u64,
+    live_gen: u64,
+    snap_gen: u64,
+    cached: T,
+    reread: impl FnOnce() -> std::result::Result<T, E>,
+) -> std::result::Result<T, E> {
+    if live_rev == snap_rev && live_gen == snap_gen {
+        Ok(cached)
+    } else {
+        reread()
+    }
+}
+
+struct Observation {
+    next_event_seq: u64,
+    mtimes: HashMap<String, Option<SystemTime>>,
+    generation: u64,
+    projects: Vec<String>,
+    reload: Reload,
+}
+
+fn observe(
+    layout: &Layout,
+    mut dirty: HashSet<String>,
+    full: bool,
+    last_event_seq: u64,
+    last_mtimes: &HashMap<String, Option<SystemTime>>,
+) -> Result<Observation> {
+    let generation = events::generation(layout);
+    let mtimes = collect_mtimes(layout);
+    let (mtime_dirty, _) = diff_mtimes(last_mtimes, &mtimes);
+    dirty.extend(mtime_dirty);
+    let (do_full, next_event_seq) = if generation > last_event_seq {
         if let Some((ev_projects, max_seq)) =
-            dirty_projects_from_events(&layout, *last_event_seq, pre_gen)
+            dirty_projects_from_events(layout, last_event_seq, generation)
         {
             dirty.extend(ev_projects);
             (dirty.is_empty(), max_seq)
         } else {
-            (true, pre_gen)
+            (true, generation)
         }
     } else {
-        (full || dirty.is_empty(), *last_event_seq)
+        (full || dirty.is_empty(), last_event_seq)
     };
-
-    let dirty_vec: Vec<String> = {
-        let mut v: Vec<String> = dirty.into_iter().collect();
-        v.sort();
-        v
-    };
-    let loaded = tokio::task::spawn_blocking(move || -> Result<_> {
-        if do_full {
-            let recs = load_recs(&layout)?;
-            Ok(Reload::Full {
-                recs,
-                dirty: dirty_vec,
-            })
-        } else {
-            let mut parts = Vec::new();
-            for project in &dirty_vec {
-                parts.push((project.clone(), load_project_recs(&layout, project)?));
-            }
-            Ok(Reload::Partial(parts))
+    let mut dirty_vec: Vec<String> = dirty.into_iter().collect();
+    dirty_vec.sort();
+    let projects = list_projects(layout).unwrap_or_default();
+    let reload = if do_full {
+        Reload::Full {
+            recs: load_recs(layout)?,
         }
-    })
-    .await;
-    drop(permit);
-    let Ok(Ok(reload)) = loaded else {
-        return;
+    } else {
+        let mut parts = Vec::new();
+        for project in &dirty_vec {
+            let recs = load_project_recs(layout, project)?;
+            let listed = layout.project_issues_path(project).exists();
+            parts.push((project.clone(), recs, listed));
+        }
+        Reload::Partial(parts)
     };
-    *last_event_seq = next_event_seq;
-    *last_mtimes = pre_mtimes;
+    Ok(Observation {
+        next_event_seq,
+        mtimes,
+        generation,
+        projects,
+        reload,
+    })
+}
+
+struct RebuildDone {
+    event_seq: u64,
+    mtimes: HashMap<String, Option<SystemTime>>,
+    note: Option<Notification>,
+}
+
+fn finish_reload(state: &OwnerState, observed: Observation, published: u64) -> RebuildDone {
     let note = {
         let mut guard = state.catalog.write().unwrap_or_else(|p| p.into_inner());
-        let settled =
-            guard.revision == *published && guard.generation == events::generation(&state.layout);
-        match reload {
-            Reload::Full { recs, dirty } => {
-                let dirty = if settled {
-                    guard.changed_projects(&state.layout, &recs)
+        match observed.reload {
+            Reload::Full { recs } => {
+                let dirty = guard.changed_against(&observed.projects, &recs);
+                if dirty.is_empty() {
+                    note_if_unpublished(&guard, published)
                 } else {
-                    dirty
-                };
-                if settled && dirty.is_empty() {
-                    return;
-                }
-                let ids = if dirty.is_empty() {
-                    None
-                } else {
-                    Some(
+                    let ids = Some(
                         recs.iter()
-                            .filter(|r| dirty.iter().any(|p| p == &r.project))
-                            .map(|r| r.heading.id.clone())
+                            .filter(|rec| dirty.iter().any(|project| project == &rec.project))
+                            .map(|rec| rec.heading.id.clone())
                             .collect(),
-                    )
-                };
-                Arc::make_mut(&mut *guard).apply_full(&state.layout, recs, dirty, ids);
+                    );
+                    Arc::make_mut(&mut *guard).install_full(
+                        observed.generation,
+                        observed.projects,
+                        recs,
+                        dirty,
+                        ids,
+                    );
+                    Some(vault_note(&guard))
+                }
             }
             Reload::Partial(parts) => {
                 let parts: Vec<_> = parts
                     .into_iter()
-                    .filter(|(project, fresh)| {
-                        let listed = state.layout.project_issues_path(project).exists();
-                        !settled || !guard.holds(project, listed, fresh)
-                    })
+                    .filter(|(project, fresh, listed)| !guard.holds(project, *listed, fresh.iter()))
                     .collect();
                 if parts.is_empty() {
-                    return;
+                    note_if_unpublished(&guard, published)
+                } else {
+                    Arc::make_mut(&mut *guard).install_projects(observed.generation, parts);
+                    Some(vault_note(&guard))
                 }
-                Arc::make_mut(&mut *guard).replace_projects(&state.layout, parts);
             }
         }
-        *published = guard.revision;
-        Notification::VaultChanged(VaultChanged {
-            generation: guard.generation,
-            revision: guard.revision,
-            projects: guard.dirty_projects.clone(),
-            ids: guard.dirty_ids.clone(),
-        })
     };
-    state.bus.broadcast(&note);
+    RebuildDone {
+        event_seq: observed.next_event_seq,
+        mtimes: observed.mtimes,
+        note,
+    }
+}
+
+fn note_if_unpublished(guard: &Catalog, published: u64) -> Option<Notification> {
+    (guard.revision != published).then(|| vault_note(guard))
+}
+
+fn vault_note(guard: &Catalog) -> Notification {
+    Notification::VaultChanged(VaultChanged {
+        generation: guard.generation,
+        revision: guard.revision,
+        projects: guard.dirty_projects.clone(),
+        ids: guard.dirty_ids.clone(),
+    })
 }
 
 enum Reload {
     Full {
         recs: Vec<vissue_core::views::IssueRec>,
-        dirty: Vec<String>,
     },
-    Partial(Vec<(String, Vec<vissue_core::views::IssueRec>)>),
+    Partial(Vec<(String, Vec<vissue_core::views::IssueRec>, bool)>),
 }
 
 #[cfg(test)]
@@ -477,5 +590,54 @@ mod tests {
         let mut full = false;
         classify_event(&layout, &event, &mut dirty, &mut full);
         assert!(full);
+    }
+
+    #[test]
+    fn atomic_write_temps_are_not_a_reload() {
+        let layout = Layout::new("/tmp/tracker", "Software");
+        for path in [
+            "/tmp/tracker/Software/atlas/.issues.org.tmp.12-1",
+            "/tmp/tracker/Software/atlas/issues.org~",
+            "/tmp/tracker/Software/atlas/.#issues.org",
+            "/tmp/tracker/Software/.vault-events.gen.tmp.4-9",
+        ] {
+            let event = Event {
+                kind: EventKind::Create(notify::event::CreateKind::File),
+                paths: vec![PathBuf::from(path)],
+                attrs: notify::event::EventAttributes::new(),
+            };
+            let mut dirty = HashSet::new();
+            let mut full = false;
+            classify_event(&layout, &event, &mut dirty, &mut full);
+            assert!(dirty.is_empty(), "{path} -> {dirty:?}");
+            assert!(!full, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_storm_cannot_postpone_the_rebuild_forever() {
+        let first = Instant::now();
+        let quiet = coalesce_delay(first, first, first);
+        assert_eq!(quiet, Duration::from_millis(COALESCE_MS));
+        let last = first + Duration::from_millis(950);
+        let now = last + Duration::from_millis(50);
+        assert_eq!(
+            coalesce_delay(first, last, now),
+            Duration::ZERO,
+            "the cap is 1000ms after the first event, even when the quiet window has not elapsed"
+        );
+        let early = first + Duration::from_millis(100);
+        let delay = coalesce_delay(first, early, early);
+        assert_eq!(delay, Duration::from_millis(COALESCE_MS));
+    }
+
+    #[test]
+    fn a_moved_catalog_discards_the_cached_reload() {
+        let fresh = select_fresh(2, 1, 5, 4, "stale", || Ok::<_, ()>("fresh")).unwrap();
+        assert_eq!(fresh, "fresh");
+        let cached = select_fresh(4, 4, 9, 9, "cached", || Ok::<_, ()>("nope")).unwrap();
+        assert_eq!(cached, "cached");
+        let gen_moved = select_fresh(4, 4, 10, 9, "stale", || Ok::<_, ()>("reread")).unwrap();
+        assert_eq!(gen_moved, "reread");
     }
 }

@@ -49,6 +49,10 @@ impl Catalog {
         }
     }
 
+    // Kept for the catalog unit tests and the ignored rebuild timing run.
+    // Publication under the owner lock uses [`Self::install_full`] so the
+    // directory listing is not taken while readers wait.
+    #[allow(dead_code)]
     pub fn apply_full(
         &mut self,
         layout: &Layout,
@@ -56,9 +60,23 @@ impl Catalog {
         dirty_projects: Vec<String>,
         dirty_ids: Option<Vec<String>>,
     ) {
+        let projects = list_projects(layout).unwrap_or_default();
+        let generation = events::generation(layout);
+        self.install_full(generation, projects, issues, dirty_projects, dirty_ids);
+    }
+
+    /// Swap the corpus. Callers read the disk before taking the catalog lock.
+    pub(super) fn install_full(
+        &mut self,
+        generation: u64,
+        projects: Vec<String>,
+        issues: Vec<IssueRec>,
+        dirty_projects: Vec<String>,
+        dirty_ids: Option<Vec<String>>,
+    ) {
         self.issues = issues;
-        self.projects = list_projects(layout).unwrap_or_default();
-        self.generation = events::generation(layout);
+        self.projects = projects;
+        self.generation = generation;
         self.revision = self.revision.saturating_add(1);
         self.dirty_projects = dirty_projects;
         self.dirty_ids = dirty_ids;
@@ -67,24 +85,43 @@ impl Catalog {
 
     /// Swap recs for every dirty project in one invalidation: one revision
     /// tick, unioned `dirty_projects` / `dirty_ids`.
+    #[allow(dead_code)]
     pub fn replace_projects(
         &mut self,
         layout: &Layout,
         parts: impl IntoIterator<Item = (String, Vec<IssueRec>)>,
     ) {
+        let generation = events::generation(layout);
+        let loaded: Vec<_> = parts
+            .into_iter()
+            .map(|(project, fresh)| {
+                let listed = layout.project_issues_path(&project).exists();
+                (project, fresh, listed)
+            })
+            .collect();
+        self.install_projects(generation, loaded);
+    }
+
+    /// Swap one project's recs. `listed` is whether its `issues.org` exists;
+    /// the catalog lock must not take that stat itself.
+    pub(super) fn install_projects(
+        &mut self,
+        generation: u64,
+        parts: impl IntoIterator<Item = (String, Vec<IssueRec>, bool)>,
+    ) {
         let mut dirty_projects = Vec::new();
         let mut dirty_ids = Vec::new();
-        for (project, fresh) in parts {
+        for (project, fresh, listed) in parts {
             self.issues.retain(|rec| rec.project != project);
             dirty_ids.extend(fresh.iter().map(|rec| rec.heading.id.clone()));
             self.issues.extend(fresh);
-            if !self.projects.iter().any(|p| p == &project) {
-                if layout.project_issues_path(&project).exists() {
+            if !self.projects.iter().any(|name| name == &project) {
+                if listed {
                     self.projects.push(project.clone());
                     self.projects.sort();
                 }
-            } else if !layout.project_issues_path(&project).exists() {
-                self.projects.retain(|p| p != &project);
+            } else if !listed {
+                self.projects.retain(|name| name != &project);
             }
             dirty_projects.push(project);
         }
@@ -92,7 +129,7 @@ impl Catalog {
         dirty_projects.dedup();
         dirty_ids.sort();
         dirty_ids.dedup();
-        self.generation = events::generation(layout);
+        self.generation = generation;
         self.revision = self.revision.saturating_add(1);
         self.dirty_projects = dirty_projects;
         self.dirty_ids = Some(dirty_ids);
@@ -116,15 +153,23 @@ impl Catalog {
     }
 
     /// Projects that taking `recs`, a load of every project, would change.
+    #[allow(dead_code)]
     pub fn changed_projects(&self, layout: &Layout, recs: &[IssueRec]) -> Vec<String> {
         let listed = list_projects(layout).unwrap_or_default();
+        self.changed_against(&listed, recs)
+    }
+
+    /// [`changed_projects`] with the directory listing already in hand.
+    pub(super) fn changed_against(&self, listed: &[String], recs: &[IssueRec]) -> Vec<String> {
         let mut changed: Vec<String> = self
             .projects
             .iter()
-            .chain(&listed)
+            .chain(listed)
             .filter(|project| {
-                let fresh = recs.iter().filter(|rec| &rec.project == *project);
-                !self.holds(project, listed.contains(*project), fresh)
+                let project = project.as_str();
+                let fresh = recs.iter().filter(|rec| rec.project == project);
+                let is_listed = listed.iter().any(|name| name == project);
+                !self.holds(project, is_listed, fresh)
             })
             .cloned()
             .collect();

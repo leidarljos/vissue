@@ -426,19 +426,17 @@ impl<'a> CatalogService<'a> {
         }
 
         let is_known = |id: &str| self.is_known_id(id);
-        let mut rows: Vec<(char, String, String, IssueRow)> = Vec::new();
+        // Fold the needle once. `list_query_matches` used to lowercase it
+        // again for every heading.
+        let needle = q.query.as_deref().map(str::to_lowercase);
+        let mut rows: Vec<IssueRow> = Vec::new();
         for rec in picked {
-            if let Some(needle) = q.query.as_deref()
+            if let Some(needle) = needle.as_deref()
                 && !list_query_matches(rec, needle)
             {
                 continue;
             }
-            rows.push((
-                rec.heading.priority,
-                rec.heading.state.clone(),
-                rec.heading.id.clone(),
-                issue_row(rec, &is_known),
-            ));
+            rows.push(issue_row(rec, &is_known));
         }
         // Scores come from the whole corpus passed in, not the filtered rows: a
         // ready issue unblocks work that is itself still blocked, and that work
@@ -448,22 +446,25 @@ impl<'a> CatalogService<'a> {
         } else {
             None
         };
+        // One-character priority strings sort as the chars do: UTF-8 byte
+        // order matches scalar order. Sorting the rows themselves avoids a
+        // second owned copy of state and id.
         rows.sort_by(|a, b| {
-            let by_priority = a.0.cmp(&b.0);
+            let by_priority = a.priority.cmp(&b.priority);
             if by_priority != std::cmp::Ordering::Equal {
                 return by_priority;
             }
             if let Some(scores) = unblock {
-                let right = scores.get(&b.2).copied().unwrap_or(0.0);
-                let left = scores.get(&a.2).copied().unwrap_or(0.0);
+                let right = scores.get(&b.id).copied().unwrap_or(0.0);
+                let left = scores.get(&a.id).copied().unwrap_or(0.0);
                 let by_unblock = right.total_cmp(&left);
                 if by_unblock != std::cmp::Ordering::Equal {
                     return by_unblock;
                 }
             }
-            a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2))
+            a.state.cmp(&b.state).then_with(|| a.id.cmp(&b.id))
         });
-        let mut out: Vec<IssueRow> = rows.into_iter().map(|r| r.3).collect();
+        let mut out = rows;
         let offset = q.offset.unwrap_or(0);
         if offset >= out.len() {
             out.clear();
@@ -666,8 +667,12 @@ pub fn issues_rows_from(issues: &[IssueRec], q: ListQuery) -> Result<Vec<IssueRo
 /// project: issues times projects, on a tracker of many small ones.
 struct Holds<'a> {
     open_blockers: HashSet<&'a str>,
-    /// Each named `ORDERED` parent, with its open children.
-    ordered: HashMap<&'a str, Vec<&'a IssueRec>>,
+    /// Earliest open child under each `ORDERED` parent, by `line_start`.
+    ///
+    /// Holding a candidate is then one comparison. Keeping every sibling and
+    /// scanning them per candidate was quadratic when one parent had the
+    /// tracker's open children.
+    ordered_earliest: HashMap<&'a str, usize>,
 }
 
 fn is_open(rec: &IssueRec) -> bool {
@@ -684,10 +689,13 @@ impl<'a> Holds<'a> {
         candidates: &[&IssueRec],
         by_id: Option<&HashMap<String, usize>>,
     ) -> Self {
-        let mut blockers: HashSet<String> = HashSet::new();
+        let mut blockers: HashSet<&str> = HashSet::new();
         let mut parents: HashSet<&str> = HashSet::new();
         for rec in candidates {
-            blockers.extend(rec.heading.blocked_by());
+            crate::org::visit_blocker_ids(&rec.heading.properties, |id| {
+                blockers.insert(id);
+                true
+            });
             if !steps_out_of_order(rec)
                 && let Some(parent) = rec.heading.parent()
             {
@@ -722,33 +730,40 @@ impl<'a> Holds<'a> {
         }
         parent_recs
             .retain(|_, rec| crate::org::org_property_is_set(&rec.heading.properties, "ORDERED"));
-        let mut ordered: HashMap<&'a str, Vec<&'a IssueRec>> = HashMap::new();
+        let mut ordered_earliest: HashMap<&'a str, usize> = HashMap::new();
         if !parent_recs.is_empty() {
             for rec in issues {
                 if let Some(parent) = rec.heading.parent()
                     && parent_recs.contains_key(parent)
                     && is_open(rec)
                 {
-                    ordered.entry(parent).or_default().push(rec);
+                    ordered_earliest
+                        .entry(parent)
+                        .and_modify(|min| {
+                            if rec.heading.line_start < *min {
+                                *min = rec.heading.line_start;
+                            }
+                        })
+                        .or_insert(rec.heading.line_start);
                 }
             }
         }
         Self {
             open_blockers,
-            ordered,
+            ordered_earliest,
         }
     }
 
     fn resolve_from_index(
         issues: &'a [IssueRec],
         index: &HashMap<String, usize>,
-        blockers: &HashSet<String>,
+        blockers: &HashSet<&str>,
         parents: &HashSet<&str>,
         open_blockers: &mut HashSet<&'a str>,
         parent_recs: &mut HashMap<&'a str, &'a IssueRec>,
     ) {
         for id in blockers {
-            if let Some(&pos) = index.get(id.as_str())
+            if let Some(&pos) = index.get(*id)
                 && let Some(rec) = issues.get(pos)
                 && rec.heading.id == *id
                 && is_open(rec)
@@ -768,7 +783,7 @@ impl<'a> Holds<'a> {
 
     fn resolve_by_scan(
         issues: &'a [IssueRec],
-        blockers: &HashSet<String>,
+        blockers: &HashSet<&str>,
         parents: &HashSet<&str>,
         open_blockers: &mut HashSet<&'a str>,
         parent_recs: &mut HashMap<&'a str, &'a IssueRec>,
@@ -785,12 +800,15 @@ impl<'a> Holds<'a> {
     }
 
     fn hold(&self, rec: &IssueRec) -> bool {
-        if rec
-            .heading
-            .blocked_by()
-            .iter()
-            .any(|b| self.open_blockers.contains(b.as_str()))
-        {
+        let mut blocked = false;
+        crate::org::visit_blocker_ids(&rec.heading.properties, |id| {
+            if self.open_blockers.contains(id) {
+                blocked = true;
+                return false;
+            }
+            true
+        });
+        if blocked {
             return true;
         }
         if steps_out_of_order(rec) {
@@ -798,21 +816,26 @@ impl<'a> Holds<'a> {
         }
         rec.heading
             .parent()
-            .and_then(|parent| self.ordered.get(parent))
-            .is_some_and(|siblings| {
-                siblings.iter().any(|sib| {
-                    sib.heading.id != rec.heading.id
-                        && sib.heading.line_start < rec.heading.line_start
-                })
-            })
+            .and_then(|parent| self.ordered_earliest.get(parent).copied())
+            .is_some_and(|earliest| earliest < rec.heading.line_start)
     }
 }
 
 /// Non-default importance on the heading's declared edges.
 ///
 /// Org links count only when the target satisfies `is_known`.
+fn blocker_edges(heading: &IssueHeading) -> Vec<(String, f64)> {
+    const KEYS: [&str; 4] = ["VISSUE_BLOCKED_BY", "BLOCKED_BY", "BLOCKEDBY", "BLOCKER"];
+    if KEYS.iter().any(|key| heading.properties.contains_key(*key)) {
+        heading.blocked_by_edges()
+    } else {
+        Vec::new()
+    }
+}
+
 fn edge_weights_of(
     heading: &IssueHeading,
+    blocker_edges: &[(String, f64)],
     is_known: &dyn Fn(&str) -> bool,
 ) -> std::collections::BTreeMap<String, std::collections::BTreeMap<String, crate::views::EdgeWeight>>
 {
@@ -825,50 +848,76 @@ fn edge_weights_of(
             .or_insert_with(std::collections::BTreeMap::new)
             .insert(id.to_string(), crate::views::EdgeWeight(weight));
     };
-    for (id, weight) in heading.blocked_by_edges() {
-        put("blocked_by", &id, weight);
+    for (id, weight) in blocker_edges {
+        put("blocked_by", id, *weight);
     }
     for (key, kind) in [
         (crate::props::PARENT, "parent"),
         (crate::props::DISCOVERED_FROM, "discovered_from"),
         (crate::props::PIVOTED_TO, "pivoted_to"),
     ] {
-        if let Some((id, weight)) = crate::props::id_edge(&heading.properties, key) {
+        // A token with no `*` weighs 1, and a weight of 1 is left out of the
+        // map. Skip the split when the raw value cannot name one.
+        if crate::props::get(&heading.properties, key).is_some_and(|raw| raw.contains('*'))
+            && let Some((id, weight)) = crate::props::id_edge(&heading.properties, key)
+        {
             put(kind, id, weight);
         }
     }
-    for (id, weight) in crate::org::org_link_edges_matching(&heading.body, is_known) {
-        put("org_link", &id, weight);
+    if heading.body.contains('*') {
+        for (id, weight) in crate::org::org_link_edges_matching(&heading.body, is_known) {
+            put("org_link", &id, weight);
+        }
     }
     out
 }
 
-fn list_query_matches(rec: &IssueRec, needle: &str) -> bool {
-    let h = &rec.heading;
-    let needle = needle.to_lowercase();
-    if h.id.to_lowercase().contains(&needle) || h.title.to_lowercase().contains(&needle) {
+/// Case-insensitive `contains` for a needle that is already lowercase.
+///
+/// ASCII haystacks are scanned in place. Folding the whole title, property,
+/// and body allocated a string per field per row.
+fn contains_folded(hay: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
         return true;
     }
-    if rec.tag_settings.matches_query(&h.tags(), &needle) {
+    if needle_lower.is_ascii() && hay.is_ascii() {
+        let n = needle_lower.as_bytes();
+        return hay.len() >= n.len()
+            && hay
+                .as_bytes()
+                .windows(n.len())
+                .any(|window| window.eq_ignore_ascii_case(n));
+    }
+    hay.to_lowercase().contains(needle_lower)
+}
+
+fn list_query_matches(rec: &IssueRec, needle_lower: &str) -> bool {
+    let h = &rec.heading;
+    if contains_folded(&h.id, needle_lower) || contains_folded(&h.title, needle_lower) {
+        return true;
+    }
+    if rec.tag_settings.matches_query(&h.tags(), needle_lower) {
         return true;
     }
     h.properties
         .iter()
-        .any(|(k, v)| k.to_lowercase().contains(&needle) || v.to_lowercase().contains(&needle))
+        .any(|(k, v)| contains_folded(k, needle_lower) || contains_folded(v, needle_lower))
 }
 
 fn issue_row(rec: &IssueRec, is_known: &dyn Fn(&str) -> bool) -> IssueRow {
+    let edges = blocker_edges(&rec.heading);
+    let edge_weights = edge_weights_of(&rec.heading, &edges, is_known);
     IssueRow {
         id: rec.heading.id.clone(),
         state: rec.heading.state.clone(),
         priority: rec.heading.priority.to_string(),
         title: rec.heading.title.clone(),
         project: rec.project.clone(),
-        blocked_by: rec.heading.blocked_by(),
+        blocked_by: edges.into_iter().map(|(id, _)| id).collect(),
         claimed_by: rec.heading.claimed_by().map(str::to_string),
         claimed_at: rec.heading.claimed_at().map(str::to_string),
         parent: rec.heading.parent().map(str::to_string),
-        edge_weights: edge_weights_of(&rec.heading, is_known),
+        edge_weights,
         files: rec.heading.files(),
         effort: rec.heading.effort().map(str::to_string),
     }
@@ -897,6 +946,8 @@ fn issue_detail(rec: &IssueRec, is_known: &dyn Fn(&str) -> bool) -> IssueDetail 
     )
     .ok()
     .flatten();
+    let edges = blocker_edges(&rec.heading);
+    let edge_weights = edge_weights_of(&rec.heading, &edges, is_known);
     IssueDetail {
         id: rec.heading.id.clone(),
         project: rec.project.clone(),
@@ -907,9 +958,9 @@ fn issue_detail(rec: &IssueRec, is_known: &dyn Fn(&str) -> bool) -> IssueDetail 
         org_tags: rec.heading.org_tags.clone(),
         deeds: rec.heading.deeds(),
         tags: rec.tag_settings.all_tags(&rec.heading.tags()),
-        blocked_by: rec.heading.blocked_by(),
+        blocked_by: edges.into_iter().map(|(id, _)| id).collect(),
         parent: rec.heading.parent().map(str::to_string),
-        edge_weights: edge_weights_of(&rec.heading, is_known),
+        edge_weights,
         files: rec.heading.files(),
         effort: rec.heading.effort().map(str::to_string),
         claimed_by: rec.heading.claimed_by().map(str::to_string),
@@ -976,15 +1027,10 @@ pub fn excerpt_from(rec: &IssueRec, limits: ExcerptLimits) -> Result<Excerpt> {
             warning,
         });
     }
-    let content = fs::read_to_string(&rec.path)?;
-    let lines: Vec<&str> = content.lines().collect();
-    let from = rec.heading.line_start.saturating_sub(1).min(lines.len());
-    let to = rec
-        .heading
-        .line_end
-        .min(lines.len())
-        .min(from.saturating_add(limits.lines));
-    let mut text = lines[from..to].join("\n");
+    let bytes = fs::read(&rec.path)?;
+    let (from, to) =
+        heading_line_bounds(rec.heading.line_start, rec.heading.line_end, limits.lines);
+    let mut text = join_line_window(&bytes, from, to);
     clip_to_chars(&mut text, limits.chars);
     let warning = secret_warning(&rec.heading.id, &text);
     Ok(Excerpt {
@@ -996,6 +1042,72 @@ pub fn excerpt_from(rec: &IssueRec, limits: ExcerptLimits) -> Result<Excerpt> {
         suppressed: false,
         warning,
     })
+}
+
+/// Half-open line window for a 1-based inclusive heading range.
+///
+/// `line_end < line_start` and a zero line cap are empty. Callers used to
+/// slice `lines[from..to]` and panicked when a torn range made `to < from`.
+fn heading_line_bounds(line_start: usize, line_end: usize, max_lines: usize) -> (usize, usize) {
+    let from = line_start.saturating_sub(1);
+    if max_lines == 0 || line_end < line_start {
+        return (from, from);
+    }
+    let to = line_end.min(from.saturating_add(max_lines));
+    (from, to)
+}
+
+/// Lines `from..to` of `bytes`, joined the way `str::lines` joins them.
+///
+/// A byte that is not UTF-8 is replaced in that line only. Bytes outside the
+/// window are not decoded, so one bad byte elsewhere in a large file does
+/// not fail the excerpt. A trailing newline does not add an empty line.
+fn join_line_window(bytes: &[u8], from: usize, to: usize) -> String {
+    if to <= from {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut idx = 0usize;
+    let mut start = 0usize;
+    let mut i = 0usize;
+    let mut kept = 0usize;
+    while i <= bytes.len() {
+        let at_end = i == bytes.len();
+        if at_end && start == bytes.len() {
+            break;
+        }
+        if !at_end && bytes[i] != b'\n' {
+            i += 1;
+            continue;
+        }
+        if idx >= from && idx < to {
+            let mut end = i;
+            if end > start && bytes[end - 1] == b'\r' {
+                end -= 1;
+            }
+            if kept > 0 {
+                out.push('\n');
+            }
+            match std::str::from_utf8(&bytes[start..end]) {
+                Ok(text) => out.push_str(text),
+                Err(_) => out.push_str(&String::from_utf8_lossy(&bytes[start..end])),
+            }
+            kept += 1;
+            if idx + 1 == to {
+                break;
+            }
+        }
+        if at_end {
+            break;
+        }
+        idx += 1;
+        i += 1;
+        start = i;
+        if idx >= to {
+            break;
+        }
+    }
+    out
 }
 
 /// Shorten `text` to `max_chars` bytes and mark the cut.
@@ -1042,11 +1154,9 @@ pub fn org_text_from(rec: &IssueRec) -> Result<String> {
         emit_secret_warning(&rec.heading.id, &text);
         return Ok(text);
     }
-    let content = fs::read_to_string(&rec.path)?;
-    let lines: Vec<&str> = content.lines().collect();
-    let from = rec.heading.line_start.saturating_sub(1).min(lines.len());
-    let to = rec.heading.line_end.min(lines.len()).max(from);
-    let text = lines[from..to].join("\n");
+    let bytes = fs::read(&rec.path)?;
+    let (from, to) = heading_line_bounds(rec.heading.line_start, rec.heading.line_end, usize::MAX);
+    let text = join_line_window(&bytes, from, to);
     emit_secret_warning(&rec.heading.id, &text);
     Ok(text)
 }
@@ -1081,7 +1191,11 @@ fn emit_secret_warning(id: &str, text: &str) {
 }
 
 /// Text shape of [`crate::agent::body_excerpt`].
-pub(crate) fn format_body_excerpt(excerpt: &Excerpt, limits: ExcerptLimits) -> String {
+///
+/// Callers that already hold an [`Excerpt`] (a resident catalog, for
+/// example) format it here instead of reading the tracker again.
+#[must_use]
+pub fn format_body_excerpt(excerpt: &Excerpt, limits: ExcerptLimits) -> String {
     if excerpt.suppressed {
         return excerpt.text.clone();
     }
@@ -1483,28 +1597,23 @@ fn build_tree<'a>(
 ///
 /// Returns an error if `parent_id` is not in the catalog and no children exist.
 pub fn children_from(issues: &[IssueRec], parent_id: &str) -> Result<Vec<WalkHit>> {
-    let mut rows: Vec<(char, String, String, WalkHit)> = Vec::new();
-    for rec in issues {
-        if rec.heading.parent() == Some(parent_id) {
-            rows.push((
-                rec.heading.priority,
-                rec.heading.state.clone(),
-                rec.heading.id.clone(),
-                walk_hit(rec, "child"),
-            ));
-        }
-    }
+    let mut rows: Vec<&IssueRec> = issues
+        .iter()
+        .filter(|rec| rec.heading.parent() == Some(parent_id))
+        .collect();
     if rows.is_empty() && !known_issue_id(issues, parent_id) {
         return Err(Error::IssueNotFound {
             id: parent_id.to_string(),
         });
     }
     rows.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.cmp(&b.1))
-            .then_with(|| a.2.cmp(&b.2))
+        a.heading
+            .priority
+            .cmp(&b.heading.priority)
+            .then_with(|| a.heading.state.cmp(&b.heading.state))
+            .then_with(|| a.heading.id.cmp(&b.heading.id))
     });
-    Ok(rows.into_iter().map(|r| r.3).collect())
+    Ok(rows.into_iter().map(|rec| walk_hit(rec, "child")).collect())
 }
 
 enum WalkKind {
@@ -1512,7 +1621,17 @@ enum WalkKind {
     Impact,
 }
 
+fn recs_by_id(issues: &[IssueRec]) -> HashMap<&str, &IssueRec> {
+    let mut by_id = HashMap::with_capacity(issues.len());
+    for rec in issues {
+        // First heading wins, matching a linear scan.
+        by_id.entry(rec.heading.id.as_str()).or_insert(rec);
+    }
+    by_id
+}
+
 fn walk_from(issues: &[IssueRec], id: &str, depth: usize, kind: WalkKind) -> Result<Vec<WalkHit>> {
+    let by_id = recs_by_id(issues);
     let graph = DependencyGraph::from_headings(issues.iter().map(|r| &r.heading))?;
     let walked = match kind {
         WalkKind::Ancestors => graph.ancestors(id, depth)?,
@@ -1524,12 +1643,7 @@ fn walk_from(issues: &[IssueRec], id: &str, depth: usize, kind: WalkKind) -> Res
     };
     Ok(walked
         .into_iter()
-        .filter_map(|(_distance, other)| {
-            issues
-                .iter()
-                .find(|r| r.heading.id == other)
-                .map(|r| walk_hit(r, relation))
-        })
+        .filter_map(|(_distance, other)| by_id.get(other.as_str()).map(|r| walk_hit(r, relation)))
         .collect())
 }
 
@@ -1561,9 +1675,10 @@ fn recall_from_with(
     excerpts: bool,
     limits: ExcerptLimits,
 ) -> Result<Recall> {
-    let rec = issues
-        .iter()
-        .find(|r| r.heading.id == id)
+    let by_id = recs_by_id(issues);
+    let rec = by_id
+        .get(id)
+        .copied()
         .ok_or_else(|| Error::IssueNotFound { id: id.to_string() })?;
 
     let mut plan: Vec<WalkHit> = Vec::new();
@@ -1576,7 +1691,7 @@ fn recall_from_with(
         if !seen.insert(parent) {
             break;
         }
-        match issues.iter().find(|r| r.heading.id == parent) {
+        match by_id.get(parent).copied() {
             Some(prec) => {
                 plan.push(walk_hit(prec, "plan"));
                 at = prec.heading.parent();
@@ -1607,7 +1722,7 @@ fn recall_from_with(
     walked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     let mut inputs: Vec<RecallInput> = Vec::new();
     for (distance, other) in walked {
-        let Some(orec) = issues.iter().find(|r| r.heading.id == other) else {
+        let Some(orec) = by_id.get(other.as_str()).copied() else {
             continue;
         };
         let relation = if distance == 1 {
@@ -1622,7 +1737,7 @@ fn recall_from_with(
     if let Some(origin) =
         crate::props::id_of(&rec.heading.properties, crate::props::DISCOVERED_FROM)
         && !inputs.iter().any(|i| i.id == origin)
-        && let Some(orec) = issues.iter().find(|r| r.heading.id == origin)
+        && let Some(orec) = by_id.get(origin).copied()
     {
         inputs.push(recall_input(orec, "discovered-from", excerpts, limits));
     }
@@ -1711,7 +1826,15 @@ pub fn backlinks_from(issues: &[IssueRec], target_id: &str) -> Result<Vec<WalkHi
             continue;
         }
         let mut hit = false;
-        if rec.heading.blocked_by().iter().any(|b| b == target_id) {
+        let mut blocked = false;
+        crate::org::visit_blocker_ids(&rec.heading.properties, |b| {
+            if b == target_id {
+                blocked = true;
+                return false;
+            }
+            true
+        });
+        if blocked {
             out.push(walk_hit(rec, "blocked-by"));
             hit = true;
         }

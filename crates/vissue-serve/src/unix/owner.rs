@@ -37,6 +37,12 @@ pub(super) struct OwnerState {
     pub selection: Mutex<Option<(String, String)>>,
     pub bus: Bus,
     pub reload_sem: Semaphore,
+    /// Held across a catalog re-read and the swap that publishes it.
+    ///
+    /// Mutations and the watcher both take this before they read `issues.org`
+    /// for the catalog, so a reload that started earlier cannot publish stale
+    /// recs over a write that already landed.
+    pub publish: Mutex<()>,
 }
 
 impl OwnerState {
@@ -50,6 +56,7 @@ impl OwnerState {
             selection: Mutex::new(None),
             bus: Bus::new(),
             reload_sem: Semaphore::new(2),
+            publish: Mutex::new(()),
         })
     }
 
@@ -229,7 +236,13 @@ impl Owner {
             let Ok(permit) = Arc::clone(&self.state.client_sem).acquire_owned().await else {
                 return Ok(());
             };
-            let (stream, _) = self.listener.accept().await.context("accept")?;
+            let (stream, _) = match self.listener.accept().await {
+                Ok(pair) => pair,
+                // A reset handshake is not a dead listener. Returning here
+                // drops the socket and the pid file with the owner.
+                Err(err) if accept_is_transient(&err) => continue,
+                Err(err) => return Err(anyhow!(err).context("accept").into()),
+            };
             if let Some(label) = peer_label(vissue_control::peercred::peer_uid(&stream)) {
                 eprintln!("{label}");
             }
@@ -406,6 +419,21 @@ pub(super) fn write_pid_file(socket: &Path, pid: u32) -> Result<PathBuf> {
 pub(super) fn read_pid_file(socket: &Path) -> Option<u32> {
     let raw = fs::read_to_string(socket_pid_path(socket)).ok()?;
     raw.split_whitespace().next()?.parse().ok()
+}
+
+/// Pid recorded by [`acquire_lock`]. This is the process that holds the
+/// lock, which can differ from a pid file a crash left behind.
+pub(super) fn read_lock_pid(socket: &Path) -> Option<u32> {
+    let raw = fs::read_to_string(socket_lock_path(socket)).ok()?;
+    raw.split_whitespace().next()?.parse().ok()
+}
+
+/// `accept` errors that leave the listener usable.
+fn accept_is_transient(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::ConnectionAborted | io::ErrorKind::Interrupted
+    )
 }
 
 pub(super) fn remove_pid_file(socket: &Path) {
@@ -688,6 +716,47 @@ mod tests {
         assert_eq!(result["root"], dir.path().display().to_string());
     }
 
+    /// Two writers publishing the same project must both land in the catalog.
+    #[test]
+    fn concurrent_creates_all_land_in_the_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(state(dir.path()));
+        let mut handles = Vec::new();
+        for i in 0..8 {
+            let state = Arc::clone(&state);
+            handles.push(std::thread::spawn(move || {
+                let mut session = Session {
+                    agent: Some("writer".into()),
+                };
+                let req = JsonRpcRequest::call(
+                    JsonRpcId::Number(i),
+                    "issue/create",
+                    json!({
+                        "project": "atlas",
+                        "title": format!("Issue {i}"),
+                        "agent": "writer"
+                    }),
+                );
+                let resp = dispatch_ex(&state, &mut session, &req).response.unwrap();
+                assert!(resp.error.is_none(), "{resp:?}");
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let cat = state.snapshot();
+        assert_eq!(cat.issues.len(), 8, "{cat:?}");
+        let disk = super::super::catalog::load_project_recs(&state.layout, "atlas").unwrap();
+        assert_eq!(disk.len(), 8);
+        for rec in &disk {
+            assert!(
+                cat.by_id.contains_key(&rec.heading.id),
+                "catalog missed {}",
+                rec.heading.id
+            );
+        }
+    }
+
     #[test]
     fn unknown_method_is_not_found() {
         let dir = tempfile::tempdir().unwrap();
@@ -713,6 +782,22 @@ mod tests {
         let mut session = Session { agent: None };
         let req = JsonRpcRequest::notification("serve/shutting_down", json!({}));
         assert!(dispatch_ex(&state, &mut session, &req).response.is_none());
+    }
+
+    #[test]
+    fn an_aborted_accept_is_not_fatal() {
+        assert!(accept_is_transient(&io::Error::new(
+            io::ErrorKind::ConnectionAborted,
+            "reset"
+        )));
+        assert!(accept_is_transient(&io::Error::new(
+            io::ErrorKind::Interrupted,
+            "signal"
+        )));
+        assert!(!accept_is_transient(&io::Error::new(
+            io::ErrorKind::NotFound,
+            "closed"
+        )));
     }
 
     #[test]

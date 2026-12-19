@@ -160,48 +160,25 @@ pub struct ScheduleView {
 }
 
 /// Compute a deterministic wave execution schedule over `recs`.
+///
+/// A project filter limits which issues become shards. Open blockers, ordered
+/// siblings, and active claims outside that project still fence in-scope work
+/// when those records are in `recs`.
 #[must_use]
 pub fn plan_schedule(recs: &[IssueRec], opts: &ScheduleOpts) -> ScheduleView {
     let ordered_parents = collect_ordered_parents(recs);
-    let open: Vec<&IssueRec> = recs
+    let open: Vec<&IssueRec> = recs.iter().filter(|rec| is_open(rec)).collect();
+    let scoped: Vec<&IssueRec> = open
         .iter()
-        .filter(|rec| is_open(rec))
+        .copied()
         .filter(|rec| project_selected(&rec.project, opts.project.as_deref()))
         .collect();
-
     let open_ids: HashSet<&str> = open.iter().map(|rec| rec.heading.id.as_str()).collect();
+    let scoped_ids: HashSet<&str> = scoped.iter().map(|rec| rec.heading.id.as_str()).collect();
+    // Sibling order includes out-of-project children so a later sibling waits.
     let ordered_prev = build_ordered_predecessors(&open, &ordered_parents);
-
-    let mut items = Vec::with_capacity(open.len());
-    let mut live_holds = Vec::new();
-
-    for rec in &open {
-        let scopes = collect_scopes(rec);
-        if opts.fence_active_claims && is_active_hold(rec) {
-            live_holds.push(LiveHold {
-                id: rec.heading.id.clone(),
-                holder: hold_owner(rec),
-                scopes,
-            });
-            continue;
-        }
-        let deps = collect_deps(
-            rec,
-            &open_ids,
-            ordered_prev.get(rec.heading.id.as_str()).copied(),
-        );
-        items.push(WorkItem {
-            id: rec.heading.id.clone(),
-            title: rec.heading.title.clone(),
-            project: Some(rec.project.clone()),
-            parent: rec.heading.parent().map(str::to_string),
-            priority: priority_rank(rec.heading.priority),
-            weight: effort_weight(rec.heading.effort()),
-            deps,
-            scopes,
-            inferred_scopes: false,
-        });
-    }
+    let (items, live_holds) =
+        schedule_items(opts, &open, &scoped, &open_ids, &scoped_ids, &ordered_prev);
 
     let config = WaveConfig {
         workers: opts.workers.max(1),
@@ -209,7 +186,96 @@ pub fn plan_schedule(recs: &[IssueRec], opts: &ScheduleOpts) -> ScheduleView {
         unscoped: opts.unscoped.to_wavesched(),
     };
     let plan = plan_waves(&items, &live_holds, &config);
-    map_wave_plan(plan)
+    let mut view = map_wave_plan(plan);
+    let extra = dependency_cycle_ids(&open, &ordered_prev);
+    merge_cycle_ids(&mut view, &extra, &scoped_ids);
+    drop_cycle_waves(&mut view);
+    view
+}
+
+/// Work items are in-scope issues. Holds cover active claims anywhere and
+/// open dependencies that are not themselves scheduled.
+fn schedule_items(
+    opts: &ScheduleOpts,
+    open: &[&IssueRec],
+    scoped: &[&IssueRec],
+    open_ids: &HashSet<&str>,
+    scoped_ids: &HashSet<&str>,
+    ordered_prev: &HashMap<&str, &str>,
+) -> (Vec<WorkItem>, Vec<LiveHold>) {
+    let mut items = Vec::with_capacity(scoped.len());
+    let mut live_holds = Vec::new();
+    let mut held: HashSet<String> = HashSet::new();
+
+    for rec in open {
+        if scoped_ids.contains(rec.heading.id.as_str()) {
+            continue;
+        }
+        if opts.fence_active_claims && is_active_hold(rec) {
+            push_hold(&mut live_holds, &mut held, rec, true);
+        }
+    }
+    for rec in scoped {
+        if opts.fence_active_claims && is_active_hold(rec) {
+            push_hold(&mut live_holds, &mut held, rec, true);
+            continue;
+        }
+        let deps = collect_deps(
+            rec,
+            open_ids,
+            ordered_prev.get(rec.heading.id.as_str()).copied(),
+        );
+        items.push(work_item(rec, deps));
+    }
+    for item in &items {
+        for dep in &item.deps {
+            if scoped_ids.contains(dep.as_str()) || held.contains(dep) {
+                continue;
+            }
+            if let Some(rec) = open.iter().find(|rec| rec.heading.id == *dep) {
+                push_hold(&mut live_holds, &mut held, rec, false);
+            }
+        }
+    }
+    (items, live_holds)
+}
+
+fn work_item(rec: &IssueRec, deps: Vec<String>) -> WorkItem {
+    WorkItem {
+        id: rec.heading.id.clone(),
+        title: rec.heading.title.clone(),
+        project: Some(rec.project.clone()),
+        parent: rec.heading.parent().map(str::to_string),
+        priority: priority_rank(rec.heading.priority),
+        weight: effort_weight(rec.heading.effort()),
+        deps,
+        scopes: collect_scopes(rec),
+        inferred_scopes: false,
+    }
+}
+
+fn push_hold(
+    holds: &mut Vec<LiveHold>,
+    held: &mut HashSet<String>,
+    rec: &IssueRec,
+    with_scopes: bool,
+) {
+    if !held.insert(rec.heading.id.clone()) {
+        return;
+    }
+    holds.push(LiveHold {
+        id: rec.heading.id.clone(),
+        holder: if with_scopes {
+            hold_owner(rec)
+        } else {
+            rec.project.clone()
+        },
+        scopes: if with_scopes {
+            collect_scopes(rec)
+        } else {
+            Vec::new()
+        },
+    });
 }
 
 /// Load a tracker corpus from `layout` and compute its wave execution schedule.
@@ -245,21 +311,13 @@ fn load_scoped_with_parents(layout: &Layout, proj: &str) -> Result<Vec<IssueRec>
         .collect();
     loaded_projects.insert(proj.to_ascii_lowercase());
 
-    let mut missing_parents: Vec<String> = recs
-        .iter()
-        .filter(|rec| is_open(rec))
-        .filter_map(|rec| rec.heading.parent())
-        .filter(|pid| !loaded_ids.contains(*pid))
-        .map(str::to_string)
-        .collect();
-    missing_parents.sort();
-    missing_parents.dedup();
-    if missing_parents.is_empty() {
+    let missing_ids = referenced_missing(&recs, &loaded_ids);
+    if missing_ids.is_empty() && !recs.iter().any(is_ordered_parent) {
         return Ok(recs);
     }
 
     let mut still_missing = Vec::new();
-    for pid in &missing_parents {
+    for pid in &missing_ids {
         if loaded_ids.contains(pid) {
             continue;
         }
@@ -276,7 +334,9 @@ fn load_scoped_with_parents(layout: &Layout, proj: &str) -> Result<Vec<IssueRec>
             still_missing.push(pid.clone());
         }
     }
-    if !still_missing.is_empty() {
+    // Parents loaded by name can still have open children in a third project,
+    // and a blocker id that names no project is only found by reading the rest.
+    if !still_missing.is_empty() || recs.iter().any(is_ordered_parent) {
         attach_parents_in_one_scan(
             layout,
             &still_missing,
@@ -286,6 +346,26 @@ fn load_scoped_with_parents(layout: &Layout, proj: &str) -> Result<Vec<IssueRec>
         )?;
     }
     Ok(recs)
+}
+
+/// Open parents and blockers that are not already in `loaded_ids`.
+fn referenced_missing(recs: &[IssueRec], loaded_ids: &HashSet<String>) -> Vec<String> {
+    let mut missing = Vec::new();
+    for rec in recs.iter().filter(|rec| is_open(rec)) {
+        if let Some(pid) = rec.heading.parent()
+            && !loaded_ids.contains(pid)
+        {
+            missing.push(pid.to_string());
+        }
+        for blocker in rec.heading.blocked_by() {
+            if !loaded_ids.contains(&blocker) {
+                missing.push(blocker);
+            }
+        }
+    }
+    missing.sort();
+    missing.dedup();
+    missing
 }
 
 /// Projects an id can name directly: the longest top-level directory, or the
@@ -340,11 +420,10 @@ fn attach_parents_in_one_scan(
     #[cfg(test)]
     note_fallback_scan();
     let wanted: HashSet<&str> = still_missing.iter().map(String::as_str).collect();
-    let mut remaining = wanted.len();
+    // Every unloaded project is parsed once. Stopping at the first wanted id
+    // would miss an ordered sibling that sorts later in the project list.
+    let mut held: Vec<IssueRec> = Vec::new();
     for project in crate::store::list_projects(layout)? {
-        if remaining == 0 {
-            break;
-        }
         if !loaded_projects.insert(project.to_ascii_lowercase()) {
             continue;
         }
@@ -352,27 +431,42 @@ fn attach_parents_in_one_scan(
         note_project_load(&project);
         let path = layout.project_issues_path(&project);
         let doc = crate::store::IssueDoc::parse_file(&project, &path)?;
-        let hits: Vec<_> = doc
-            .headings
-            .iter()
-            .filter(|heading| wanted.contains(heading.id.as_str()))
-            .map(|heading| (heading.clone(), doc.heading_path(&heading.id).to_path_buf()))
-            .collect();
-        if hits.is_empty() {
-            continue;
-        }
         let tag_settings = doc.tag_settings.clone();
-        for (heading, path) in hits {
-            if !loaded_ids.insert(heading.id.clone()) {
+        for heading in &doc.headings {
+            let named = wanted.contains(heading.id.as_str());
+            if !named && heading.parent().is_none() {
                 continue;
             }
-            remaining = remaining.saturating_sub(1);
-            recs.push(IssueRec {
+            held.push(IssueRec {
                 project: project.clone(),
-                heading,
-                path,
+                heading: heading.clone(),
+                path: doc.heading_path(&heading.id).to_path_buf(),
                 tag_settings: tag_settings.clone(),
             });
+        }
+    }
+    let mut ordered: HashSet<String> = recs
+        .iter()
+        .filter(|rec| is_ordered_parent(rec))
+        .map(|rec| rec.heading.id.clone())
+        .collect();
+    for rec in &held {
+        if is_ordered_parent(rec) {
+            ordered.insert(rec.heading.id.clone());
+        }
+    }
+    for rec in held {
+        let named = wanted.contains(rec.heading.id.as_str());
+        let sibling = rec
+            .heading
+            .parent()
+            .is_some_and(|parent| ordered.contains(parent))
+            && is_open(&rec);
+        if !named && !sibling {
+            continue;
+        }
+        if loaded_ids.insert(rec.heading.id.clone()) {
+            recs.push(rec);
         }
     }
     Ok(())
@@ -647,6 +741,100 @@ fn map_wave_plan(plan: wavesched::WavePlan) -> ScheduleView {
         waits,
         unscoped: plan.unscoped,
     }
+}
+
+/// Ids that sit on a dependency cycle, sorted. Edges are open blockers and
+/// ordered-sibling predecessors. Self-loops are ignored.
+fn dependency_cycle_ids(open: &[&IssueRec], ordered_prev: &HashMap<&str, &str>) -> Vec<String> {
+    let mut ids: Vec<&str> = open.iter().map(|rec| rec.heading.id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let index: HashMap<&str, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+    let n = ids.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut indeg = vec![0usize; n];
+    let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for rec in open {
+        let Some(&child) = index.get(rec.heading.id.as_str()) else {
+            continue;
+        };
+        let mut preds = Vec::new();
+        for blocker in rec.heading.blocked_by() {
+            if let Some(&pred) = index.get(blocker.as_str())
+                && pred != child
+            {
+                preds.push(pred);
+            }
+        }
+        if let Some(prev) = ordered_prev.get(rec.heading.id.as_str())
+            && let Some(&pred) = index.get(*prev)
+            && pred != child
+        {
+            preds.push(pred);
+        }
+        preds.sort_unstable();
+        preds.dedup();
+        for pred in preds {
+            succs[pred].push(child);
+            indeg[child] += 1;
+        }
+    }
+    let mut queue: Vec<usize> = (0..n).filter(|&i| indeg[i] == 0).collect();
+    let mut cursor = 0;
+    while cursor < queue.len() {
+        let node = queue[cursor];
+        cursor += 1;
+        let mut next = succs[node].clone();
+        next.sort_unstable();
+        next.dedup();
+        for child in next {
+            indeg[child] = indeg[child].saturating_sub(1);
+            if indeg[child] == 0 {
+                queue.push(child);
+            }
+        }
+    }
+    let visited: HashSet<usize> = queue.into_iter().collect();
+    ids.into_iter()
+        .enumerate()
+        .filter(|(i, _)| !visited.contains(i))
+        .map(|(_, id)| id.to_string())
+        .collect()
+}
+
+/// Keep a cycle that touches the scheduled project. Outside-only cycles stay quiet.
+fn merge_cycle_ids(view: &mut ScheduleView, extra: &[String], scoped_ids: &HashSet<&str>) {
+    if !extra.iter().any(|id| scoped_ids.contains(id.as_str())) {
+        return;
+    }
+    for id in extra {
+        if !view.cycle_issues.iter().any(|have| have == id) {
+            view.cycle_issues.push(id.clone());
+        }
+    }
+    view.cycle_issues.sort();
+    view.has_cycle = !view.cycle_issues.is_empty();
+}
+
+/// Cycle members are not a runnable wave. A trailing wave of only those ids
+/// is dropped, and a mixed shard loses the cyclic ids.
+fn drop_cycle_waves(view: &mut ScheduleView) {
+    if view.cycle_issues.is_empty() {
+        return;
+    }
+    let cyclic: HashSet<&str> = view.cycle_issues.iter().map(String::as_str).collect();
+    for wave in &mut view.waves {
+        for shard in &mut wave.shards {
+            shard.issues.retain(|id| !cyclic.contains(id.as_str()));
+        }
+        wave.shards.retain(|shard| !shard.issues.is_empty());
+        for (index, shard) in wave.shards.iter_mut().enumerate() {
+            shard.index = index;
+        }
+    }
+    view.waves.retain(|wave| !wave.shards.is_empty());
 }
 
 #[cfg(test)]
@@ -1063,6 +1251,16 @@ mod tests {
         let view = plan_schedule(&recs, &ScheduleOpts::default());
         assert!(view.has_cycle);
         assert_eq!(view.cycle_issues, vec!["demo-a", "demo-b"]);
+        let scheduled: Vec<&str> = view
+            .waves
+            .iter()
+            .flat_map(|wave| wave.shards.iter().flat_map(|shard| shard.issues.iter()))
+            .map(String::as_str)
+            .collect();
+        assert!(
+            !scheduled.contains(&"demo-a") && !scheduled.contains(&"demo-b"),
+            "cycle members are not a runnable wave: {view:?}"
+        );
         let text = render_schedule(&view);
         assert!(
             text.contains("warning: dependency cycle detected"),
@@ -1272,5 +1470,257 @@ mod tests {
         for id in ["alpha-n2", "alpha-d2", "alpha-r2", "alpha-g2"] {
             assert!(w1.contains(&id), "{id} missing from wave 1: {w1:?}");
         }
+    }
+
+    fn issues_of(view: &ScheduleView) -> Vec<String> {
+        view.waves
+            .iter()
+            .flat_map(|wave| wave.shards.iter().flat_map(|shard| shard.issues.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn equal_weights_break_ties_by_priority_then_id_independent_of_input_order() {
+        let mut low = RecSpec::new("demo-a");
+        low.priority = 'C';
+        low.files = Some("src/a.rs");
+        low.effort = Some("2h");
+        let mut high = RecSpec::new("demo-b");
+        high.priority = 'A';
+        high.files = Some("src/b.rs");
+        high.effort = Some("2h");
+        let opts = ScheduleOpts {
+            workers: 1,
+            group_subtrees: false,
+            ..Default::default()
+        };
+        let forward = plan_schedule(&[make_rec(low), make_rec(high)], &opts);
+        let low = RecSpec::new("demo-a");
+        let mut low = low;
+        low.priority = 'C';
+        low.files = Some("src/a.rs");
+        low.effort = Some("2h");
+        let mut high = RecSpec::new("demo-b");
+        high.priority = 'A';
+        high.files = Some("src/b.rs");
+        high.effort = Some("2h");
+        let reverse = plan_schedule(&[make_rec(high), make_rec(low)], &opts);
+        assert_eq!(
+            forward.waves[0].shards[0].issues,
+            vec!["demo-b".to_string(), "demo-a".to_string()]
+        );
+        assert_eq!(forward, reverse);
+
+        let mut first = RecSpec::new("demo-b");
+        first.files = Some("src/b.rs");
+        first.effort = Some("2h");
+        let mut second = RecSpec::new("demo-a");
+        second.files = Some("src/a.rs");
+        second.effort = Some("2h");
+        let tied = plan_schedule(&[make_rec(first), make_rec(second)], &opts);
+        assert_eq!(
+            tied.waves[0].shards[0].issues,
+            vec!["demo-a".to_string(), "demo-b".to_string()]
+        );
+    }
+
+    #[test]
+    fn minute_efforts_and_missing_files_keep_distinct_weights() {
+        let mut heavy = RecSpec::new("demo-a");
+        heavy.files = Some("src/a.rs");
+        heavy.effort = Some("90min");
+        let mut light = RecSpec::new("demo-b");
+        light.files = Some("src/b.rs");
+        light.effort = Some("30min");
+        let opts = ScheduleOpts {
+            workers: 1,
+            group_subtrees: false,
+            ..Default::default()
+        };
+        let view = plan_schedule(&[make_rec(light), make_rec(heavy)], &opts);
+        assert_eq!(
+            view.waves[0].shards[0].issues,
+            vec!["demo-a".to_string(), "demo-b".to_string()],
+            "90min (weight 2) packs before 30min (weight 1): {view:?}"
+        );
+        assert_eq!(view.waves[0].shards[0].weight, 3);
+        assert_eq!(view.total_work, 3);
+        assert_eq!(view.makespan, 2);
+
+        let mut small = RecSpec::new("demo-a");
+        small.effort = Some("1h");
+        let mut large = RecSpec::new("demo-b");
+        large.effort = Some("5h");
+        let unscoped = plan_schedule(&[make_rec(small), make_rec(large)], &opts);
+        assert_eq!(
+            unscoped.unscoped,
+            vec!["demo-a".to_string(), "demo-b".to_string()]
+        );
+        assert_eq!(
+            unscoped.waves[0].shards[0].issues,
+            vec!["demo-b".to_string(), "demo-a".to_string()]
+        );
+        assert_eq!(unscoped.total_work, 6);
+        assert_eq!(unscoped.makespan, 5);
+    }
+
+    #[test]
+    fn project_scope_fences_outside_blockers_claims_and_earlier_siblings() {
+        let mut local = RecSpec::new("alpha-work");
+        local.project = "alpha";
+        local.files = Some("src/a.rs");
+        local.blocked_by = Some("beta-blk");
+        let mut blocker = RecSpec::new("beta-blk");
+        blocker.project = "beta";
+        blocker.files = Some("src/b.rs");
+        let mut claim = RecSpec::new("beta-claim");
+        claim.project = "beta";
+        claim.state = "STARTED";
+        claim.claimed_by = Some("seat");
+        claim.files = Some("src/**");
+        let mut hit = RecSpec::new("alpha-hit");
+        hit.project = "alpha";
+        hit.files = Some("src/hit.rs");
+
+        let opts = ScheduleOpts {
+            project: Some("alpha".into()),
+            ..Default::default()
+        };
+        let view = plan_schedule(
+            &[
+                make_rec(local),
+                make_rec(blocker),
+                make_rec(claim),
+                make_rec(hit),
+            ],
+            &opts,
+        );
+        assert!(issues_of(&view).is_empty(), "{view:?}");
+        let waits: Vec<&str> = view.waits.iter().map(|wait| wait.issue.as_str()).collect();
+        assert_eq!(waits, vec!["alpha-hit", "alpha-work"]);
+        assert!(
+            view.waits.iter().any(|wait| {
+                wait.issue == "alpha-work" && wait.shared.iter().any(|id| id == "beta-blk")
+            }),
+            "{view:?}"
+        );
+        assert!(
+            view.waits
+                .iter()
+                .any(|wait| wait.issue == "alpha-hit" && wait.holders == vec!["seat".to_string()]),
+            "{view:?}"
+        );
+
+        let mut parent = RecSpec::new("gamma-p");
+        parent.project = "gamma";
+        parent.ordered = true;
+        let mut earlier = RecSpec::new("alpha-c");
+        earlier.project = "alpha";
+        earlier.parent = Some("gamma-p");
+        earlier.files = Some("src/earlier.rs");
+        earlier.line_start = 1;
+        let mut later = RecSpec::new("beta-c");
+        later.project = "beta";
+        later.parent = Some("gamma-p");
+        later.files = Some("src/later.rs");
+        later.line_start = 1;
+        let scoped = plan_schedule(
+            &[make_rec(parent), make_rec(later), make_rec(earlier)],
+            &ScheduleOpts {
+                project: Some("beta".into()),
+                group_subtrees: false,
+                ..Default::default()
+            },
+        );
+        assert!(
+            issues_of(&scoped).iter().all(|id| id != "beta-c"),
+            "beta-c waits for the earlier alpha sibling: {scoped:?}"
+        );
+        assert!(
+            scoped
+                .waits
+                .iter()
+                .any(|wait| wait.issue == "beta-c" && wait.shared.iter().any(|id| id == "alpha-c")),
+            "{scoped:?}"
+        );
+    }
+
+    #[test]
+    fn project_scope_reports_a_cycle_through_another_project() {
+        let mut left = RecSpec::new("alpha-a");
+        left.project = "alpha";
+        left.blocked_by = Some("beta-b");
+        left.files = Some("src/a.rs");
+        let mut right = RecSpec::new("beta-b");
+        right.project = "beta";
+        right.blocked_by = Some("alpha-a");
+        right.files = Some("src/b.rs");
+        let view = plan_schedule(
+            &[make_rec(left), make_rec(right)],
+            &ScheduleOpts {
+                project: Some("ALPHA".into()),
+                ..Default::default()
+            },
+        );
+        assert!(view.has_cycle, "{view:?}");
+        assert_eq!(
+            view.cycle_issues,
+            vec!["alpha-a".to_string(), "beta-b".to_string()]
+        );
+        assert!(issues_of(&view).is_empty(), "{view:?}");
+    }
+
+    #[test]
+    fn schedule_layout_loads_an_open_blocker_and_an_earlier_sibling() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path(), DEFAULT_PREFIX);
+        let write = |rel: &str, body: &str| {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        };
+        let board = |body: &str| format!("#+VISSUE: 1\n#+TODO: TODO | DONE\n\n{body}");
+        write(
+            "Software/gamma/issues.org",
+            &board("* TODO Parent\n:PROPERTIES:\n:ID: gamma-p\n:ORDERED: t\n:END:\n"),
+        );
+        write(
+            "Software/alpha/issues.org",
+            &board(
+                "* TODO Earlier\n:PROPERTIES:\n:ID: alpha-c\n:PARENT: gamma-p\n:FILES: src/a.rs\n:END:\n",
+            ),
+        );
+        write(
+            "Software/beta/issues.org",
+            &board(
+                "* TODO Later\n:PROPERTIES:\n:ID: beta-c\n:PARENT: gamma-p\n:FILES: src/b.rs\n:END:\n\
+                 * TODO Blocked\n:PROPERTIES:\n:ID: beta-w\n:BLOCKED_BY: alpha-blk\n:FILES: src/w.rs\n:END:\n",
+            ),
+        );
+        write(
+            "Software/alpha/issues.org",
+            &board(
+                "* TODO Earlier\n:PROPERTIES:\n:ID: alpha-c\n:PARENT: gamma-p\n:FILES: src/a.rs\n:END:\n\
+                 * TODO Blocker\n:PROPERTIES:\n:ID: alpha-blk\n:FILES: src/blk.rs\n:END:\n",
+            ),
+        );
+        let view = schedule_layout(
+            &layout,
+            &ScheduleOpts {
+                project: Some("beta".into()),
+                group_subtrees: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            view.waits.iter().any(|wait| wait.issue == "beta-c"),
+            "{view:?}"
+        );
+        assert!(
+            view.waits.iter().any(|wait| wait.issue == "beta-w"),
+            "{view:?}"
+        );
+        assert!(issues_of(&view).is_empty(), "{view:?}");
     }
 }

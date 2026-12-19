@@ -3514,3 +3514,223 @@ fn body_excerpt_defaults_to_40_lines_and_4000_bytes() {
         .unwrap_or_else(|| panic!("no cut marker: {payload}"));
     assert_eq!(kept.len(), 4000, "{payload}");
 }
+
+/// `--chars` counts bytes and steps back to a character boundary. A cap that
+/// lands inside `é` or inside an emoji must not split that character, and
+/// `--json` carries the same clipped text.
+#[test]
+fn body_excerpt_chars_stop_on_a_utf8_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let titled = fresh_issue_title(dir.path(), "aaaaéZ😀x");
+    let full = excerpt_payload(&stdout(&own_tracker(
+        dir.path(),
+        &[
+            "body-excerpt",
+            &titled,
+            "--lines",
+            "1",
+            "--chars",
+            "1000000",
+        ],
+    )));
+    let mid = (1..full.len())
+        .find(|i| !full.is_char_boundary(*i))
+        .unwrap_or_else(|| panic!("no multibyte boundary in {full:?}"));
+    let cut = own_tracker(
+        dir.path(),
+        &[
+            "body-excerpt",
+            &titled,
+            "--lines",
+            "1",
+            "--chars",
+            &mid.to_string(),
+        ],
+    );
+    assert!(
+        cut.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cut.stderr)
+    );
+    let payload = excerpt_payload(&stdout(&cut));
+    let kept = payload
+        .strip_suffix("\n...")
+        .unwrap_or_else(|| panic!("no cut marker: {payload}"));
+    assert!(full.is_char_boundary(kept.len()), "{payload}");
+    assert!(full.starts_with(kept), "{payload}");
+    assert!(kept.len() < mid, "{payload}");
+    let json: serde_json::Value = serde_json::from_str(&stdout(&own_tracker(
+        dir.path(),
+        &[
+            "body-excerpt",
+            &titled,
+            "--lines",
+            "1",
+            "--chars",
+            &mid.to_string(),
+            "--json",
+        ],
+    )))
+    .unwrap();
+    assert_eq!(json["text"].as_str().unwrap(), payload);
+
+    let huge = own_tracker(
+        dir.path(),
+        &["body-excerpt", &titled, "--chars", &"9".repeat(40)],
+    );
+    assert_eq!(huge.status.code(), Some(2), "{}", stdout(&huge));
+    assert!(stdout(&huge).is_empty());
+}
+
+fn fresh_issue_title(dir: &Path, title: &str) -> String {
+    stdout(&own_tracker(
+        dir,
+        &["create", "-p", "demo", "--body", "tail", title, "-q"],
+    ))
+    .trim()
+    .to_string()
+}
+
+/// Zero and a limit past the ceiling are exit 2 on the row commands too.
+#[test]
+fn row_limits_reject_zero_and_past_the_ceiling() {
+    for args in [
+        &["list", "--limit", "0"][..],
+        &["list", "--limit", "10001"],
+        &["ready", "--limit", "0"],
+        &["search", "e", "-n", "0"],
+        &["search", "e", "-n", "10001"],
+        &["related", "atlas-1a2b", "-n", "0"],
+        &["events", "-n", "0"],
+        &["query", "state:TODO", "--limit", "0"],
+    ] {
+        let out = vissue(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stdout(&out));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("1 to 10000"), "{args:?}: {err}");
+        assert!(stdout(&out).is_empty(), "{args:?}");
+    }
+    let empty = vissue(&["search", "   "]);
+    assert_eq!(empty.status.code(), Some(1), "{}", stdout(&empty));
+    let err = String::from_utf8(empty.stderr).unwrap();
+    assert!(err.contains("must not be empty"), "{err}");
+}
+
+/// `--json` is one pretty document with a trailing newline, including claims
+/// and a vote tally.
+#[test]
+fn json_documents_are_pretty_and_end_with_a_newline() {
+    let claims = stdout(&vissue(&["claims", "--json"]));
+    assert!(claims.ends_with('\n'), "{claims:?}");
+    let rows: serde_json::Value = serde_json::from_str(&claims).unwrap();
+    assert_eq!(
+        claims,
+        format!("{}\n", serde_json::to_string_pretty(&rows).unwrap())
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let id = fresh_issue(dir.path(), "body");
+    assert!(
+        own_tracker(dir.path(), &["vote", &id, "--for", "ship"])
+            .status
+            .success()
+    );
+    let vote = stdout(&own_tracker(dir.path(), &["vote", &id, "--json"]));
+    assert!(vote.ends_with('\n'), "{vote:?}");
+    let ballots: serde_json::Value = serde_json::from_str(&vote).unwrap();
+    assert_eq!(
+        vote,
+        format!("{}\n", serde_json::to_string_pretty(&ballots).unwrap())
+    );
+    assert!(
+        vote.lines().count() > 1,
+        "a ballot row is more than one line: {vote}"
+    );
+}
+
+/// A route whose directory is not its key is visible to both shapes of
+/// `search` and `agenda`.
+#[test]
+fn routed_search_and_agenda_json_follow_the_alias() {
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = tmp.path().join("vault");
+    let work = tmp.path().join("work");
+    fs::create_dir_all(vault.join("Software")).unwrap();
+    fs::create_dir_all(work.join("Issues")).unwrap();
+    let cfg = tmp.path().join("config.toml");
+    fs::write(
+        &cfg,
+        format!(
+            "[layouts.work]\nroot = \"{}\"\nprefix = \"Issues\"\n\n[routes]\nalias = {{ layout = \"work\", project_dir = \"aliasdir\" }}\n",
+            work.display()
+        ),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_vissue"))
+            .env_remove("VISSUE_NO_ROUTE")
+            .env_remove("VISSUE_EXCERPT_LINES")
+            .env_remove("VISSUE_EXCERPT_CHARS")
+            .env("VISSUE_CONFIG", &cfg)
+            .args(["--root", vault.to_str().unwrap()])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let created = run(&[
+        "create",
+        "-p",
+        "alias",
+        "--deadline",
+        "<2020-01-01 Wed>",
+        "--quiet",
+        "routedneedle ticket",
+    ]);
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let id = stdout(&created).trim().to_string();
+    assert!(
+        work.join("Issues/aliasdir/issues.org").exists(),
+        "create must write the routed directory"
+    );
+
+    let text = stdout(&run(&["search", "routedneedle"]));
+    assert!(text.contains(&id), "{text}");
+    let json: Vec<serde_json::Value> =
+        serde_json::from_str(&stdout(&run(&["search", "routedneedle", "--json"]))).unwrap();
+    assert!(json.iter().any(|row| row["id"] == id), "{json:?}");
+
+    let named_text = stdout(&run(&["search", "routedneedle", "-p", "alias"]));
+    assert!(named_text.contains(&id), "{named_text}");
+    let named: Vec<serde_json::Value> = serde_json::from_str(&stdout(&run(&[
+        "search",
+        "routedneedle",
+        "-p",
+        "alias",
+        "--json",
+    ])))
+    .unwrap();
+    assert!(named.iter().any(|row| row["id"] == id), "{named:?}");
+    assert!(
+        named.iter().all(|row| row["project"] == "aliasdir"),
+        "{named:?}"
+    );
+
+    let agenda_text = stdout(&run(&["agenda", "--days", "1"]));
+    assert!(agenda_text.contains(&id), "{agenda_text}");
+    let agenda: Vec<serde_json::Value> =
+        serde_json::from_str(&stdout(&run(&["agenda", "--days", "1", "--json"]))).unwrap();
+    assert!(agenda.iter().any(|row| row["id"] == id), "{agenda:?}");
+    let one: Vec<serde_json::Value> = serde_json::from_str(&stdout(&run(&[
+        "agenda", "--days", "1", "-p", "alias", "--json",
+    ])))
+    .unwrap();
+    assert!(one.iter().any(|row| row["id"] == id), "{one:?}");
+    assert!(
+        one.iter().all(|row| row["project"] == "aliasdir"),
+        "{one:?}"
+    );
+}

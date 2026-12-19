@@ -912,16 +912,24 @@ impl TagSettings {
     /// Whether `needle` matches an own tag, an inherited FILETAGS tag, or
     /// a group tag whose members the heading carries (manual 6.3).
     pub fn matches_query(&self, own: &[String], needle: &str) -> bool {
-        let needle_l = needle.to_lowercase();
+        // Callers on the list path already fold case. Folding again allocated
+        // one string per heading per query.
+        let owned;
+        let needle_l = if needle.chars().any(|c| c.is_uppercase()) {
+            owned = needle.to_lowercase();
+            owned.as_str()
+        } else {
+            needle
+        };
         if needle_l.is_empty() {
             return false;
         }
         let all = self.all_tags(own);
-        if all.iter().any(|tag| tag.to_lowercase().contains(&needle_l)) {
+        if all.iter().any(|tag| tag.to_lowercase().contains(needle_l)) {
             return true;
         }
         for (group, members) in &self.hierarchies {
-            if !group.to_lowercase().contains(&needle_l) {
+            if !group.to_lowercase().contains(needle_l) {
                 continue;
             }
             if members
@@ -1728,6 +1736,56 @@ pub fn blocker_ids_from_properties(
         .collect()
 }
 
+/// Visit each blocker id in [`blocker_ids_from_properties`] order.
+///
+/// The callback returns `false` to stop. Ids are borrowed from the drawer,
+/// so a ready or list pass does not allocate a `String` per edge. The same
+/// id is visited again when two keys name it; callers that need a set dedupe.
+pub fn visit_blocker_ids<'a>(
+    properties: &'a std::collections::BTreeMap<String, String>,
+    mut visit: impl FnMut(&'a str) -> bool,
+) {
+    fn each<'a>(raw: &'a str, visit: &mut impl FnMut(&'a str) -> bool) -> bool {
+        for token in raw.split(|c: char| c == ',' || c.is_whitespace()) {
+            let token = token.trim();
+            if token.is_empty() {
+                continue;
+            }
+            let (id, _) = split_edge_token(token);
+            if id.is_empty() {
+                continue;
+            }
+            if !visit(id) {
+                return false;
+            }
+        }
+        true
+    }
+    for key in ["VISSUE_BLOCKED_BY", "BLOCKED_BY", "BLOCKEDBY"] {
+        if let Some(raw) = properties.get(key)
+            && !each(raw, &mut visit)
+        {
+            return;
+        }
+    }
+    let Some(raw) = properties.get("BLOCKER") else {
+        return;
+    };
+    if is_edna_blocker(raw) {
+        for token in edna_blocker_id_refs(raw) {
+            let (id, _) = split_edge_token(token);
+            if id.is_empty() {
+                continue;
+            }
+            if !visit(id) {
+                return;
+            }
+        }
+    } else {
+        let _ = each(raw, &mut visit);
+    }
+}
+
 /// Effort value Org's column view and agenda effort filter read.
 /// `org-effort-property` defaults to `Effort`.
 pub fn effort_from_properties(
@@ -2120,7 +2178,9 @@ fn scan_org_link_edges(body: &str, is_known: Option<&dyn Fn(&str) -> bool>) -> V
             raw_len = len + 1 + weight_len;
         }
         if len > 0 {
-            consider(&format!("id:{}", &after[..raw_len]), &mut edges);
+            // `link_target_edge` accepts a bare id. Building `id:{token}`
+            // allocated a string for every mention in every body.
+            consider(&after[..raw_len], &mut edges);
         }
         rest = &after[raw_len.max(1)..];
     }
@@ -2540,6 +2600,37 @@ mod tests {
         let with_url = "See [[https://example.com/path*2][site]] and [[id:atlas-1a2b*2]]";
         let written = org_link_edges_written(with_url);
         assert_eq!(written, vec![("atlas-1a2b".into(), 2.0)]);
+    }
+
+    #[test]
+    fn visit_blocker_ids_matches_the_owned_list() {
+        let samples = [
+            vec![("BLOCKED_BY", "a-1")],
+            vec![("BLOCKED_BY", "a-1, a-2*3  a-1")],
+            vec![("BLOCKEDBY", "a-9*2"), ("BLOCKER", "a-8")],
+            vec![("BLOCKER", "ids(a-1, a-2*4)")],
+            vec![("BLOCKER", "prev-sibling")],
+            vec![("VISSUE_BLOCKED_BY", "a-3*2"), ("BLOCKED_BY", "a-4")],
+        ];
+        for pairs in samples {
+            let props: std::collections::BTreeMap<String, String> = pairs
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            let owned = blocker_ids_from_properties(&props);
+            let mut seen = Vec::new();
+            visit_blocker_ids(&props, |id| {
+                if !seen.contains(&id) {
+                    seen.push(id);
+                }
+                true
+            });
+            assert_eq!(
+                seen,
+                owned.iter().map(String::as_str).collect::<Vec<_>>(),
+                "{props:?}"
+            );
+        }
     }
 
     #[test]
