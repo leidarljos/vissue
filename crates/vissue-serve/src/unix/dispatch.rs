@@ -155,7 +155,14 @@ fn refresh_full(state: &OwnerState) -> Arc<Catalog> {
     let projects = vissue_core::store::list_projects(&state.layout).unwrap_or_default();
     let generation = events::generation(&state.layout);
     let mut guard = state.catalog.write().unwrap_or_else(|p| p.into_inner());
-    Arc::make_mut(&mut *guard).install_full(generation, projects, recs, Vec::new(), None);
+    let dirty = guard.changed_against(&projects, &recs);
+    if dirty.is_empty() {
+        if generation > guard.generation {
+            Arc::make_mut(&mut *guard).generation = generation;
+        }
+        return Arc::clone(&*guard);
+    }
+    Arc::make_mut(&mut *guard).install_full(generation, projects, recs, dirty, None);
     Arc::clone(&*guard)
 }
 

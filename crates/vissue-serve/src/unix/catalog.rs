@@ -49,7 +49,13 @@ impl Catalog {
 
     fn merge_dirty(&mut self, mut dirty_projects: Vec<String>, mut dirty_ids: Option<Vec<String>>) {
         if self.revision > self.published_revision {
-            dirty_projects.extend(self.dirty_projects.iter().cloned());
+            let prev_wildcard = self.dirty_projects.is_empty() && self.dirty_ids.is_none();
+            let next_wildcard = dirty_projects.is_empty() && dirty_ids.is_none();
+            if prev_wildcard || next_wildcard {
+                dirty_projects.clear();
+            } else {
+                dirty_projects.extend(self.dirty_projects.iter().cloned());
+            }
             dirty_ids = match (self.dirty_ids.as_ref(), dirty_ids) {
                 (Some(prev), Some(mut next)) => {
                     next.extend(prev.iter().cloned());
@@ -337,6 +343,45 @@ mod tests {
         ids.sort();
         assert_eq!(ids, ["atlas-cccc", "beacon-dddd"]);
         assert_eq!(cat.issues.len(), 2);
+    }
+
+    #[test]
+    fn merge_dirty_preserves_full_vault_wildcard_and_unions_named_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path(), "Software");
+        let mut cat = Catalog::load(&layout).unwrap();
+
+        cat.apply_full(
+            &layout,
+            Vec::new(),
+            vec!["atlas".into()],
+            Some(vec!["atlas-1".into()]),
+        );
+        cat.apply_full(&layout, Vec::new(), vec!["beacon".into()], None);
+        assert_eq!(cat.dirty_projects, ["atlas", "beacon"]);
+        assert_eq!(cat.dirty_ids, None);
+
+        cat.mark_published();
+        cat.apply_full(
+            &layout,
+            Vec::new(),
+            vec!["atlas".into()],
+            Some(vec!["atlas-1".into()]),
+        );
+        cat.apply_full(&layout, Vec::new(), Vec::new(), None);
+        assert!(cat.dirty_projects.is_empty());
+        assert_eq!(cat.dirty_ids, None);
+
+        cat.mark_published();
+        cat.apply_full(&layout, Vec::new(), Vec::new(), None);
+        cat.apply_full(
+            &layout,
+            Vec::new(),
+            vec!["atlas".into()],
+            Some(vec!["atlas-1".into()]),
+        );
+        assert!(cat.dirty_projects.is_empty());
+        assert_eq!(cat.dirty_ids, None);
     }
 
     // Full rebuilds timed per run.
