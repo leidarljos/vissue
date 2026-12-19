@@ -447,7 +447,7 @@ fn finish_reload(state: &OwnerState, observed: Observation, published: u64) -> R
                     if observed.generation > guard.generation {
                         Arc::make_mut(&mut *guard).generation = observed.generation;
                     }
-                    note_if_unpublished(&mut *guard, published)
+                    note_if_unpublished(&mut guard, published)
                 } else {
                     let ids = Some(
                         recs.iter()
@@ -462,7 +462,7 @@ fn finish_reload(state: &OwnerState, observed: Observation, published: u64) -> R
                         dirty,
                         ids,
                     );
-                    Some(take_vault_note(&mut *guard))
+                    Some(take_vault_note(&mut guard))
                 }
             }
             Reload::Partial(parts) => {
@@ -474,10 +474,10 @@ fn finish_reload(state: &OwnerState, observed: Observation, published: u64) -> R
                     if observed.generation > guard.generation {
                         Arc::make_mut(&mut *guard).generation = observed.generation;
                     }
-                    note_if_unpublished(&mut *guard, published)
+                    note_if_unpublished(&mut guard, published)
                 } else {
                     Arc::make_mut(&mut *guard).install_projects(observed.generation, parts);
-                    Some(take_vault_note(&mut *guard))
+                    Some(take_vault_note(&mut guard))
                 }
             }
         }
