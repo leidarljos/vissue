@@ -444,7 +444,10 @@ fn finish_reload(state: &OwnerState, observed: Observation, published: u64) -> R
             Reload::Full { recs } => {
                 let dirty = guard.changed_against(&observed.projects, &recs);
                 if dirty.is_empty() {
-                    note_if_unpublished(&guard, published)
+                    if observed.generation > guard.generation {
+                        Arc::make_mut(&mut *guard).generation = observed.generation;
+                    }
+                    note_if_unpublished(&mut *guard, published)
                 } else {
                     let ids = Some(
                         recs.iter()
@@ -459,7 +462,7 @@ fn finish_reload(state: &OwnerState, observed: Observation, published: u64) -> R
                         dirty,
                         ids,
                     );
-                    Some(vault_note(&guard))
+                    Some(take_vault_note(&mut *guard))
                 }
             }
             Reload::Partial(parts) => {
@@ -468,10 +471,13 @@ fn finish_reload(state: &OwnerState, observed: Observation, published: u64) -> R
                     .filter(|(project, fresh, listed)| !guard.holds(project, *listed, fresh.iter()))
                     .collect();
                 if parts.is_empty() {
-                    note_if_unpublished(&guard, published)
+                    if observed.generation > guard.generation {
+                        Arc::make_mut(&mut *guard).generation = observed.generation;
+                    }
+                    note_if_unpublished(&mut *guard, published)
                 } else {
                     Arc::make_mut(&mut *guard).install_projects(observed.generation, parts);
-                    Some(vault_note(&guard))
+                    Some(take_vault_note(&mut *guard))
                 }
             }
         }
@@ -483,8 +489,14 @@ fn finish_reload(state: &OwnerState, observed: Observation, published: u64) -> R
     }
 }
 
-fn note_if_unpublished(guard: &Catalog, published: u64) -> Option<Notification> {
-    (guard.revision != published).then(|| vault_note(guard))
+fn note_if_unpublished(guard: &mut Arc<Catalog>, published: u64) -> Option<Notification> {
+    (guard.revision != published).then(|| take_vault_note(guard))
+}
+
+fn take_vault_note(guard: &mut Arc<Catalog>) -> Notification {
+    let note = vault_note(guard);
+    Arc::make_mut(guard).mark_published();
+    note
 }
 
 fn vault_note(guard: &Catalog) -> Notification {

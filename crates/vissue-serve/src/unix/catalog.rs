@@ -17,6 +17,7 @@ pub const INITIAL_REVISION: u64 = 1;
 #[derive(Debug, Clone)]
 pub struct Catalog {
     pub revision: u64,
+    pub published_revision: u64,
     pub generation: u64,
     pub issues: Vec<IssueRec>,
     pub by_id: HashMap<String, usize>,
@@ -30,6 +31,7 @@ impl Catalog {
         let issues = load_recs(layout)?;
         let mut cat = Self {
             revision: INITIAL_REVISION,
+            published_revision: INITIAL_REVISION,
             generation: events::generation(layout),
             issues,
             by_id: HashMap::new(),
@@ -39,6 +41,31 @@ impl Catalog {
         };
         cat.reindex();
         Ok(cat)
+    }
+
+    pub(super) fn mark_published(&mut self) {
+        self.published_revision = self.revision;
+    }
+
+    fn merge_dirty(&mut self, mut dirty_projects: Vec<String>, mut dirty_ids: Option<Vec<String>>) {
+        if self.revision > self.published_revision {
+            dirty_projects.extend(self.dirty_projects.iter().cloned());
+            dirty_ids = match (self.dirty_ids.as_ref(), dirty_ids) {
+                (Some(prev), Some(mut next)) => {
+                    next.extend(prev.iter().cloned());
+                    Some(next)
+                }
+                _ => None,
+            };
+        }
+        dirty_projects.sort();
+        dirty_projects.dedup();
+        if let Some(ids) = &mut dirty_ids {
+            ids.sort();
+            ids.dedup();
+        }
+        self.dirty_projects = dirty_projects;
+        self.dirty_ids = dirty_ids;
     }
 
     pub fn reindex(&mut self) {
@@ -77,9 +104,8 @@ impl Catalog {
         self.issues = issues;
         self.projects = projects;
         self.generation = generation;
+        self.merge_dirty(dirty_projects, dirty_ids);
         self.revision = self.revision.saturating_add(1);
-        self.dirty_projects = dirty_projects;
-        self.dirty_ids = dirty_ids;
         self.reindex();
     }
 
@@ -125,14 +151,9 @@ impl Catalog {
             }
             dirty_projects.push(project);
         }
-        dirty_projects.sort();
-        dirty_projects.dedup();
-        dirty_ids.sort();
-        dirty_ids.dedup();
         self.generation = generation;
+        self.merge_dirty(dirty_projects, Some(dirty_ids));
         self.revision = self.revision.saturating_add(1);
-        self.dirty_projects = dirty_projects;
-        self.dirty_ids = Some(dirty_ids);
         self.reindex();
     }
 

@@ -1848,17 +1848,6 @@ impl Narrow {
     }
 }
 
-fn merge_search_hits(mut hits: Vec<SearchHit>, limit: usize) -> Vec<SearchHit> {
-    hits.sort_by(|a, b| {
-        a.priority
-            .cmp(&b.priority)
-            .then_with(|| a.state.cmp(&b.state))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    hits.truncate(limit);
-    hits
-}
-
 /// A read's JSON rows, as text and as structured content.
 fn json_rows<T: serde::Serialize>(
     result: vissue_core::Result<T>,
@@ -2157,29 +2146,12 @@ impl VissueServer {
         limit: usize,
         project: Option<&str>,
     ) -> vissue_core::Result<Vec<SearchHit>> {
-        if let Some(name) = project {
-            let pref = self.router.route(name);
-            let cat = self.cached_catalog(&pref.layout)?;
-            let filtered: Vec<IssueRec> = cat
-                .issues
-                .iter()
-                .filter(|rec| rec.project == pref.dir)
-                .cloned()
-                .collect();
-            return CatalogService::from_recs(&filtered).search(query, limit);
-        }
-        let layouts = self.router.unique_layouts();
-        if layouts.len() == 1 {
-            let cat = self.cached_catalog(layouts[0])?;
+        if !self.router.is_routed() && project.is_none() {
+            let cat = self.cached_catalog(&self.layout)?;
             return cat.service().search(query, limit);
         }
-        let mut hits = Vec::new();
-        for layout in layouts {
-            let cat = self.cached_catalog(layout)?;
-            let cap = cat.issues.len().max(1);
-            hits.extend(cat.service().search(query, cap)?);
-        }
-        Ok(merge_search_hits(hits, limit))
+        let (recs, _) = self.collect_visible_recs_cached(project)?;
+        CatalogService::from_recs(&recs).search(query, limit)
     }
 
     fn agenda_text(&self, days: i64, project: Option<&str>) -> vissue_core::Result<String> {

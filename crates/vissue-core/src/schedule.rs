@@ -177,8 +177,25 @@ pub fn plan_schedule(recs: &[IssueRec], opts: &ScheduleOpts) -> ScheduleView {
     let scoped_ids: HashSet<&str> = scoped.iter().map(|rec| rec.heading.id.as_str()).collect();
     // Sibling order includes out-of-project children so a later sibling waits.
     let ordered_prev = build_ordered_predecessors(&open, &ordered_parents);
-    let (items, live_holds) =
-        schedule_items(opts, &open, &scoped, &open_ids, &scoped_ids, &ordered_prev);
+    let extra = scoped_dependency_cycle_ids(&open, &ordered_prev, &scoped_ids);
+    let extra_set: HashSet<&str> = extra.iter().map(String::as_str).collect();
+    let runnable_scoped: Vec<&IssueRec> = scoped
+        .iter()
+        .copied()
+        .filter(|rec| !extra_set.contains(rec.heading.id.as_str()))
+        .collect();
+    let runnable_scoped_ids: HashSet<&str> = runnable_scoped
+        .iter()
+        .map(|rec| rec.heading.id.as_str())
+        .collect();
+    let (items, live_holds) = schedule_items(
+        opts,
+        &open,
+        &runnable_scoped,
+        &open_ids,
+        &runnable_scoped_ids,
+        &ordered_prev,
+    );
 
     let config = WaveConfig {
         workers: opts.workers.max(1),
@@ -187,8 +204,7 @@ pub fn plan_schedule(recs: &[IssueRec], opts: &ScheduleOpts) -> ScheduleView {
     };
     let plan = plan_waves(&items, &live_holds, &config);
     let mut view = map_wave_plan(plan);
-    let extra = dependency_cycle_ids(&open, &ordered_prev);
-    merge_cycle_ids(&mut view, &extra, &scoped_ids);
+    merge_cycle_ids(&mut view, &extra);
     drop_cycle_waves(&mut view);
     view
 }
@@ -804,9 +820,48 @@ fn dependency_cycle_ids(open: &[&IssueRec], ordered_prev: &HashMap<&str, &str>) 
         .collect()
 }
 
-/// Keep a cycle that touches the scheduled project. Outside-only cycles stay quiet.
-fn merge_cycle_ids(view: &mut ScheduleView, extra: &[String], scoped_ids: &HashSet<&str>) {
-    if !extra.iter().any(|id| scoped_ids.contains(id.as_str())) {
+/// Keep only cycle ids reachable along dependency edges from `scoped_ids`.
+/// Outside-only cycles that no scoped issue depends on stay quiet.
+fn scoped_dependency_cycle_ids(
+    open: &[&IssueRec],
+    ordered_prev: &HashMap<&str, &str>,
+    scoped_ids: &HashSet<&str>,
+) -> Vec<String> {
+    let extra = dependency_cycle_ids(open, ordered_prev);
+    if extra.is_empty() || scoped_ids.is_empty() {
+        return Vec::new();
+    }
+    let by_id: HashMap<&str, &IssueRec> = open
+        .iter()
+        .map(|rec| (rec.heading.id.as_str(), *rec))
+        .collect();
+    let mut reachable: HashSet<&str> = HashSet::new();
+    let mut stack: Vec<&str> = scoped_ids.iter().copied().collect();
+    while let Some(id) = stack.pop() {
+        if !reachable.insert(id) {
+            continue;
+        }
+        if let Some(rec) = by_id.get(id) {
+            for blocker in rec.heading.blocked_by() {
+                if let Some((&key, _)) = by_id.get_key_value(blocker.as_str()) {
+                    stack.push(key);
+                }
+            }
+        }
+        if let Some(&prev) = ordered_prev.get(id)
+            && let Some((&key, _)) = by_id.get_key_value(prev)
+        {
+            stack.push(key);
+        }
+    }
+    extra
+        .into_iter()
+        .filter(|id| reachable.contains(id.as_str()))
+        .collect()
+}
+
+fn merge_cycle_ids(view: &mut ScheduleView, extra: &[String]) {
+    if extra.is_empty() {
         return;
     }
     for id in extra {
@@ -835,6 +890,9 @@ fn drop_cycle_waves(view: &mut ScheduleView) {
         }
     }
     view.waves.retain(|wave| !wave.shards.is_empty());
+    for (index, wave) in view.waves.iter_mut().enumerate() {
+        wave.index = index;
+    }
 }
 
 #[cfg(test)]

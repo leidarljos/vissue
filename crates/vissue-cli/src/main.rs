@@ -3884,40 +3884,8 @@ fn search_hits(
     limit: usize,
     project: Option<&str>,
 ) -> Result<Vec<vissue_core::views::SearchHit>> {
-    if let Some(name) = project {
-        let pref = router.route(name);
-        let mut recs = vissue_core::catalog::load_recs(&pref.layout)?;
-        // The route key and the directory can differ (`project_dir`). The
-        // heading's project is the directory.
-        recs.retain(|r| r.project == pref.dir);
-        return Ok(vissue_core::catalog::CatalogService::from_recs(&recs).search(query, limit)?);
-    }
-    let layouts = router.unique_layouts();
-    if layouts.len() == 1 {
-        let recs = vissue_core::catalog::load_recs(layouts[0])?;
-        return Ok(vissue_core::catalog::CatalogService::from_recs(&recs).search(query, limit)?);
-    }
-    let mut hits = Vec::new();
-    for layout in layouts {
-        let recs = vissue_core::catalog::load_recs(layout)?;
-        let cap = recs.len().max(1);
-        hits.extend(vissue_core::catalog::CatalogService::from_recs(&recs).search(query, cap)?);
-    }
-    Ok(merge_search_hits(hits, limit))
-}
-
-fn merge_search_hits(
-    mut hits: Vec<vissue_core::views::SearchHit>,
-    limit: usize,
-) -> Vec<vissue_core::views::SearchHit> {
-    hits.sort_by(|a, b| {
-        a.priority
-            .cmp(&b.priority)
-            .then_with(|| a.state.cmp(&b.state))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    hits.truncate(limit);
-    hits
+    let recs = collect_visible_recs(router, project)?;
+    Ok(vissue_core::catalog::CatalogService::from_recs(&recs).search(query, limit)?)
 }
 
 fn format_search_hits(hits: &[vissue_core::views::SearchHit]) -> String {
