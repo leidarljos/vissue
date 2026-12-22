@@ -221,13 +221,28 @@ fn write_status(out: &mut impl Write, status: &Status, json: bool) -> Result<()>
     Ok(())
 }
 
+/// Whether `socket` still accepts once a passing holder has had time to let go.
+///
+/// A child forked while a listener is open holds that listener until it execs,
+/// so one successful connect does not show that a daemon is serving.
+fn stays_live(socket: &Path) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while socket_accepts(socket) {
+        if Instant::now() >= deadline {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
 pub fn stop(cfg: &ServeConfig) -> Result<i32> {
     let socket = &cfg.socket;
     let pid = read_pid_file(socket);
     let accepts = socket_accepts(socket);
 
     if lock_is_free(socket) {
-        if accepts {
+        if accepts && stays_live(socket) {
             eprintln!("error: control socket is live but the ownership lock is free; not stopping");
             return Ok(1);
         }
@@ -543,6 +558,21 @@ mod tests {
             vissue_control::socket_lock_path(&cfg.socket).exists(),
             "lock file must not be unlinked"
         );
+    }
+
+    #[test]
+    fn stop_treats_a_listener_that_is_closing_as_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = cfg(dir.path());
+        prepare_socket_dir(&cfg.socket).unwrap();
+        let listener = UnixListener::bind(&cfg.socket).unwrap();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(listener);
+        });
+        assert_eq!(stop(&cfg).unwrap(), 0);
+        holder.join().unwrap();
+        assert!(!cfg.socket.exists());
     }
 
     #[test]
