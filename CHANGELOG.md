@@ -6,6 +6,15 @@ All notable changes to vissue are recorded here. The format follows
 
 <!-- towncrier release notes start -->
 
+## [0.28.5](https://github.com/leidarljos/vissue/releases/tag/v0.28.5) - 2026-12-22
+
+### Fixed
+
+- Depend on `wavesched` 0.2 from crates.io instead of a git tag, so the crates can be published again.
+- `vissue serve --status` no longer reports a stale socket as live while a starting child process still holds it for a moment.
+- `vissue serve --stop` no longer refuses a stale socket that a starting child process still held for a moment.
+
+
 ## [0.28.4](https://github.com/leidarljos/vissue/releases/tag/v0.28.4) - 2026-12-18
 
 ### Added

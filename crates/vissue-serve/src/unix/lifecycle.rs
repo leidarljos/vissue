@@ -147,8 +147,16 @@ fn wait_pid_gone(pid: u32, timeout: Duration) -> bool {
 }
 
 pub fn status(cfg: &ServeConfig) -> Status {
-    let live = socket_accepts(&cfg.socket);
     let pid = read_pid_file(&cfg.socket);
+    // With the recorded owner dead and its lock free, a connect that succeeds
+    // may only reach a listener on its way out. Anything else is probed once,
+    // so that a listener which is no vissue daemon still reads as live.
+    let crashed = pid.is_some_and(|p| !pid_is_alive(p)) && lock_is_free(&cfg.socket);
+    let live = if crashed {
+        stays_live(&cfg.socket)
+    } else {
+        socket_accepts(&cfg.socket)
+    };
     let mut snap = Status {
         live,
         pid,
@@ -221,13 +229,28 @@ fn write_status(out: &mut impl Write, status: &Status, json: bool) -> Result<()>
     Ok(())
 }
 
+/// Whether `socket` still accepts once a passing holder has had time to let go.
+///
+/// A child forked while a listener is open holds that listener until it execs,
+/// so one successful connect does not show that a daemon is serving.
+fn stays_live(socket: &Path) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while socket_accepts(socket) {
+        if Instant::now() >= deadline {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
 pub fn stop(cfg: &ServeConfig) -> Result<i32> {
     let socket = &cfg.socket;
     let pid = read_pid_file(socket);
     let accepts = socket_accepts(socket);
 
     if lock_is_free(socket) {
-        if accepts {
+        if accepts && stays_live(socket) {
             eprintln!("error: control socket is live but the ownership lock is free; not stopping");
             return Ok(1);
         }
@@ -482,6 +505,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn status_reports_a_closing_listener_as_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = cfg(dir.path());
+        prepare_socket_dir(&cfg.socket).unwrap();
+        let listener = UnixListener::bind(&cfg.socket).unwrap();
+        // A pid above every kernel's ceiling: the recorded owner is gone.
+        write_pid_file(&cfg.socket, i32::MAX as u32).unwrap();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(listener);
+        });
+        assert!(!status(&cfg).live);
+        holder.join().unwrap();
+    }
+
     /// After a crash the pid file still names the dead owner, and status says
     /// it is dead rather than printing it as the owner.
     #[test]
@@ -543,6 +582,21 @@ mod tests {
             vissue_control::socket_lock_path(&cfg.socket).exists(),
             "lock file must not be unlinked"
         );
+    }
+
+    #[test]
+    fn stop_treats_a_listener_that_is_closing_as_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = cfg(dir.path());
+        prepare_socket_dir(&cfg.socket).unwrap();
+        let listener = UnixListener::bind(&cfg.socket).unwrap();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(listener);
+        });
+        assert_eq!(stop(&cfg).unwrap(), 0);
+        holder.join().unwrap();
+        assert!(!cfg.socket.exists());
     }
 
     #[test]
@@ -778,22 +832,29 @@ mod tests {
     /// then behaves as the case under test requires.
     fn fake_serve(dir: &Path, body: &str) -> PathBuf {
         let path = dir.join("fake-serve");
-        std::fs::write(
-            &path,
-            format!(
-                "#!/bin/sh\n\
-                 sock=\"\"\n\
-                 while [ $# -gt 0 ]; do\n\
-                 \tif [ \"$1\" = \"--socket\" ]; then sock=\"$2\"; fi\n\
-                 \tshift\n\
-                 done\n\
-                 {body}\n"
-            ),
-        )
-        .unwrap();
-        let mut perm = std::fs::metadata(&path).unwrap().permissions();
-        perm.set_mode(0o755);
-        std::fs::set_permissions(&path, perm).unwrap();
+        let script = format!(
+            "#!/bin/sh\n\
+             sock=\"\"\n\
+             while [ $# -gt 0 ]; do\n\
+             \tif [ \"$1\" = \"--socket\" ]; then sock=\"$2\"; fi\n\
+             \tshift\n\
+             done\n\
+             {body}\n"
+        );
+        // A child writes the file. A write handle held here would be copied
+        // into whatever another test forks, and running the script would then
+        // fail with "Text file busy".
+        let mut writer = std::process::Command::new("sh")
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(&path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut writer.stdin.take().unwrap(), script.as_bytes()).unwrap();
+        assert!(
+            writer.wait().unwrap().success(),
+            "could not write the fake serve"
+        );
         path
     }
 

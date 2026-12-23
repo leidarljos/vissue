@@ -28,6 +28,7 @@ rustc-ice-*.txt
 
 # Local scratch
 *.org.lock
+*.org.turn.lock
 .issues.org.tmp.*
 
 # Change stream a tracker drops beside its project directories
