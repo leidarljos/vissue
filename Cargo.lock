@@ -6933,9 +6933,9 @@ dependencies = [
 
 [[package]]
 name = "wavesched"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c73433d6bd4e1e52ebab2719d944d58cd382391598e745059f1c82bfe28c34e"
+checksum = "4ac627502c5ce0c315e12047b12ca8b6f49f218c9fe79b3dab58c2e3a3bfa4f3"
 dependencies = [
  "serde",
 ]

@@ -74,7 +74,7 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 sha2 = "0.11"
 age = "0.11"
 base64 = "0.22"
-wavesched = { version = "0.2", features = ["serde"] }
+wavesched = { version = "0.3", features = ["serde"] }
 
 # cargo-dist builds with --profile=dist
 [profile.dist]
