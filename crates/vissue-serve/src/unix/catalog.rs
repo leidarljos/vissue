@@ -186,7 +186,7 @@ impl Catalog {
         self.changed_against(&listed, recs)
     }
 
-    /// [`changed_projects`] with the directory listing already in hand.
+    /// [`Self::changed_projects`] with the directory listing already in hand.
     pub(super) fn changed_against(&self, listed: &[String], recs: &[IssueRec]) -> Vec<String> {
         let mut changed: Vec<String> = self
             .projects
