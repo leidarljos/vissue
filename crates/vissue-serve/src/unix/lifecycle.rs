@@ -147,14 +147,16 @@ fn wait_pid_gone(pid: u32, timeout: Duration) -> bool {
 }
 
 pub fn status(cfg: &ServeConfig) -> Status {
-    // No owner holds a free lock, so a connect that succeeds then may only be
-    // a listener on its way out.
-    let live = if lock_is_free(&cfg.socket) {
+    let pid = read_pid_file(&cfg.socket);
+    // With the recorded owner dead and its lock free, a connect that succeeds
+    // may only reach a listener on its way out. Anything else is probed once,
+    // so that a listener which is no vissue daemon still reads as live.
+    let crashed = pid.is_some_and(|p| !pid_is_alive(p)) && lock_is_free(&cfg.socket);
+    let live = if crashed {
         stays_live(&cfg.socket)
     } else {
         socket_accepts(&cfg.socket)
     };
-    let pid = read_pid_file(&cfg.socket);
     let mut snap = Status {
         live,
         pid,
@@ -509,6 +511,8 @@ mod tests {
         let cfg = cfg(dir.path());
         prepare_socket_dir(&cfg.socket).unwrap();
         let listener = UnixListener::bind(&cfg.socket).unwrap();
+        // A pid above every kernel's ceiling: the recorded owner is gone.
+        write_pid_file(&cfg.socket, i32::MAX as u32).unwrap();
         let holder = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(100));
             drop(listener);
