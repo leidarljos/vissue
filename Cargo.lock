@@ -6706,7 +6706,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vissue-cli"
-version = "0.28.4"
+version = "0.28.5"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6726,7 +6726,7 @@ dependencies = [
 
 [[package]]
 name = "vissue-control"
-version = "0.28.4"
+version = "0.28.5"
 dependencies = [
  "capnp",
  "nix 0.31.3",
@@ -6738,7 +6738,7 @@ dependencies = [
 
 [[package]]
 name = "vissue-core"
-version = "0.28.4"
+version = "0.28.5"
 dependencies = [
  "age",
  "anyhow",
@@ -6762,7 +6762,7 @@ dependencies = [
 
 [[package]]
 name = "vissue-hud"
-version = "0.28.4"
+version = "0.28.5"
 dependencies = [
  "anyhow",
  "clap",
@@ -6785,7 +6785,7 @@ dependencies = [
 
 [[package]]
 name = "vissue-mcp"
-version = "0.28.4"
+version = "0.28.5"
 dependencies = [
  "anyhow",
  "rmcp",
@@ -6799,7 +6799,7 @@ dependencies = [
 
 [[package]]
 name = "vissue-serve"
-version = "0.28.4"
+version = "0.28.5"
 dependencies = [
  "anyhow",
  "fs2",
@@ -6815,7 +6815,7 @@ dependencies = [
 
 [[package]]
 name = "vissue-tui"
-version = "0.28.4"
+version = "0.28.5"
 dependencies = [
  "anyhow",
  "ratatui",
@@ -6933,8 +6933,9 @@ dependencies = [
 
 [[package]]
 name = "wavesched"
-version = "0.1.2"
-source = "git+https://github.com/leidarljos/wavesched?tag=v0.1.2#9b8f20327f5eb8a95e5e1239730f2d5b322a9d27"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c73433d6bd4e1e52ebab2719d944d58cd382391598e745059f1c82bfe28c34e"
 dependencies = [
  "serde",
 ]
@@ -7816,7 +7817,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.28.4"
+version = "0.28.5"
 dependencies = [
  "serde_json",
 ]
