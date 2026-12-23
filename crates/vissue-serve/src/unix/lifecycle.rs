@@ -465,6 +465,7 @@ mod tests {
     use super::super::owner::write_pid_file;
     use super::*;
     use crate::Action;
+    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
     use vissue_core::config::Layout;
 
