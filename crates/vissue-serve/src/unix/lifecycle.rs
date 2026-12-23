@@ -147,7 +147,13 @@ fn wait_pid_gone(pid: u32, timeout: Duration) -> bool {
 }
 
 pub fn status(cfg: &ServeConfig) -> Status {
-    let live = socket_accepts(&cfg.socket);
+    // No owner holds a free lock, so a connect that succeeds then may only be
+    // a listener on its way out.
+    let live = if lock_is_free(&cfg.socket) {
+        stays_live(&cfg.socket)
+    } else {
+        socket_accepts(&cfg.socket)
+    };
     let pid = read_pid_file(&cfg.socket);
     let mut snap = Status {
         live,
@@ -495,6 +501,20 @@ mod tests {
             crate::invoke(Action::Status { json: false }, &cfg).unwrap(),
             1
         );
+    }
+
+    #[test]
+    fn status_reports_a_closing_listener_as_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = cfg(dir.path());
+        prepare_socket_dir(&cfg.socket).unwrap();
+        let listener = UnixListener::bind(&cfg.socket).unwrap();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(listener);
+        });
+        assert!(!status(&cfg).live);
+        holder.join().unwrap();
     }
 
     /// After a crash the pid file still names the dead owner, and status says
