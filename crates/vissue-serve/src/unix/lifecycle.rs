@@ -465,7 +465,6 @@ mod tests {
     use super::super::owner::write_pid_file;
     use super::*;
     use crate::Action;
-    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
     use vissue_core::config::Layout;
 
@@ -832,22 +831,29 @@ mod tests {
     /// then behaves as the case under test requires.
     fn fake_serve(dir: &Path, body: &str) -> PathBuf {
         let path = dir.join("fake-serve");
-        std::fs::write(
-            &path,
-            format!(
-                "#!/bin/sh\n\
-                 sock=\"\"\n\
-                 while [ $# -gt 0 ]; do\n\
-                 \tif [ \"$1\" = \"--socket\" ]; then sock=\"$2\"; fi\n\
-                 \tshift\n\
-                 done\n\
-                 {body}\n"
-            ),
-        )
-        .unwrap();
-        let mut perm = std::fs::metadata(&path).unwrap().permissions();
-        perm.set_mode(0o755);
-        std::fs::set_permissions(&path, perm).unwrap();
+        let script = format!(
+            "#!/bin/sh\n\
+             sock=\"\"\n\
+             while [ $# -gt 0 ]; do\n\
+             \tif [ \"$1\" = \"--socket\" ]; then sock=\"$2\"; fi\n\
+             \tshift\n\
+             done\n\
+             {body}\n"
+        );
+        // A child writes the file. A write handle held here would be copied
+        // into whatever another test forks, and running the script would then
+        // fail with "Text file busy".
+        let mut writer = std::process::Command::new("sh")
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(&path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut writer.stdin.take().unwrap(), script.as_bytes()).unwrap();
+        assert!(
+            writer.wait().unwrap().success(),
+            "could not write the fake serve"
+        );
         path
     }
 
