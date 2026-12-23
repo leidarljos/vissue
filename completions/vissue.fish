@@ -616,10 +616,12 @@ complete -c vissue -n "__fish_vissue_using_subcommand schedule" -s w -l workers 
 complete -c vissue -n "__fish_vissue_using_subcommand schedule" -l unscoped -d 'Policy for issues without `:FILES:` or `:TARGET:` scopes' -r -f -a "warn\t''
 serialize\t''
 project-lock\t''"
+complete -c vissue -n "__fish_vissue_using_subcommand schedule" -l repo-names -d 'Names that are repositories even when one issue starts with them; repeat or separate with commas' -r
 complete -c vissue -n "__fish_vissue_using_subcommand schedule" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand schedule" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand schedule" -l no-group-subtrees -d 'Do not group `:PARENT:` subtrees into shared shards'
 complete -c vissue -n "__fish_vissue_using_subcommand schedule" -l no-fence-active -d 'Do not fence pending work against active claims or STARTED issues'
+complete -c vissue -n "__fish_vissue_using_subcommand schedule" -l repo-scopes -d 'Never run two issues of one repository side by side: a title that starts with `name: ` gives an issue without `:FILES:` or `:TARGET:` the scope `repo:name` when at least two issues start with that name'
 complete -c vissue -n "__fish_vissue_using_subcommand schedule" -l json -d 'Machine-readable JSON schedule'
 complete -c vissue -n "__fish_vissue_using_subcommand schedule" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand schedule" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'

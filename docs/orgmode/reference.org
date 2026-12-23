@@ -986,6 +986,8 @@ Usage: =vissue schedule [OPTIONS]=
 | =--no-group-subtrees= | Do not group =:PARENT:= subtrees into shared shards |
 | =--unscoped= =<UNSCOPED>= | Policy for issues without =:FILES:= or =:TARGET:= scopes =[default: warn]= =[possible values: warn, serialize, project-lock]= |
 | =--no-fence-active= | Do not fence pending work against active claims or STARTED issues |
+| =--repo-scopes= | Never run two issues of one repository side by side: a title that starts with =name: = gives an issue without =:FILES:= or =:TARGET:= the scope =repo:name= when at least two issues start with that name |
+| =--repo-names= =<NAME>= | Names that are repositories even when one issue starts with them; repeat or separate with commas |
 | =--json= | Machine-readable JSON schedule |
 
 ** =metrics=

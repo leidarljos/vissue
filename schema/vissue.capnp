@@ -546,6 +546,8 @@ const operations :List(Operation) = [
       ( cli = "no-group-subtrees", tool = "group_subtrees", socket = "", note = "command line disables grouping with a negated flag; tool takes an explicit boolean", toolType = "Option<bool>", socketType = "" ),
       ( cli = "unscoped", tool = "unscoped", socket = "", note = "policy for issues without scopes: warn, serialize, or project-lock", toolType = "Option<String>", socketType = "" ),
       ( cli = "no-fence-active", tool = "fence_active_claims", socket = "", note = "command line disables fencing with a negated flag; tool takes an explicit boolean", toolType = "Option<bool>", socketType = "" ),
+      ( cli = "repo-scopes", tool = "repo_scopes", socket = "", note = "the repository a title names becomes the scope of an issue that declares none", toolType = "Option<bool>", socketType = "" ),
+      ( cli = "repo-names", tool = "repo_names", socket = "", note = "names that are repositories even when one issue starts with them", toolType = "Option<Vec<String>>", socketType = "" ),
       ( cli = "json", tool = "", socket = "", note = "command line only: the tool returns ScheduleView JSON directly", toolType = "", socketType = "" )
     ] ),
   ( cli = "metrics", socket = "", mcp = "", mutates = false, local = false,

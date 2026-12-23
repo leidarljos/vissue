@@ -988,10 +988,12 @@ _arguments "${_arguments_options[@]}" : \
 '-w+[Maximum concurrent worker shards per wave]:WORKERS:_default' \
 '--workers=[Maximum concurrent worker shards per wave]:WORKERS:_default' \
 '--unscoped=[Policy for issues without \`\:FILES\:\` or \`\:TARGET\:\` scopes]:UNSCOPED:(warn serialize project-lock)' \
+'*--repo-names=[Names that are repositories even when one issue starts with them; repeat or separate with commas]:NAME:_default' \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
 '--no-group-subtrees[Do not group \`\:PARENT\:\` subtrees into shared shards]' \
 '--no-fence-active[Do not fence pending work against active claims or STARTED issues]' \
+'--repo-scopes[Never run two issues of one repository side by side\: a title that starts with \`name\: \` gives an issue without \`\:FILES\:\` or \`\:TARGET\:\` the scope \`repo\:name\` when at least two issues start with that name]' \
 '--json[Machine-readable JSON schedule]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
 '--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \

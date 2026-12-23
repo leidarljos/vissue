@@ -3338,7 +3338,7 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__schedule)
-            opts="-p -w -h --project --workers --no-group-subtrees --unscoped --no-fence-active --json --root --prefix --no-route --in-repo --help"
+            opts="-p -w -h --project --workers --no-group-subtrees --unscoped --no-fence-active --repo-scopes --repo-names --json --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3362,6 +3362,10 @@ _vissue() {
                     ;;
                 --unscoped)
                     COMPREPLY=($(compgen -W "warn serialize project-lock" -- "${cur}"))
+                    return 0
+                    ;;
+                --repo-names)
+                    COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
                 --root)

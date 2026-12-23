@@ -1709,6 +1709,20 @@ impl VissueServer {
                 .map_err(|e| McpError::invalid_params(format!("{e}"), None))?,
             None => vissue_core::schedule::UnscopedMode::Warn,
         };
+        let repo_scopes = args.repo_scopes.unwrap_or(false);
+        let repo_names = args
+            .repo_names
+            .unwrap_or_default()
+            .iter()
+            .map(|name| vissue_core::schedule::parse_repo_name(name))
+            .collect::<vissue_core::Result<Vec<String>>>()
+            .map_err(|e| McpError::invalid_params(format!("{e}"), None))?;
+        if !repo_names.is_empty() && !repo_scopes {
+            return Err(McpError::invalid_params(
+                "repo_names needs repo_scopes: true",
+                None,
+            ));
+        }
         let server = self.clone();
         run_blocking(move || {
             let (recs, resolved_project) = server
@@ -1723,6 +1737,8 @@ impl VissueServer {
                 fence_active_claims: args
                     .fence_active_claims
                     .unwrap_or(defaults.fence_active_claims),
+                repo_scopes,
+                repo_names,
             };
             Ok(Json(vissue_core::schedule::plan_schedule(&recs, &opts)))
         })
@@ -2891,6 +2907,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_schedule_tool_reads_repositories_from_titles() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path(), DEFAULT_PREFIX);
+        std::fs::create_dir_all(layout.projects_dir()).unwrap();
+        for title in ["storage: compact", "storage: reindex", "gateway: retry"] {
+            vissue_core::ops::create(
+                &layout,
+                "atlas",
+                title,
+                vissue_core::ops::CreateOpts {
+                    quiet: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let server = VissueServer::with_layout(layout);
+        let schedule = |repo_scopes: Option<bool>, names: Option<Vec<String>>| {
+            server.vissue_schedule(Parameters(ScheduleArgs {
+                repo_scopes,
+                repo_names: names,
+                ..Default::default()
+            }))
+        };
+        assert_eq!(schedule(None, None).await.unwrap().0.unscoped.len(), 3);
+        let view = schedule(Some(true), None).await.unwrap().0;
+        assert_eq!(view.unscoped.len(), 1);
+        assert_eq!(view.waves[0].shards.len(), 2);
+        let names = Some(vec!["Gateway".to_string()]);
+        let view = schedule(Some(true), names.clone()).await.unwrap().0;
+        assert!(view.unscoped.is_empty());
+
+        let err = schedule(None, names).await.err().unwrap();
+        assert!(err.message.contains("needs repo_scopes"), "{err:?}");
+        let bad = Some(vec!["two words".to_string()]);
+        let err = schedule(Some(true), bad).await.err().unwrap();
+        assert!(err.message.contains("not a repository name"), "{err:?}");
+    }
+
+    #[tokio::test]
     async fn schedule_and_bottlenecks_tools_plan_and_analyze_over_files_and_effort() {
         let dir = tempfile::tempdir().unwrap();
         let layout = Layout::new(dir.path(), DEFAULT_PREFIX);
@@ -2968,6 +3024,7 @@ mod tests {
                 group_subtrees: Some(true),
                 unscoped: Some("warn".into()),
                 fence_active_claims: Some(true),
+                ..Default::default()
             }))
             .await
             .unwrap()

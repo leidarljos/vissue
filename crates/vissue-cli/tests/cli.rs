@@ -3117,6 +3117,83 @@ fn create_update_and_schedule_handle_files_effort_and_waves() {
     assert!(detail_after.get("effort").is_none(), "{detail_after}");
 }
 
+#[test]
+fn schedule_takes_repositories_from_titles_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("Software")).unwrap();
+    let own = |args: &[&str]| -> std::process::Output {
+        let mut argv = vec!["--root", dir.path().to_str().unwrap()];
+        argv.extend_from_slice(args);
+        vissue_cmd().args(argv).output().unwrap()
+    };
+    let create = |title: &str, files: &str| -> String {
+        let out = own(&["create", "-p", "atlas", title, "--files", files, "-q"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        stdout(&out).trim().to_string()
+    };
+    let compact = create("storage: compact the log", "");
+    let reindex = create("storage: drop the old index", "");
+    let reader = create("storage: rewrite the reader", "crates/reader/**");
+    let retry = create("gateway: retry once", "");
+
+    let shards = |extra: &[&str]| -> Vec<Vec<String>> {
+        let mut args = vec!["schedule", "--json", "-w", "8"];
+        args.extend_from_slice(extra);
+        let out = own(&args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let view: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+        let mut shards: Vec<Vec<String>> = view["waves"][0]["shards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|shard| serde_json::from_value(shard["issues"].clone()).unwrap())
+            .collect();
+        shards.iter_mut().for_each(|issues| issues.sort());
+        shards.sort();
+        shards
+    };
+    let sorted = |mut shards: Vec<Vec<String>>| {
+        shards.iter_mut().for_each(|issues| issues.sort());
+        shards.sort();
+        shards
+    };
+    assert_eq!(shards(&[]).len(), 4);
+    let split = sorted(vec![
+        vec![compact, reindex],
+        vec![reader],
+        vec![retry.clone()],
+    ]);
+    assert_eq!(shards(&["--repo-scopes"]), split);
+    assert_eq!(shards(&["--repo-scopes", "-p", "atlas"]), split);
+
+    let text = stdout(&own(&["schedule", "--repo-scopes"]));
+    assert!(text.contains("scopes=[repo:storage]"), "{text}");
+    assert!(text.contains(&format!("unscoped (1): {retry}")), "{text}");
+    let text = stdout(&own(&[
+        "schedule",
+        "--repo-scopes",
+        "--repo-names",
+        "billing,Gateway",
+    ]));
+    assert!(text.contains("scopes=[repo:gateway]"), "{text}");
+    assert!(!text.contains("unscoped ("), "{text}");
+
+    let alone = own(&["schedule", "--repo-names", "gateway"]);
+    assert_eq!(alone.status.code(), Some(2));
+    let bad = own(&["schedule", "--repo-scopes", "--repo-names", "two words"]);
+    assert_eq!(bad.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&bad.stderr);
+    assert!(err.contains("is not a repository name"), "{err}");
+}
+
 /// `schedule -p` must keep a parent that lives in another project, including
 /// one whose id no longer names that project, so `:ORDERED: t` still sequences
 /// the children. A parent id that names nothing is not an error.

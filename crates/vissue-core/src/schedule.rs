@@ -4,6 +4,9 @@
 //! [`wavesched::LiveHold`] records using `:BLOCKED_BY:` / `:BLOCKER:` edges,
 //! `:ORDERED:` sequential sibling dependencies, `:FILES:` and `:TARGET:`
 //! resource scopes, `:Effort:` weights, priority cookies, and active claims.
+//!
+//! With [`ScheduleOpts::repo_scopes`], an issue that declares no scope and
+//! whose title starts with `name: ` takes the repository `name` as its scope.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -75,6 +78,17 @@ pub struct ScheduleOpts {
     pub unscoped: UnscopedMode,
     /// Fence pending work against `STARTED` issues and live `:CLAIMED_BY:` holds.
     pub fence_active_claims: bool,
+    /// Give an issue without `:FILES:` and `:TARGET:` the scope `repo:name`
+    /// when its title starts with `name: ` and `name` is a repository: at
+    /// least two issues of the tracker, or of [`Self::project`] when that is
+    /// set, start with it, or [`Self::repo_names`] lists it. Issues in any
+    /// state count, so closing one does not move the others.
+    #[serde(default)]
+    pub repo_scopes: bool,
+    /// Names that are repositories even when a single issue starts with them.
+    /// Case does not matter. Read only with [`Self::repo_scopes`].
+    #[serde(default)]
+    pub repo_names: Vec<String>,
 }
 
 impl Default for ScheduleOpts {
@@ -85,8 +99,65 @@ impl Default for ScheduleOpts {
             group_subtrees: true,
             unscoped: UnscopedMode::Warn,
             fence_active_claims: true,
+            repo_scopes: false,
+            repo_names: Vec::new(),
         }
     }
+}
+
+/// Check a repository name given by hand and fold its case.
+///
+/// # Errors
+///
+/// Returns an error if `raw` holds anything but letters, digits, `.`, `_` and
+/// `-`. No title can start with such a name, so it would never match.
+pub fn parse_repo_name(raw: &str) -> Result<String> {
+    let name = raw.trim();
+    if is_repo_name(name) {
+        Ok(name.to_lowercase())
+    } else {
+        Err(
+            anyhow!("{raw:?} is not a repository name; use letters, digits, '.', '_' and '-'")
+                .into(),
+        )
+    }
+}
+
+fn is_repo_name(name: &str) -> bool {
+    name.chars().any(char::is_alphanumeric)
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// The `name` of a title that starts with `name: `, with its case folded.
+fn title_repo(title: &str) -> Option<String> {
+    let (name, _) = title.trim_start().split_once(": ")?;
+    is_repo_name(name).then(|| name.to_lowercase())
+}
+
+/// Names that count as repositories, empty unless `opts` asks for them.
+fn known_repos(recs: &[IssueRec], opts: &ScheduleOpts) -> HashSet<String> {
+    if !opts.repo_scopes {
+        return HashSet::new();
+    }
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for rec in recs {
+        if project_selected(&rec.project, opts.project.as_deref())
+            && let Some(name) = title_repo(&rec.heading.title)
+        {
+            *seen.entry(name).or_default() += 1;
+        }
+    }
+    seen.into_iter()
+        .filter(|(_, issues)| *issues >= 2)
+        .map(|(name, _)| name)
+        .chain(
+            opts.repo_names
+                .iter()
+                .map(|name| name.trim().to_lowercase()),
+        )
+        .collect()
 }
 
 /// One conflict-free shard assigned to a single worker within a wave.
@@ -103,7 +174,7 @@ pub struct ScheduleShard {
     pub weight: u64,
     /// Whether this shard includes at least one CPM critical-path issue.
     pub critical: bool,
-    /// Whether any issue in this shard has no declared scopes.
+    /// Whether any issue in this shard is in [`ScheduleView::unscoped`].
     pub has_unscoped: bool,
 }
 
@@ -155,7 +226,8 @@ pub struct ScheduleView {
     pub waves: Vec<ScheduleWave>,
     /// Pending issues fenced by active claims or `STARTED` holds.
     pub waits: Vec<ScheduleWait>,
-    /// Scheduled issues that declared no `:FILES:` or `:TARGET:` scopes.
+    /// Scheduled issues without a scope: no `:FILES:`, no `:TARGET:`, and no
+    /// repository when [`ScheduleOpts::repo_scopes`] is set.
     pub unscoped: Vec<String>,
 }
 
@@ -188,8 +260,10 @@ pub fn plan_schedule(recs: &[IssueRec], opts: &ScheduleOpts) -> ScheduleView {
         .iter()
         .map(|rec| rec.heading.id.as_str())
         .collect();
+    let repos = known_repos(recs, opts);
     let (items, live_holds) = schedule_items(
         opts,
+        &repos,
         &open,
         &runnable_scoped,
         &open_ids,
@@ -213,6 +287,7 @@ pub fn plan_schedule(recs: &[IssueRec], opts: &ScheduleOpts) -> ScheduleView {
 /// open dependencies that are not themselves scheduled.
 fn schedule_items(
     opts: &ScheduleOpts,
+    repos: &HashSet<String>,
     open: &[&IssueRec],
     scoped: &[&IssueRec],
     open_ids: &HashSet<&str>,
@@ -228,12 +303,12 @@ fn schedule_items(
             continue;
         }
         if opts.fence_active_claims && is_active_hold(rec) {
-            push_hold(&mut live_holds, &mut held, rec, true);
+            push_hold(&mut live_holds, &mut held, rec, Some(repos));
         }
     }
     for rec in scoped {
         if opts.fence_active_claims && is_active_hold(rec) {
-            push_hold(&mut live_holds, &mut held, rec, true);
+            push_hold(&mut live_holds, &mut held, rec, Some(repos));
             continue;
         }
         let deps = collect_deps(
@@ -241,7 +316,7 @@ fn schedule_items(
             open_ids,
             ordered_prev.get(rec.heading.id.as_str()).copied(),
         );
-        items.push(work_item(rec, deps));
+        items.push(work_item(rec, repos, deps));
     }
     for item in &items {
         for dep in &item.deps {
@@ -249,14 +324,15 @@ fn schedule_items(
                 continue;
             }
             if let Some(rec) = open.iter().find(|rec| rec.heading.id == *dep) {
-                push_hold(&mut live_holds, &mut held, rec, false);
+                push_hold(&mut live_holds, &mut held, rec, None);
             }
         }
     }
     (items, live_holds)
 }
 
-fn work_item(rec: &IssueRec, deps: Vec<String>) -> WorkItem {
+fn work_item(rec: &IssueRec, repos: &HashSet<String>, deps: Vec<String>) -> WorkItem {
+    let (scopes, inferred_scopes) = issue_scopes(rec, repos);
     WorkItem {
         id: rec.heading.id.clone(),
         title: rec.heading.title.clone(),
@@ -265,32 +341,28 @@ fn work_item(rec: &IssueRec, deps: Vec<String>) -> WorkItem {
         priority: priority_rank(rec.heading.priority),
         weight: effort_weight(rec.heading.effort()),
         deps,
-        scopes: collect_scopes(rec),
-        inferred_scopes: false,
+        scopes,
+        inferred_scopes,
     }
 }
 
+/// `repos` is `None` for a hold that only its id fences.
 fn push_hold(
     holds: &mut Vec<LiveHold>,
     held: &mut HashSet<String>,
     rec: &IssueRec,
-    with_scopes: bool,
+    repos: Option<&HashSet<String>>,
 ) {
     if !held.insert(rec.heading.id.clone()) {
         return;
     }
     holds.push(LiveHold {
         id: rec.heading.id.clone(),
-        holder: if with_scopes {
-            hold_owner(rec)
-        } else {
-            rec.project.clone()
+        holder: match repos {
+            Some(_) => hold_owner(rec),
+            None => rec.project.clone(),
         },
-        scopes: if with_scopes {
-            collect_scopes(rec)
-        } else {
-            Vec::new()
-        },
+        scopes: repos.map_or_else(Vec::new, |repos| issue_scopes(rec, repos).0),
     });
 }
 
@@ -657,7 +729,20 @@ fn collect_deps(
     deps
 }
 
-fn collect_scopes(rec: &IssueRec) -> Vec<ResourceScope> {
+/// The scopes of an issue, and whether they come from its title. Anything the
+/// issue declares wins over the repository its title names.
+fn issue_scopes(rec: &IssueRec, repos: &HashSet<String>) -> (Vec<ResourceScope>, bool) {
+    let declared = declared_scopes(rec);
+    if declared.iter().any(|scope| !scope.as_str().is_empty()) {
+        return (declared, false);
+    }
+    match title_repo(&rec.heading.title).filter(|name| repos.contains(name)) {
+        Some(name) => (vec![ResourceScope::parse(&format!("repo:{name}"))], true),
+        None => (declared, false),
+    }
+}
+
+fn declared_scopes(rec: &IssueRec) -> Vec<ResourceScope> {
     let mut tokens = rec.heading.files();
     if let Some(target) = crate::props::get(&rec.heading.properties, crate::props::LAND_TARGET) {
         for raw in target.split(|c: char| c.is_ascii_whitespace() || c == ',') {
@@ -940,6 +1025,7 @@ mod tests {
 
     struct RecSpec<'a> {
         id: &'a str,
+        title: Option<&'a str>,
         project: &'a str,
         state: &'a str,
         priority: char,
@@ -957,6 +1043,7 @@ mod tests {
         fn new(id: &'a str) -> Self {
             Self {
                 id,
+                title: None,
                 project: "demo",
                 state: "TODO",
                 priority: 'B',
@@ -1000,7 +1087,9 @@ mod tests {
             project: spec.project.into(),
             heading: IssueHeading {
                 id: spec.id.into(),
-                title: format!("Task {}", spec.id),
+                title: spec
+                    .title
+                    .map_or_else(|| format!("Task {}", spec.id), str::to_string),
                 state: spec.state.into(),
                 priority: spec.priority,
                 properties,
@@ -1292,6 +1381,177 @@ mod tests {
                 .iter()
                 .any(|s| s.issues == vec!["alpha-s1", "alpha-u1"])
         );
+    }
+
+    fn titled<'a>(id: &'a str, title: &'a str) -> RecSpec<'a> {
+        let mut spec = RecSpec::new(id);
+        spec.title = Some(title);
+        spec
+    }
+
+    fn repo_opts(names: &[&str]) -> ScheduleOpts {
+        ScheduleOpts {
+            workers: 16,
+            repo_scopes: true,
+            repo_names: names.iter().map(|name| (*name).to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    /// Shards as `issues @ scopes`, sorted, of a plan with a single wave.
+    fn shards_of(view: &ScheduleView) -> Vec<String> {
+        assert_eq!(view.waves.len(), 1, "{view:?}");
+        let mut out: Vec<String> = view.waves[0]
+            .shards
+            .iter()
+            .map(|s| {
+                let mut issues = s.issues.clone();
+                issues.sort();
+                format!("{} @ {}", issues.join("+"), s.scopes.join("+"))
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn issues_of_one_repository_share_a_shard_only_when_asked() {
+        let recs = [
+            make_rec(titled("demo-a", "storage: compact the log")),
+            make_rec(titled("demo-b", "Storage: drop the old index")),
+            make_rec(titled("demo-c", "gateway: retry once")),
+            make_rec(titled("demo-d", "gateway: log the peer")),
+            make_rec(titled("demo-e", "single: only one of these")),
+        ];
+        let view = plan_schedule(&recs, &repo_opts(&[]));
+        assert_eq!(
+            shards_of(&view),
+            [
+                "demo-a+demo-b @ repo:storage",
+                "demo-c+demo-d @ repo:gateway",
+                "demo-e @ ",
+            ]
+        );
+        assert_eq!(view.unscoped, ["demo-e"]);
+
+        let plain = plan_schedule(
+            &recs,
+            &ScheduleOpts {
+                repo_scopes: false,
+                ..repo_opts(&["single"])
+            },
+        );
+        assert_eq!(plain.waves[0].shards.len(), 5);
+        assert_eq!(plain.unscoped.len(), 5);
+    }
+
+    #[test]
+    fn a_listed_name_is_a_repository_with_one_issue() {
+        let recs = [make_rec(titled("demo-a", "single: only one of these"))];
+        for name in ["single", " Single "] {
+            let view = plan_schedule(&recs, &repo_opts(&[name]));
+            assert_eq!(shards_of(&view), ["demo-a @ repo:single"]);
+            assert!(view.unscoped.is_empty());
+        }
+    }
+
+    #[test]
+    fn declared_scopes_win_over_the_repository_in_the_title() {
+        let mut files = titled("demo-files", "storage: rewrite the reader");
+        files.files = Some("crates/reader/**");
+        let mut target = titled("demo-target", "storage: land the tag");
+        target.target = Some("release");
+        let mut nothing = titled("demo-nothing", "storage: tidy up");
+        nothing.files = Some("./");
+        let recs = [
+            make_rec(titled("demo-a", "storage: compact the log")),
+            make_rec(files),
+            make_rec(target),
+            make_rec(nothing),
+        ];
+        let view = plan_schedule(&recs, &repo_opts(&["storage"]));
+        assert_eq!(
+            shards_of(&view),
+            [
+                "demo-a+demo-nothing @ repo:storage",
+                "demo-files @ crates/reader/**",
+                "demo-target @ target:release",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_claim_holds_the_rest_of_its_repository() {
+        let mut claimed = titled("demo-a", "storage: compact the log");
+        claimed.state = "STARTED";
+        claimed.claimed_by = Some("seat-1");
+        let mut declared = titled("demo-c", "storage: rewrite the reader");
+        declared.files = Some("crates/reader/**");
+        let recs = [
+            make_rec(claimed),
+            make_rec(titled("demo-b", "storage: drop the old index")),
+            make_rec(declared),
+        ];
+        let view = plan_schedule(&recs, &repo_opts(&[]));
+        assert_eq!(view.waits.len(), 1, "{view:?}");
+        assert_eq!(view.waits[0].issue, "demo-b");
+        assert_eq!(view.waits[0].holders, ["seat-1"]);
+        assert_eq!(view.waits[0].shared, ["repo:storage"]);
+        assert_eq!(shards_of(&view), ["demo-c @ crates/reader/**"]);
+    }
+
+    #[test]
+    fn closed_issues_count_and_other_projects_do_not() {
+        let mut done = titled("demo-a", "storage: compact the log");
+        done.state = "DONE";
+        let mut elsewhere = titled("other-a", "gateway: retry once");
+        elsewhere.project = "other";
+        let recs = [
+            make_rec(done),
+            make_rec(titled("demo-b", "storage: drop the old index")),
+            make_rec(elsewhere),
+            make_rec(titled("demo-c", "gateway: log the peer")),
+        ];
+        let everywhere = plan_schedule(&recs, &repo_opts(&[]));
+        assert_eq!(
+            shards_of(&everywhere),
+            ["demo-b @ repo:storage", "demo-c+other-a @ repo:gateway",]
+        );
+        let one = plan_schedule(
+            &recs,
+            &ScheduleOpts {
+                project: Some("demo".into()),
+                ..repo_opts(&[])
+            },
+        );
+        assert_eq!(shards_of(&one), ["demo-b @ repo:storage", "demo-c @ "]);
+    }
+
+    #[test]
+    fn only_a_single_word_before_a_colon_and_a_space_names_a_repository() {
+        for (title, name) in [
+            ("storage: compact", Some("storage")),
+            ("  my_repo-2.x: compact", Some("my_repo-2.x")),
+            (".github: pin the runner", Some(".github")),
+            ("Größe: messen", Some("größe")),
+            ("storage:compact", None),
+            ("storage :compact", None),
+            ("storage", None),
+            (": compact", None),
+            ("-: compact", None),
+            ("follow up: compact", None),
+            ("fix(storage): compact", None),
+            ("target:gpu: compact", None),
+            ("**: compact", None),
+            ("owner/storage: compact", None),
+        ] {
+            assert_eq!(title_repo(title).as_deref(), name, "{title:?}");
+        }
+        assert_eq!(parse_repo_name(" Storage ").unwrap(), "storage");
+        for bad in ["", " ", "two words", "owner/storage", "*", "storage:"] {
+            let err = parse_repo_name(bad).unwrap_err().to_string();
+            assert!(err.contains("is not a repository name"), "{err}");
+        }
     }
 
     #[test]

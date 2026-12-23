@@ -970,6 +970,20 @@ enum Command {
         /// Do not fence pending work against active claims or STARTED issues
         #[arg(long)]
         no_fence_active: bool,
+        /// Never run two issues of one repository side by side: a title that
+        /// starts with `name: ` gives an issue without `:FILES:` or `:TARGET:`
+        /// the scope `repo:name` when at least two issues start with that name
+        #[arg(long)]
+        repo_scopes: bool,
+        /// Names that are repositories even when one issue starts with them; repeat or separate with commas
+        #[arg(
+            long,
+            value_name = "NAME",
+            value_delimiter = ',',
+            requires = "repo_scopes",
+            value_parser = vissue_core::schedule::parse_repo_name
+        )]
+        repo_names: Vec<String>,
         /// Machine-readable JSON schedule
         #[arg(long)]
         json: bool,
@@ -2946,17 +2960,20 @@ fn run() -> Result<()> {
             no_group_subtrees,
             unscoped,
             no_fence_active,
+            repo_scopes,
+            repo_names,
             json,
         } => {
-            run_schedule(
-                &router,
-                project.as_deref(),
+            let opts = vissue_core::schedule::ScheduleOpts {
+                project,
                 workers,
-                !no_group_subtrees,
-                unscoped.into(),
-                !no_fence_active,
-                json,
-            )?;
+                group_subtrees: !no_group_subtrees,
+                unscoped: unscoped.into(),
+                fence_active_claims: !no_fence_active,
+                repo_scopes,
+                repo_names,
+            };
+            run_schedule(&router, opts, json)?;
         }
         Command::Metrics {
             project,
@@ -3471,32 +3488,15 @@ fn run_bottlenecks(router: &Router, project: Option<&str>, json: bool) -> Result
 
 fn run_schedule(
     router: &Router,
-    project: Option<&str>,
-    workers: usize,
-    group_subtrees: bool,
-    unscoped: vissue_core::schedule::UnscopedMode,
-    fence_active_claims: bool,
+    mut opts: vissue_core::schedule::ScheduleOpts,
     json: bool,
 ) -> Result<()> {
-    let view = if let Some(p) = project {
+    let view = if let Some(p) = opts.project.as_deref() {
         let pref = router.route(p);
-        let opts = vissue_core::schedule::ScheduleOpts {
-            project: Some(pref.dir),
-            workers,
-            group_subtrees,
-            unscoped,
-            fence_active_claims,
-        };
+        opts.project = Some(pref.dir);
         vissue_core::schedule::schedule_layout(&pref.layout, &opts)?
     } else {
         let recs = collect_visible_recs(router, None)?;
-        let opts = vissue_core::schedule::ScheduleOpts {
-            project: None,
-            workers,
-            group_subtrees,
-            unscoped,
-            fence_active_claims,
-        };
         vissue_core::schedule::plan_schedule(&recs, &opts)
     };
     if json {

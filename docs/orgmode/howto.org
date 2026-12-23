@@ -502,6 +502,34 @@ $ VISSUE_AGENT=review vissue ready --project keys
 # empty: the only open work is claimed or blocked
 #+end_src
 
+* Plan what can run side by side
+
+=schedule= puts open issues into waves. The shards of a wave touch
+different files, so each can go to its own worker. It learns the files
+from =:FILES:= and =:TARGET:=. An issue with neither is listed as unscoped
+and planned as if it touched nothing the others touch.
+
+Many trackers already name the repository in the title. =--repo-scopes=
+reads it from there:
+
+#+begin_src console
+$ vissue schedule --repo-scopes
+#+end_src
+
+An issue whose title starts with =storage:= and a space then has the scope
+=repo:storage=, and two such issues never run side by side. A claim on one
+of them holds the others back.
+
+- The name is a single word of letters, digits, =.=, =_= and =-=. Case does
+  not matter.
+- It counts as a repository when at least two issues start with it, open or
+  closed. With =-p= only the issues of that project are counted. Name the
+  others with =--repo-names gateway,billing=.
+- =:FILES:= and =:TARGET:= win. A =storage:= issue that declares its own files
+  has only those as its scope and can run beside the other =storage:= issues.
+- Any repeated word counts, so titles like =fix:= and =docs:= make two more
+  repositories. Give those issues a =:FILES:= scope, or leave the flag off.
+
 * See what is due
 
 =agenda= lists open and blocked issues whose deadline or scheduled date falls

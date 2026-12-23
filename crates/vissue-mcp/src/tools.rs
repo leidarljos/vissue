@@ -445,4 +445,12 @@ pub struct ScheduleArgs {
     pub unscoped: Option<String>,
     /// Fence pending work against active claims and STARTED issues (default true).
     pub fence_active_claims: Option<bool>,
+    /// Never run two issues of one repository side by side (default false): a
+    /// title that starts with `name: ` gives an issue without `:FILES:` or
+    /// `:TARGET:` the scope `repo:name` when at least two issues start with
+    /// that name.
+    pub repo_scopes: Option<bool>,
+    /// Names that are repositories even when one issue starts with them.
+    /// Needs `repo_scopes`.
+    pub repo_names: Option<Vec<String>>,
 }
