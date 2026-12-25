@@ -1,0 +1,1 @@
+Where both branches changed the text above the first heading of `issues.org`, the merge driver leaves git's own conflict in the file. It kept our text, dropped theirs and said that the clash was written down.

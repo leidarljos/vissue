@@ -15,9 +15,10 @@
 //! When both sides changed one field to different values, the merge keeps
 //! ours and writes the clash on the heading as a logbook note, with theirs
 //! kept in full in a `:MERGE_CONFLICT:` drawer: a clash is a record, as it
-//! is in Tardigrade, not markers in the file. A side that does not parse,
-//! or a result that does not parse back, is an error; the caller then
-//! leaves git's ordinary conflict, never a file vissue cannot read.
+//! is in Tardigrade, not markers in the file. The text above the first
+//! heading has no such place, so two changes to it are an error, and so is a
+//! side that does not parse or a result that does not parse back; the caller
+//! then leaves git's ordinary conflict, never a file vissue cannot read.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -59,7 +60,8 @@ fn pick<T: PartialEq + Clone>(base: &T, ours: &T, theirs: &T) -> (T, bool) {
 ///
 /// # Errors
 ///
-/// A side that does not parse as a tracker, or a merged file that does not
+/// A side that does not parse as a tracker, two sides that changed the text
+/// above the first heading to different ones, or a merged file that does not
 /// parse back.
 pub fn merge_tracker(project: &str, base: &str, ours: &str, theirs: &str) -> Result<Merged> {
     let parse = |label: &str, text: &str| {
@@ -71,8 +73,11 @@ pub fn merge_tracker(project: &str, base: &str, ours: &str, theirs: &str) -> Res
     let b = parse("theirs", theirs)?;
     let mut conflicts = 0;
 
+    // A clash is recorded on a heading, and this text has none.
     let (preamble, clash) = pick(&o.preamble, &a.preamble, &b.preamble);
-    conflicts += usize::from(clash);
+    if clash {
+        return Err(anyhow!("merge: both sides changed the text above the first heading").into());
+    }
 
     let index = |doc: &IssueDoc| -> BTreeMap<String, (IssueHeading, String)> {
         doc.headings
@@ -2399,6 +2404,19 @@ mod tests {
         let base = file(&[issue("acme-1a2b", "TODO", &[], "")]);
         let broken = format!("{HEAD}* TODO [#A] no id here\n");
         assert!(merge_tracker("acme", &base, &broken, &base).is_err());
+    }
+
+    /// Theirs' text above the first heading has no heading to be recorded on.
+    #[test]
+    fn two_changes_above_the_first_heading_are_an_error() {
+        let base = file(&[issue("acme-1a2b", "TODO", &[], "")]);
+        let tagged = |tags: &str| format!("#+FILETAGS: {tags}\n{base}");
+        let one = merge_tracker("acme", &base, &base, &tagged(":work:")).unwrap();
+        assert_eq!(one.conflicts, 0);
+        assert!(one.text.contains("#+FILETAGS: :work:"), "{}", one.text);
+        let both = merge_tracker("acme", &base, &tagged(":home:"), &tagged(":work:"));
+        let error = both.unwrap_err().to_string();
+        assert!(error.contains("above the first heading"), "{error}");
     }
 
     fn votes(lines: &[&str]) -> String {

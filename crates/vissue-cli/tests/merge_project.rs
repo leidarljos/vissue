@@ -179,6 +179,49 @@ fn the_driver_leaves_a_text_conflict_when_a_side_does_not_parse() {
     );
 }
 
+/// Both branches change the text above the first heading. git keeps its own
+/// conflict there, with the lines of both.
+#[test]
+fn two_changes_above_the_first_heading_stay_a_conflict_in_git() {
+    let (dir, _, _) = tracker_repo();
+    let root = dir.path();
+    let install = vissue_in(root, &["merge-driver", "--install"]);
+    assert!(install.status.success(), "{}", text(&install));
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "merge issues.org by heading"]);
+    let tracker = root.join("Software/alpha/issues.org");
+    let before = fs::read_to_string(&tracker).unwrap();
+    let describe = |line: &str| fs::write(&tracker, format!("# {line}\n{before}")).unwrap();
+
+    git(root, &["checkout", "-q", "-b", "side"]);
+    describe("The words of the side branch.");
+    git(root, &["commit", "-q", "-am", "describe it on the side"]);
+    git(root, &["checkout", "-q", "main"]);
+    describe("The words of main.");
+    git(root, &["commit", "-q", "-am", "describe it on main"]);
+
+    let merge = Command::new("git")
+        .current_dir(root)
+        .args(["-c", "user.name=brio"])
+        .args(["-c", "user.email=brio@example.invalid"])
+        .args(["merge", "--no-edit", "side"])
+        .output()
+        .expect("run git merge");
+    let said = text(&merge);
+    assert!(!merge.status.success(), "not a clean merge: {said}");
+    assert!(said.contains("above the first heading"), "{said}");
+    let merged = fs::read_to_string(&tracker).unwrap();
+    for part in [
+        "<<<<<<<",
+        "The words of main.",
+        "The words of the side branch.",
+    ] {
+        assert!(merged.contains(part), "{part}: {merged}");
+    }
+    let unmerged = git(root, &["ls-files", "--unmerged"]);
+    assert!(!unmerged.stdout.is_empty(), "git has it as merged: {said}");
+}
+
 #[test]
 fn project_writes_the_mirror_and_check_then_reads_it_fresh() {
     let (dir, first, _) = tracker_repo();
