@@ -58,6 +58,14 @@ fn in_atlas() -> (tempfile::TempDir, Palette) {
     (dir, palette)
 }
 
+fn titles(palette: &Palette) -> Vec<String> {
+    palette
+        .filtered_items()
+        .iter()
+        .map(|item| item.title.clone())
+        .collect()
+}
+
 #[test]
 fn rows_are_grouped_into_one_section_per_project() {
     let (_dir, palette) = across_projects();
@@ -414,6 +422,33 @@ fn polling_an_unchanged_tracker_leaves_the_rows_alone() {
         .map(|i| i.id.clone())
         .collect();
     assert_eq!(before, after);
+}
+
+/// Somebody works on the tickets while the board is away. The rows it had stay
+/// in their places, and a new child stands under its parent.
+#[test]
+fn a_board_shown_again_has_what_changed_while_it_was_hidden() {
+    let (dir, mut palette) = in_atlas();
+    palette.set_filter(BoardFilter::List);
+    let before = titles(&palette);
+    let first = palette.filtered_items()[0].id.clone();
+    let second = palette.filtered_items()[1].id.clone();
+    palette.select_id(&second);
+
+    palette.hide();
+    let layout = Layout::new(dir.path(), DEFAULT_PREFIX);
+    let opts = CreateOpts {
+        parent: Some(&first),
+        ..CreateOpts::default()
+    };
+    ops::create(&layout, "atlas", "Clean the window", opts).expect("create");
+    palette.poll_updates();
+    palette.show();
+
+    let mut expected = before;
+    expected.insert(1, "Clean the window".to_string());
+    assert_eq!(titles(&palette), expected);
+    assert_eq!(palette.selected_id(), Some(second.as_str()));
 }
 
 #[test]

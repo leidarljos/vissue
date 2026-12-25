@@ -424,6 +424,8 @@ pub struct Palette {
     command_recents: Vec<ActionId>,
     preview_hidden: bool,
     preview_offset: f32,
+    /// The tracker changed while the board was hidden, and the rows did not.
+    stale: bool,
     frozen_ids: Option<Vec<String>>,
     frozen_sel: Option<String>,
     frozen_project_sel: Option<usize>,
@@ -559,6 +561,7 @@ impl Palette {
             command_recents: Vec::new(),
             preview_hidden: false,
             preview_offset: 0.0,
+            stale: false,
             frozen_ids: None,
             frozen_sel: None,
             frozen_project_sel: None,
@@ -1296,6 +1299,9 @@ impl Palette {
     /// Map the overlay window.
     pub fn show(&mut self) {
         self.visible = true;
+        if std::mem::take(&mut self.stale) {
+            let _ = self.reload();
+        }
         self.restore_frozen_layout();
     }
 
@@ -1315,18 +1321,23 @@ impl Palette {
         if ids.is_empty() {
             return;
         }
-        let mut by_id: std::collections::BTreeMap<String, HudItem> = self
+        let loaded: Vec<String> = self.items.iter().map(|item| item.id.clone()).collect();
+        let mut by_id: std::collections::HashMap<String, HudItem> = self
             .items
             .drain(..)
             .map(|item| (item.id.clone(), item))
             .collect();
-        let mut ordered = Vec::with_capacity(by_id.len());
-        for id in &ids {
+        let mut ordered: Vec<HudItem> = ids.iter().filter_map(|id| by_id.remove(id)).collect();
+        // A new row goes below the one it follows in the pane, so that a child
+        // stands under its parent.
+        for (at, id) in loaded.iter().enumerate() {
             if let Some(item) = by_id.remove(id) {
-                ordered.push(item);
+                let above = at
+                    .checked_sub(1)
+                    .and_then(|before| ordered.iter().position(|row| row.id == loaded[before]));
+                ordered.insert(above.map_or(0, |row| row + 1), item);
             }
         }
-        ordered.extend(by_id.into_values());
         self.items = ordered;
         if !self.query.is_empty() && self.filter != BoardFilter::Search {
             self.filtered = rank_indices(&self.query, &self.items);
@@ -2394,6 +2405,8 @@ impl Palette {
         self.observe_transitions();
         if self.visible {
             let _ = self.reload();
+        } else {
+            self.stale = true;
         }
     }
 
