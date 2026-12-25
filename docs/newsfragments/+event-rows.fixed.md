@@ -1,0 +1,1 @@
+The rows of `events` name the project, the issue and the path as plain text, with `-` for a field that the event does not have. They showed `Some("parser")` and `None`. The JSON block below them is the same.

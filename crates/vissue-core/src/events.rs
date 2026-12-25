@@ -346,7 +346,8 @@ pub fn since(layout: &Layout, since_seq: u64, limit: usize) -> Result<Vec<Event>
     since_in(&events_dir(layout), since_seq, limit)
 }
 
-/// Text plus a trailing JSON block, the shape existing readers parse.
+/// One tab-separated row per event, then a JSON block, the shape existing
+/// readers parse.
 ///
 /// # Errors
 ///
@@ -355,6 +356,12 @@ pub fn since_report(layout: &Layout, since_seq: u64, limit: usize) -> Result<Str
     let dir = events_dir(layout);
     let events = since_in(&dir, since_seq, limit)?;
     Ok(render_events(&dir, since_seq, events))
+}
+
+/// A column of an event row: `-` where the event has no such field, so that
+/// every row has the same columns.
+fn column(field: &Option<String>) -> &str {
+    field.as_deref().unwrap_or("-")
 }
 
 fn render_events(dir: &Path, since_seq: u64, events: Vec<Event>) -> String {
@@ -367,8 +374,13 @@ fn render_events(dir: &Path, since_seq: u64, events: Vec<Event>) -> String {
     );
     for e in &events {
         text.push_str(&format!(
-            "{}\t{}\t{}\t{:?}\t{:?}\t{:?}\n",
-            e.seq, e.ts, e.kind, e.project, e.id, e.path
+            "{}\t{}\t{}\t{}\t{}\t{}\n",
+            e.seq,
+            e.ts,
+            e.kind,
+            column(&e.project),
+            column(&e.id),
+            column(&e.path)
         ));
     }
     let data = serde_json::json!({
@@ -625,6 +637,23 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(json.trim()).unwrap();
         assert_eq!(parsed["events"][0]["kind"], "ping");
         assert_eq!(parsed["events"][0]["detail"], "hello");
+    }
+
+    #[test]
+    fn an_event_row_prints_its_fields_and_a_dash_for_a_missing_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path(), DEFAULT_PREFIX);
+        emit_state_change(&layout, "atlas", "atlas-1a2b", "TODO", "STARTED").unwrap();
+        ping_report(&layout, None).unwrap();
+        let text = since_report(&layout, 0, 10).unwrap();
+        let rows: Vec<Vec<&str>> = text
+            .lines()
+            .skip(1)
+            .take(2)
+            .map(|row| row.split('\t').skip(2).collect())
+            .collect();
+        assert_eq!(rows[0], ["state_change", "atlas", "atlas-1a2b", "-"]);
+        assert_eq!(rows[1], ["ping", "-", "-", "-"]);
     }
 
     #[test]
