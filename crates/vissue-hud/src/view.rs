@@ -1397,7 +1397,7 @@ mod tests {
                             priority: "B".into(),
                             source: ItemSource::List,
                             claimed_by: holder.map(str::to_string),
-                            due: holder.map(|_| "2026-05-04".to_string()),
+                            due: None,
                             blocked_by: vec!["atlas-2".into()],
                             extra: extra.into(),
                             parent: None,
