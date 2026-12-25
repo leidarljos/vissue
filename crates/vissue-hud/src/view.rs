@@ -1122,11 +1122,7 @@ fn related_list<'a>(palette: &'a Palette, tea: Tokens) -> Element<'a, Message> {
             .unwrap_or((None, false, false));
         let why = related_why(&hit.evidence);
         let id = hit.id.clone();
-        let title_color = if hit.state == "DONE" {
-            tea.muted
-        } else {
-            tea.text
-        };
+        let title_color = title_ink(&hit.state, tea);
         let marks = row![
             issue_marks(priority, &hit.state, blocked, claimed, tea),
             project_mark(&hit.project, tea),
@@ -1266,27 +1262,28 @@ fn recall_list<'a>(palette: &'a Palette, tea: Tokens) -> Element<'a, Message> {
     col.into()
 }
 
+/// What a listed ticket is to the open one, in words. The tracker names an edge
+/// from the side of the open ticket: `blocked_by` is one that holds it back.
 fn related_why(evidence: &[String]) -> String {
     evidence
         .iter()
         .filter_map(|reason| {
-            if reason.starts_with("score") {
-                return None;
-            }
-            if reason == "blocked_by" || reason.starts_with("blocked") {
-                return Some("blocked".to_string());
-            }
-            if reason.starts_with("term:") {
-                return None;
-            }
-            if let Some(n) = reason.strip_prefix("org_distance:") {
-                return Some(if n == "1" {
-                    "nearby".to_string()
-                } else {
-                    format!("distance {n}")
-                });
-            }
-            Some(reason.clone())
+            let (name, value) = reason.split_once(':').unwrap_or((reason, ""));
+            Some(match name {
+                // One word that both texts have tells a reader nothing.
+                "term" => return None,
+                "org_distance" if value == "1" => "nearby".to_string(),
+                "org_distance" => format!("distance {value}"),
+                "blocked_by" => "blocks this one".to_string(),
+                "blocks" => "waits for this one".to_string(),
+                "discovered_from" => "found from this one".to_string(),
+                "source_of" => "led to this one".to_string(),
+                "pivoted_to" => "replaces this one".to_string(),
+                "successor_of" => "replaced by this one".to_string(),
+                "org_link" => "linked".to_string(),
+                "deed" => "same deed".to_string(),
+                other => other.replace('_', " "),
+            })
         })
         .collect::<Vec<_>>()
         .join("  ·  ")
@@ -1718,6 +1715,38 @@ mod tests {
         assert_ne!(state("STARTED"), state("BLOCKED"));
         assert_ne!(state("TODO"), state("BLOCKED"));
         assert_ne!(state("TODO"), state("DONE"));
+    }
+
+    #[test]
+    fn a_related_ticket_says_in_words_what_it_is_to_the_open_one() {
+        let why = |reasons: &[&str]| {
+            let reasons: Vec<String> = reasons.iter().map(|reason| reason.to_string()).collect();
+            crate::view::related_why(&reasons)
+        };
+        // A row has a `blocked` mark of its own, about its own blockers.
+        assert_eq!(why(&["blocked_by"]), "blocks this one");
+        assert_eq!(why(&["blocks"]), "waits for this one");
+        assert_eq!(
+            why(&["term:lamp", "org_distance:1", "child", "same_project"]),
+            "nearby  ·  child  ·  same project"
+        );
+        for reason in [
+            "org_distance:2",
+            "parent",
+            "discovered_from",
+            "source_of",
+            "pivoted_to",
+            "successor_of",
+            "org_link",
+            "deed:deed-run-lamp",
+            "shared_tags",
+        ] {
+            let words = why(&[reason]);
+            assert!(
+                !words.is_empty() && !words.contains(['_', ':']),
+                "{reason} shows as {words:?}"
+            );
+        }
     }
 
     #[test]

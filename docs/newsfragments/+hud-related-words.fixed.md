@@ -1,0 +1,1 @@
+The related tab of the desktop board says in words what a ticket is to the open one: `blocks this one`, `same project`. It showed the names the tracker uses inside, such as `same_project`, and called a ticket that holds the open one back `blocked`. The title of a cancelled ticket is dimmed there as well.
