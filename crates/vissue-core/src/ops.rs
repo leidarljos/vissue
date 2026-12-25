@@ -211,18 +211,11 @@ pub fn create(layout: &Layout, project: &str, title: &str, opts: CreateOpts<'_>)
     lock_paths.extend(opts.extra_id_paths.iter().cloned());
     let lock_refs: Vec<&Path> = lock_paths.iter().map(PathBuf::as_path).collect();
     with_issues_locks(&lock_refs, || {
-        let mut doc = IssueDoc::parse_file(&project, &path)?;
-        let priority = create_priority(&doc, opts.priority, cfg.issues.default_priority)?;
-        let mut taken = doc.known_ids();
+        let target = Target::open(&project, &path, seal_scope.is_some())?;
+        let settings = target.settings();
+        let priority = create_priority(settings, opts.priority, cfg.issues.default_priority)?;
+        let mut taken = settings.known_ids();
         taken.extend(opts.extra_ids.iter().cloned());
-        for twin in opts.extra_id_paths {
-            if twin == &path {
-                continue;
-            }
-            if let Ok(doc) = IssueDoc::parse_file(&project, twin) {
-                taken.extend(doc.known_ids());
-            }
-        }
         taken.extend(ids_taken_anywhere(layout, &project, &opts)?);
         let id = if let Some(want) = opts.id {
             validate_explicit_id(&project, want)?;
@@ -236,7 +229,7 @@ pub fn create(layout: &Layout, project: &str, title: &str, opts: CreateOpts<'_>)
 
         let (props, org_tags) = build_create_props_and_tags(&id, &opts, &known_ids)?;
 
-        doc.headings.push(IssueHeading {
+        let heading = IssueHeading {
             id: id.clone(),
             title: title.to_string(),
             state: "TODO".into(),
@@ -253,15 +246,8 @@ pub fn create(layout: &Layout, project: &str, title: &str, opts: CreateOpts<'_>)
             logbook: Vec::new(),
             line_start: 0,
             line_end: 0,
-        });
-        if let Some(ref scope) = seal_scope {
-            doc.mark_sealed(&id, scope);
-            if !path.exists() {
-                let empty = IssueDoc::empty(&project, path.clone());
-                crate::store::replace_file_atomically(&path, &empty.render_string())?;
-            }
-        }
-        doc.write()?;
+        };
+        let file = target.add(heading, seal_scope.as_deref())?;
 
         if opts.quiet {
             Ok(format!("{id}\n"))
@@ -271,17 +257,57 @@ pub fn create(layout: &Layout, project: &str, title: &str, opts: CreateOpts<'_>)
                 crate::sealed::sealed_dir(&path, &id).display()
             ))
         } else {
-            let file = if crate::ledger::is_ledger(&path) {
-                crate::ledger::ledger_file_path(&path, &id)
-            } else {
-                path.clone()
-            };
             Ok(format!(
                 "{id}  TODO  [#{priority}]  {title}\nfile: {}\n",
                 file.display()
             ))
         }
     })
+}
+
+/// What a create adds its heading to.
+enum Target {
+    /// The whole document: a board, or a split project that gets a sealed
+    /// issue.
+    Document(IssueDoc),
+    /// A split project, of which no issue is read.
+    Split(crate::ledger::Head),
+}
+
+impl Target {
+    fn open(project: &str, path: &Path, sealed: bool) -> Result<Self> {
+        if !sealed && let Some(head) = crate::ledger::Head::read(project, path)? {
+            return Ok(Self::Split(head));
+        }
+        Ok(Self::Document(IssueDoc::parse_file(project, path)?))
+    }
+
+    /// The document whose preamble holds the settings of a new heading.
+    fn settings(&self) -> &IssueDoc {
+        match self {
+            Self::Document(doc) => doc,
+            Self::Split(head) => head.settings(),
+        }
+    }
+
+    /// Write `heading`, sealed when a scope is named, and return the path of
+    /// the file a plaintext one is in.
+    fn add(self, heading: IssueHeading, seal_scope: Option<&str>) -> Result<PathBuf> {
+        let mut doc = match self {
+            Self::Split(head) => return head.add(&heading),
+            Self::Document(doc) => doc,
+        };
+        if let Some(scope) = seal_scope {
+            doc.mark_sealed(&heading.id, scope);
+            if !doc.path.exists() {
+                let empty = IssueDoc::empty(&doc.project, doc.path.clone());
+                crate::store::replace_file_atomically(&doc.path, &empty.render_string())?;
+            }
+        }
+        doc.headings.push(heading);
+        doc.write()?;
+        Ok(doc.path)
+    }
 }
 
 /// The priority of a new heading of `doc`: `asked`, else the default the file

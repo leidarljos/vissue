@@ -449,3 +449,36 @@ fn a_create_names_the_file_it_wrote() {
     let text = fs::read_to_string(&file).unwrap();
     assert!(text.contains("In a file of its own"), "{text}");
 }
+
+/// A create in a split project folds no issue of it. With every other file
+/// unreadable and no folded copies it still writes the new one, under the
+/// preamble of the board.
+#[test]
+fn a_create_in_a_split_project_folds_no_issue() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for title in ["One", "Two"] {
+        vissue(root, &["q", "-p", "sample", title]);
+    }
+    vissue(root, &["migrate-ledger"]);
+    let project = root.join("Software/sample");
+    for file in org_files(&project.join("issues")) {
+        let length = fs::read(&file).unwrap().len();
+        fs::write(file, vec![0xff; length]).unwrap();
+    }
+
+    let out = Command::new(env!("CARGO_BIN_EXE_vissue"))
+        .env("VISSUE_NO_ROUTE", "1")
+        .env("VISSUE_NO_CACHE", "1")
+        .args(["--root", root.to_str().unwrap()])
+        .args(["create", "-p", "sample", "Three", "--quiet"])
+        .output()
+        .expect("run vissue");
+    assert!(out.status.success(), "{out:?}");
+    let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let text = fs::read_to_string(project.join("issues").join(format!("{id}.org"))).unwrap();
+    assert!(text.contains("] Three"), "{text}");
+    let board = fs::read_to_string(project.join("issues.org")).unwrap();
+    let preamble = board.split("\n* ").next().unwrap().trim_end();
+    assert!(text.starts_with(preamble), "{text}");
+}

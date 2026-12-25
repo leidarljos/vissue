@@ -594,6 +594,36 @@ pub fn list_sealed_ids(issues_org: &Path) -> Result<Vec<String>> {
     Ok(ids)
 }
 
+/// The ids that `issues/` of a project names, from one listing: those of its
+/// per-issue files, and those of its sealed directories that hold a chunk.
+///
+/// # Errors
+///
+/// Returns an error if the directory cannot be read.
+pub(crate) fn ids_by_name(issues_org: &Path) -> Result<Vec<String>> {
+    let dir = ledger::issues_dir(issues_org);
+    let listing = match fs::read_dir(&dir) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        listing => listing.with_context(|| format!("read {}", dir.display()))?,
+    };
+    let mut ids = Vec::new();
+    for entry in listing {
+        let entry = entry.with_context(|| format!("read {}", dir.display()))?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if let Some(id) = ledger::file_id(name) {
+            ids.push(id);
+        } else if let Some(id) = decode_sealed_dir_name(name)
+            && !list_srec_files(&entry.path())?.is_empty()
+        {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
+
 /// Collect every issue id backed by a `.sealed/` directory anywhere under `projects_dir`.
 /// A sealed directory that is gone by the time it is listed holds none.
 ///
@@ -3090,6 +3120,31 @@ mod tests {
         fn drop(&mut self) {
             BEFORE_SREC_LIST.with(|hook| hook.borrow_mut().take());
         }
+    }
+
+    #[test]
+    fn one_listing_names_the_per_issue_files_and_the_sealed_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("issues.org");
+        assert!(ids_by_name(&board).unwrap().is_empty());
+
+        let issues = dir.path().join("issues");
+        for sealed in ["sample-seal", "sample-void"] {
+            fs::create_dir_all(issues.join(format!("{sealed}.sealed"))).unwrap();
+        }
+        for file in [
+            "sample-seal.sealed/1.srec",
+            "sample-open.org",
+            "Infra%2Fbrio-slash.org",
+            ".sample-temp.org",
+            ".ledger",
+            "alloc.lock",
+        ] {
+            fs::write(issues.join(file), "").unwrap();
+        }
+        let mut ids = ids_by_name(&board).unwrap();
+        ids.sort();
+        assert_eq!(ids, ["Infra/brio-slash", "sample-open", "sample-seal"]);
     }
 
     /// An unseal removes a sealed directory once its chunks are gone. When

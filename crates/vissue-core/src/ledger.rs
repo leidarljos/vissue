@@ -319,23 +319,8 @@ fn write_proof(dir: &Path, name: &str, text: &str) -> Result<()> {
 /// Returns an error if a ledger file cannot be read or a record does not parse.
 pub fn load(project: &str, path: &Path) -> Result<IssueDoc> {
     let loaded = fold_all(path)?;
-    let preamble = loaded
-        .iter()
-        .find_map(|item| item.preamble.clone())
-        .filter(|text| !text.is_empty())
-        .or_else(|| {
-            fs::read_to_string(path)
-                .ok()
-                .and_then(|raw| IssueDoc::parse(project, path.to_path_buf(), &raw).ok())
-                .map(|doc| doc.preamble)
-                .filter(|text| !text.is_empty())
-        })
-        .unwrap_or_default();
-    let mut shell = if preamble.is_empty() {
-        IssueDoc::empty(project, path.to_path_buf())
-    } else {
-        IssueDoc::parse(project, path.to_path_buf(), &format!("{preamble}\n"))?
-    };
+    let copied = loaded.iter().find_map(|item| item.preamble.clone());
+    let mut shell = shell(project, path, copied)?;
     let mut ledger_files = BTreeMap::new();
     let mut headings = Vec::new();
     let mut plaintext_ids = BTreeSet::new();
@@ -371,15 +356,63 @@ pub fn load(project: &str, path: &Path) -> Result<IssueDoc> {
     shell.sealed_ids = sealed_ids;
     shell.sealed_scopes = sealed_scopes;
     shell.locked_sealed_ids = locked_sealed_ids;
-    shell.preamble = if preamble.is_empty() {
-        shell.preamble
-    } else {
-        preamble
-    };
-    if !shell.preamble.is_empty() {
-        shell.tag_settings = crate::org::tag_settings_from_preamble(&shell.preamble);
-    }
     Ok(shell)
+}
+
+/// The project whose board is `path` as a document without an issue. Its
+/// preamble is `copied`, the one its per-issue files hold, else that of the
+/// board, else the house preamble.
+fn shell(project: &str, path: &Path, copied: Option<String>) -> Result<IssueDoc> {
+    let filled = |text: &String| !text.is_empty();
+    let preamble = copied.filter(filled).or_else(|| {
+        let board = fs::read_to_string(path).ok()?;
+        let board = IssueDoc::parse(project, path.to_path_buf(), &board).ok()?;
+        Some(board.preamble).filter(filled)
+    });
+    let Some(preamble) = preamble else {
+        return Ok(IssueDoc::empty(project, path.to_path_buf()));
+    };
+    let mut shell = IssueDoc::parse(project, path.to_path_buf(), &format!("{preamble}\n"))?;
+    shell.tag_settings = crate::org::tag_settings_from_preamble(&preamble);
+    shell.preamble = preamble;
+    Ok(shell)
+}
+
+/// A split project as a create needs it: its settings and no issue.
+///
+/// A new issue gets a file of its own, so no other file has to be folded.
+pub(crate) struct Head(IssueDoc);
+
+impl Head {
+    /// The head of the project whose board is `issues_org`, or `None` when
+    /// the project is not split.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the preamble does not parse.
+    pub(crate) fn read(project: &str, issues_org: &Path) -> Result<Option<Self>> {
+        if !is_ledger(issues_org) {
+            return Ok(None);
+        }
+        let copied = folded_preamble(issues_org);
+        Ok(Some(Self(shell(project, issues_org, copied)?)))
+    }
+
+    /// The settings, as a document that holds no issue.
+    pub(crate) fn settings(&self) -> &IssueDoc {
+        &self.0
+    }
+
+    /// Write `heading` to a file of its own and return the path of that file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file exists or cannot be written.
+    pub(crate) fn add(&self, heading: &IssueHeading) -> Result<PathBuf> {
+        write_header(&self.0, heading)?;
+        self.0.announce_write();
+        Ok(ledger_file_path(&self.0.path, &heading.id))
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1100,12 +1133,12 @@ fn issue_files(issues_org: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-/// The ids that the per-issue files of a project are named after.
-pub(crate) fn file_ids(issues_org: &Path) -> Result<Vec<String>> {
-    Ok(issue_files(issues_org)?
-        .iter()
-        .filter_map(|file| decoded(file.file_stem()?.to_str()?))
-        .collect())
+/// The id a per-issue file called `name` is named after.
+pub(crate) fn file_id(name: &str) -> Option<String> {
+    if name.starts_with('.') {
+        return None;
+    }
+    decoded(name.strip_suffix(".org")?)
 }
 
 /// Every per-issue file of a project, folded. A file that has not changed
