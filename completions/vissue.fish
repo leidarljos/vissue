@@ -272,6 +272,7 @@ complete -c vissue -n "__fish_vissue_using_subcommand consensus" -l file-dissent
 complete -c vissue -n "__fish_vissue_using_subcommand consensus" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand consensus" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
 complete -c vissue -n "__fish_vissue_using_subcommand consensus" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c vissue -n "__fish_vissue_using_subcommand migrate-ledger" -s p -l project -d 'Only this project; every project when omitted' -r
 complete -c vissue -n "__fish_vissue_using_subcommand migrate-ledger" -l freeze-shows -d 'Directory for `before.txt` and `after.txt`. Holds every project lock for the dry-run, the split, and both shows' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand migrate-ledger" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand migrate-ledger" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
@@ -457,7 +458,7 @@ complete -c vissue -n "__fish_vissue_using_subcommand normalize" -l prefix -d 'D
 complete -c vissue -n "__fish_vissue_using_subcommand normalize" -l dry-run -d 'Print what would change without writing'
 complete -c vissue -n "__fish_vissue_using_subcommand normalize" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand normalize" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand normalize" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand normalize" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand digest" -s p -l project -d 'Project to include; repeat for several. Omit for every project' -r
 complete -c vissue -n "__fish_vissue_using_subcommand digest" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand digest" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r

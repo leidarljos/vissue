@@ -2309,15 +2309,12 @@ pub fn seal_issue(layout: &Layout, id: &str, scope: Option<&str>) -> Result<Stri
                     .with_context(|| format!("remove plaintext {}", org_file.display()))?;
                 removed_paths.push(org_file);
             }
-            // Strip from historical issues.org if the heading is still present there,
-            // updating the ledger marker digest so `migrate-ledger` stays synced.
+            // Strip from historical issues.org if the heading is still present there.
             if path.exists() {
                 let raw = fs::read_to_string(&path)?;
                 let mut board = IssueDoc::parse(&project, path.clone(), &raw)?;
                 if board.remove(id).is_some() {
-                    let rendered = board.render_string();
-                    replace_file_atomically(&path, &rendered)?;
-                    ledger::refresh_marker_digest(&path)?;
+                    ledger::replace_board(&path, &raw, &board.render_string())?;
                     removed_paths.push(path.clone());
                 }
             }

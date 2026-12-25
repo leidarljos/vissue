@@ -1,0 +1,1 @@
+A record in a per-issue file whose count is wrong, after an edit by hand for example, no longer hides the records after it. A read takes the text up to the next record and names the line. `vissue check` reports the file, the line and both counts and exits non-zero, and `vissue normalize` writes the right count.

@@ -131,3 +131,68 @@ fn a_logbook_line_in_the_ledger_does_not_stop_search_list_or_show() {
     let shown = stdout(&vissue(root, &["show", &first]));
     assert!(shown.contains("after the logbook line"), "{shown}");
 }
+
+/// `check` exits non-zero over a record whose count does not fit and names
+/// the file, the line and both counts, and so does a read on its way. After
+/// `normalize` neither has anything to say.
+#[test]
+fn check_fails_over_a_wrong_count_until_normalize_writes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let stdout = |out: &Output| String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let id = stdout(&vissue(root, &["q", "-p", "sample", "First"]));
+    vissue(root, &["migrate-ledger"]);
+    vissue(root, &["check"]);
+    let file = root.join(format!("Software/sample/issues/{id}.org"));
+    append(&file, "%% log 90\n- Noted by a\n%% state 4\nDONE\n");
+    let line = fs::read_to_string(&file)
+        .unwrap()
+        .lines()
+        .position(|line| line == "%% log 90")
+        .unwrap()
+        + 1;
+    let named = format!(
+        "{}:{line}: the log record says 90 bytes and has 12",
+        file.display()
+    );
+
+    let shown = vissue(root, &["show", &id]);
+    let card = stdout(&shown);
+    assert!(card.contains("State:    DONE"), "{card}");
+    assert!(card.contains("Noted by a"), "{card}");
+    let said = warnings(&shown);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains(&named), "{said:?} does not name {named}");
+
+    let checked = Command::new(env!("CARGO_BIN_EXE_vissue"))
+        .env("VISSUE_NO_ROUTE", "1")
+        .args(["--root", root.to_str().unwrap(), "check"])
+        .output()
+        .expect("run vissue");
+    assert!(!checked.status.success(), "check passed the wrong count");
+    let report = stdout(&checked);
+    assert!(report.contains(&named), "{report} does not name {named}");
+    assert!(report.contains("1 error(s)"), "{report}");
+
+    let planned = stdout(&vissue(root, &["normalize", "-p", "sample", "--dry-run"]));
+    assert!(planned.contains("would mend"), "{planned}");
+    vissue(root, &["normalize", "-p", "sample"]);
+    assert!(warnings(&vissue(root, &["check"])).is_empty());
+    let shown = vissue(root, &["show", &id]);
+    assert_eq!(stdout(&shown), card);
+    assert!(warnings(&shown).is_empty(), "{:?}", warnings(&shown));
+}
+
+#[test]
+fn migrate_ledger_splits_the_project_it_is_given() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    vissue(root, &["q", "-p", "sample", "First"]);
+    vissue(root, &["q", "-p", "other", "Second"]);
+    let out = vissue(root, &["migrate-ledger", "--project", "sample"]);
+    let said = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(said.contains("sample: 1 issue(s)"), "{said}");
+    assert!(!said.contains("other"), "{said}");
+    assert!(root.join("Software/sample/issues/.ledger").is_file());
+    assert!(!root.join("Software/other/issues").exists());
+}

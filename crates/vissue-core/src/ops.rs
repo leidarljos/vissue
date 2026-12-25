@@ -4,7 +4,7 @@ use anyhow::{Context, anyhow};
 
 use crate::error::Result;
 use chrono::NaiveDate;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 
@@ -3014,6 +3014,10 @@ fn first_existing_id_link(body: &str, known: &std::collections::HashSet<String>)
 /// types on the heading and inserts a missing `#+CATEGORY:`. Does not
 /// mint `:BLOCKER: ids(...)`.
 ///
+/// In a project that keeps each issue in a file of its own, this also writes
+/// a missing ledger head, a record count that does not give the length of its
+/// record, and a missing line break at the end of a file.
+///
 /// # Errors
 ///
 /// Returns an error if a project file cannot be read or rewritten.
@@ -3036,52 +3040,110 @@ fn normalize_locked(
         Some(name) => vec![resolve_existing_project_case(layout, name)?],
         None => locked.to_vec(),
     };
-    let mut out = String::new();
-    let mut files = 0usize;
-    let mut headings = 0usize;
-    let mut changed = 0usize;
+    let mut total = Normalized::default();
     for project in projects {
         let path = layout.project_issues_path(&project);
         if !path.exists() {
             continue;
         }
-        files += 1;
-        let before =
-            std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-        let report = {
-            let mut doc = IssueDoc::parse_file(&project, &path)?;
-            let mut moved = 0usize;
-            for h in &mut doc.headings {
-                if doc.locked_sealed_ids.contains(&h.id) {
-                    continue;
-                }
-                moved += crate::props::settle(&mut h.org_tags, &mut h.properties);
-            }
-            let after = doc.render_string();
-            if after != before {
-                if !dry_run {
-                    doc.write()?;
-                }
-                Some((moved, after.len()))
-            } else {
-                None
-            }
+        let one = if crate::ledger::is_ledger(&path) {
+            normalize_ledger(&project, &path, dry_run)?
+        } else {
+            normalize_board(&project, &path, dry_run)?
         };
-        headings += IssueDoc::parse(&project, path.clone(), &before)
-            .map(|d| d.headings.len())
-            .unwrap_or(0);
-        if let Some((moved, _)) = report {
-            changed += 1;
-            let verb = if dry_run { "would rewrite" } else { "rewrote" };
-            writeln!(out, "{verb} {project} ({moved} key move(s))")?;
-        }
+        total.files += one.files;
+        total.headings += one.headings;
+        total.changed += one.changed;
+        total.report.push_str(&one.report);
     }
     let mode = if dry_run { "dry-run" } else { "wrote" };
     writeln!(
-        out,
-        "normalize {mode}: {changed}/{files} file(s) changed, {headings} heading(s) scanned"
+        total.report,
+        "normalize {mode}: {}/{} file(s) changed, {} heading(s) scanned",
+        total.changed, total.files, total.headings
     )?;
-    Ok(out)
+    Ok(total.report)
+}
+
+/// What [`normalize`] read and changed.
+#[derive(Default)]
+struct Normalized {
+    files: usize,
+    headings: usize,
+    changed: usize,
+    report: String,
+}
+
+/// Rewrite a project that keeps every issue in `issues.org`.
+fn normalize_board(project: &str, path: &Path, dry_run: bool) -> Result<Normalized> {
+    let before =
+        std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    let mut doc = IssueDoc::parse_file(project, path)?;
+    let moved: usize = settle_keys(&mut doc).values().sum();
+    let mut done = Normalized {
+        files: 1,
+        headings: IssueDoc::parse(project, path.to_path_buf(), &before)
+            .map(|d| d.headings.len())
+            .unwrap_or(0),
+        ..Normalized::default()
+    };
+    if doc.render_string() != before {
+        if !dry_run {
+            doc.write()?;
+        }
+        done.changed = 1;
+        let verb = if dry_run { "would rewrite" } else { "rewrote" };
+        writeln!(done.report, "{verb} {project} ({moved} key move(s))")?;
+    }
+    Ok(done)
+}
+
+/// Rewrite a project that keeps each issue in a file of its own: put back what
+/// a file lost of its form, then append the keys that move.
+fn normalize_ledger(project: &str, path: &Path, dry_run: bool) -> Result<Normalized> {
+    let (mend, append) = if dry_run {
+        ("would mend", "would append to")
+    } else {
+        ("mended", "appended to")
+    };
+    let mut doc = IssueDoc::parse_file(project, path)?;
+    let mut done = Normalized {
+        files: doc.headings.len(),
+        headings: doc.headings.len(),
+        ..Normalized::default()
+    };
+    let mut changed = BTreeSet::new();
+    for finding in crate::ledger::mend(path, &doc.preamble, dry_run)? {
+        writeln!(done.report, "{mend} {finding}")?;
+        changed.insert(finding.file);
+    }
+    let settled = settle_keys(&mut doc);
+    if !settled.is_empty() && !dry_run {
+        doc.write()?;
+    }
+    for (id, moved) in settled {
+        writeln!(done.report, "{append} {id} ({moved} key move(s))")?;
+        changed.extend(doc.ledger_files.get(&id).cloned());
+    }
+    done.changed = changed.len();
+    Ok(done)
+}
+
+/// Settle the keys of every heading this seat can read. Returns the issues
+/// that changed, each with how many keys moved.
+fn settle_keys(doc: &mut IssueDoc) -> BTreeMap<String, usize> {
+    let mut settled = BTreeMap::new();
+    for h in &mut doc.headings {
+        if doc.locked_sealed_ids.contains(&h.id) {
+            continue;
+        }
+        let before = (h.org_tags.clone(), h.properties.clone());
+        let moved = crate::props::settle(&mut h.org_tags, &mut h.properties);
+        if (&h.org_tags, &h.properties) != (&before.0, &before.1) {
+            settled.insert(h.id.clone(), moved);
+        }
+    }
+    settled
 }
 
 #[cfg(test)]

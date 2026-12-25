@@ -308,6 +308,8 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (migrate-ledger)
 _arguments "${_arguments_options[@]}" : \
+'(--freeze-shows)-p+[Only this project; every project when omitted]:PROJECT:_default' \
+'(--freeze-shows)--project=[Only this project; every project when omitted]:PROJECT:_default' \
 '(--dry-run)--freeze-shows=[Directory for \`before.txt\` and \`after.txt\`. Holds every project lock for the dry-run, the split, and both shows]:DIR:_files' \
 '--root=[Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory]:ROOT:_files' \
 '--prefix=[Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then \`prefix\` in vissue.toml, then \`Software\`]:PREFIX:_default' \
@@ -663,8 +665,8 @@ _arguments "${_arguments_options[@]}" : \
 '--dry-run[Print what would change without writing]' \
 '--no-route[Ignore \`\$VISSUE_CONFIG\` / \`~/.config/vissue/config.toml\` and keep every verb on the process default layout]' \
 '--in-repo[Prefer the in-repo tracker (\`.ljos/tickets\` or \`.vissue\`) discovered walking up from the current directory, overriding \`VISSUE_ROOT\` / \`ISSUE_ROOT\`]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (digest)

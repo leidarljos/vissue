@@ -1931,7 +1931,7 @@ pub fn check(layout: &Layout) -> Result<CheckReport> {
     }
 
     for project in list_projects(layout)? {
-        check_project(&project, layout, &mut f)?;
+        check_project(&project, layout, &issue_ids, &mut f)?;
     }
 
     for (project, h) in &all {
@@ -1983,7 +1983,12 @@ pub fn check(layout: &Layout) -> Result<CheckReport> {
 /// # Errors
 ///
 /// Returns an error if the project's file cannot be read or parsed.
-fn check_project(project: &str, layout: &Layout, f: &mut Findings) -> Result<()> {
+fn check_project(
+    project: &str,
+    layout: &Layout,
+    issue_ids: &HashSet<&str>,
+    f: &mut Findings,
+) -> Result<()> {
     let path = layout.project_issues_path(project);
     let doc = IssueDoc::parse_file(project, &path)?;
     check_preamble(project, &doc, &path, f);
@@ -2018,6 +2023,9 @@ fn check_project(project: &str, layout: &Layout, f: &mut Findings) -> Result<()>
             "{project}: {gcal_ids} heading(s) use an org-gcal event id as :ID:"
         ));
     }
+    if crate::ledger::is_ledger(&path) {
+        check_ledger(project, &path, &raw, issue_ids, f)?;
+    }
     let sealed_report = crate::sealed::verify_project(layout, project)?;
     for err in sealed_report.errors {
         f.err(format_args!("sealed ({project}): {err}"));
@@ -2026,6 +2034,40 @@ fn check_project(project: &str, layout: &Layout, f: &mut Findings) -> Result<()>
         f.warn(format_args!("sealed ({project}): {warn}"));
     }
     check_headings(project, &doc, f);
+    Ok(())
+}
+
+/// Validate what a fold passes over in silence: text in a per-issue file that
+/// does not fit, and issues on the frozen board that no file has.
+///
+/// # Errors
+///
+/// Returns an error if a per-issue file cannot be read or the board does not
+/// parse.
+fn check_ledger(
+    project: &str,
+    path: &std::path::Path,
+    board: &str,
+    issue_ids: &HashSet<&str>,
+    f: &mut Findings,
+) -> Result<()> {
+    for finding in crate::ledger::audit(path)? {
+        let what = format_args!("{project}: {finding}{}", finding.flaw.remedy());
+        if finding.flaw.is_error() {
+            f.err(what);
+        } else {
+            f.warn(what);
+        }
+    }
+    let mut unseen = crate::ledger::board_only(project, path, board)?;
+    unseen.retain(|id| !issue_ids.contains(id.as_str()));
+    if let Some(first) = unseen.first() {
+        f.err(format_args!(
+            "{project}: {} issue(s) stand in {} and in no file of their own, {first} first, so no command finds them; `vissue migrate-ledger --project {project}` copies them",
+            unseen.len(),
+            path.display()
+        ));
+    }
     Ok(())
 }
 
