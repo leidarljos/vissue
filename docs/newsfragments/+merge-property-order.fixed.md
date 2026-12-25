@@ -1,0 +1,1 @@
+The merge driver merges a per-issue file whatever the order in which the other branch set its properties. It refused the file when an issue was claimed first and given a blocker after that, with the message that the merged file does not fold back to the merged issue.

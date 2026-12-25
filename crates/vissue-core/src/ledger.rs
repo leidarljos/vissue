@@ -728,7 +728,10 @@ pub fn merge_file(base: &str, ours: &str, theirs: &str) -> Result<crate::merge::
     text.push_str(
         std::str::from_utf8(&buf).map_err(|e| anyhow!("merge: record is not text: {e}"))?,
     );
-    let (back, _) = fold("merged", &text)?;
+    let (mut back, _) = fold("merged", &text)?;
+    // The file does not say in which order the properties are: a fold puts a
+    // new one last, and the records of new ones are in the order of their names.
+    back.property_order.clone_from(&merged.property_order);
     if back.render() != merged.render() {
         return Err(
             anyhow!("merge: the merged file does not fold back to the merged issue").into(),
@@ -2930,6 +2933,47 @@ Written by a program from before the split.
         assert!(grown.starts_with(&written));
         let shown = report::show(&layout, "sample-aaaa").unwrap();
         assert!(shown.contains("after the later op"), "{shown}");
+    }
+
+    /// A claim and then a blocker, whose names sort the other way around, on
+    /// one side and a note on the other.
+    #[test]
+    fn a_merge_takes_new_properties_in_any_order() {
+        let (_dir, layout) = layout_with_fixture();
+        let board = layout.project_issues_path("sample");
+        let third = "* TODO [#B] Third\n:PROPERTIES:\n:ID:         sample-cccc\n:END:\n";
+        fs::write(&board, format!("{FIXTURE}\n{third}")).unwrap();
+        migrate(&layout, false).unwrap();
+        let store = issues_dir(&board).join(file_name("sample-aaaa"));
+        let base = fs::read_to_string(&store).unwrap();
+        ops::note(&layout, "sample-aaaa", "on one side").unwrap();
+        let noted = fs::read_to_string(&store).unwrap();
+        fs::write(&store, &base).unwrap();
+        ops::update(&layout, "sample-aaaa", Some("STARTED"), None, None, None).unwrap();
+        ops::update(
+            &layout,
+            "sample-aaaa",
+            None,
+            None,
+            Some("sample-cccc"),
+            None,
+        )
+        .unwrap();
+        let claimed = fs::read_to_string(&store).unwrap();
+
+        for (ours, theirs) in [(&noted, &claimed), (&claimed, &noted)] {
+            let merged = merge_file(&base, ours, theirs).unwrap();
+            assert_eq!(merged.conflicts, 0);
+            fs::write(&store, &merged.text).unwrap();
+            let shown = report::show(&layout, "sample-aaaa").unwrap();
+            for part in ["on one side", "STARTED", "sample-cccc"] {
+                assert!(shown.contains(part), "{part}: {shown}");
+            }
+            let (heading, _, _) = crate::store::find_by_id(&layout, "sample-aaaa")
+                .unwrap()
+                .unwrap();
+            assert!(heading.claimed_by().is_some(), "{shown}");
+        }
     }
 
     #[test]
