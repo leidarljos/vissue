@@ -28,7 +28,7 @@ complete -c vissue -n "__fish_vissue_needs_command" -l root -d 'Tracker root. Fa
 complete -c vissue -n "__fish_vissue_needs_command" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_needs_command" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_needs_command" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_needs_command" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_needs_command" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_needs_command" -s V -l version -d 'Print version'
 complete -c vissue -n "__fish_vissue_needs_command" -f -a "create" -d 'Create an issue. Pass the body with --body or --body-file (`-` reads stdin); omit both to leave the body empty for a later edit'
 complete -c vissue -n "__fish_vissue_needs_command" -f -a "q" -d 'Quick capture: create and print only the id'
@@ -118,7 +118,7 @@ complete -c vissue -n "__fish_vissue_using_subcommand create" -s q -l quiet -d '
 complete -c vissue -n "__fish_vissue_using_subcommand create" -l encrypt -d 'Store the issue encrypted under `issues/<id>.sealed/` instead of plaintext org'
 complete -c vissue -n "__fish_vissue_using_subcommand create" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand create" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand create" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand create" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand q" -s p -l project -d 'Project name. The order is `-p`, then a config route (the project directory you are in, `.project-ctx.toml` when it names a project or a route, or a route for this repository), then the repository name when it matches a project. Otherwise the projects are listed and nothing is created. The project used is printed' -r
 complete -c vissue -n "__fish_vissue_using_subcommand q" -s t -l type -d 'Issue type, recorded as a tag: task, bug, epic, or any word' -r
 complete -c vissue -n "__fish_vissue_using_subcommand q" -l parent -d 'Parent id, which must already exist' -r
@@ -128,7 +128,7 @@ complete -c vissue -n "__fish_vissue_using_subcommand q" -l prefix -d 'Directory
 complete -c vissue -n "__fish_vissue_using_subcommand q" -l encrypt -d 'Store the issue encrypted under `issues/<id>.sealed/` instead of plaintext org'
 complete -c vissue -n "__fish_vissue_using_subcommand q" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand q" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand q" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand q" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand list" -s p -l project -d 'Only this project; every project when omitted' -r
 complete -c vissue -n "__fish_vissue_using_subcommand list" -s s -l state -d 'Filter by state: TODO, STARTED, BLOCKED, DONE, or CANCELLED' -r
 complete -c vissue -n "__fish_vissue_using_subcommand list" -l claimed-by -d 'Only issues this identity holds a claim on' -r
@@ -141,7 +141,7 @@ complete -c vissue -n "__fish_vissue_using_subcommand list" -l json -d 'Emit JSO
 complete -c vissue -n "__fish_vissue_using_subcommand list" -l unclaimed -d 'Only issues nobody holds a claim on'
 complete -c vissue -n "__fish_vissue_using_subcommand list" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand list" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand list" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand list" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand show" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand show" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand show" -l all -d 'Print `show` for every id, loading each project once'
@@ -150,7 +150,7 @@ complete -c vissue -n "__fish_vissue_using_subcommand show" -l org -d 'Emit the 
 complete -c vissue -n "__fish_vissue_using_subcommand show" -l secrets -d 'Decrypt and print active attached secrets (requires a matching age identity)'
 complete -c vissue -n "__fish_vissue_using_subcommand show" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand show" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand show" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand show" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand update" -s s -l state -d 'New state: TODO, STARTED, BLOCKED, DONE, or CANCELLED' -r
 complete -c vissue -n "__fish_vissue_using_subcommand update" -l priority -d 'New priority: A, B, or C' -r
 complete -c vissue -n "__fish_vissue_using_subcommand update" -l block -d 'Add a blocker edge' -r
@@ -167,13 +167,13 @@ complete -c vissue -n "__fish_vissue_using_subcommand update" -l root -d 'Tracke
 complete -c vissue -n "__fish_vissue_using_subcommand update" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand update" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand update" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand update" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand update" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand resolve" -s s -l state -d 'The terminal state to pick: DONE or CANCELLED' -r
 complete -c vissue -n "__fish_vissue_using_subcommand resolve" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand resolve" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand resolve" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand resolve" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand resolve" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand resolve" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand reject" -l to -d 'Existing destination issue' -r
 complete -c vissue -n "__fish_vissue_using_subcommand reject" -s p -l project -d 'Project for a newly created replacement' -r
 complete -c vissue -n "__fish_vissue_using_subcommand reject" -l reason -d 'Why this issue is rejected' -r
@@ -181,7 +181,7 @@ complete -c vissue -n "__fish_vissue_using_subcommand reject" -l root -d 'Tracke
 complete -c vissue -n "__fish_vissue_using_subcommand reject" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand reject" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand reject" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand reject" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand reject" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand ready" -s p -l project -d 'Only this project; every project when omitted' -r
 complete -c vissue -n "__fish_vissue_using_subcommand ready" -l claimed-by -d 'Only issues this identity holds a claim on' -r
 complete -c vissue -n "__fish_vissue_using_subcommand ready" -l parent -d 'Only direct children of this issue (`:PARENT:`)' -r
@@ -193,13 +193,13 @@ complete -c vissue -n "__fish_vissue_using_subcommand ready" -l json -d 'Emit JS
 complete -c vissue -n "__fish_vissue_using_subcommand ready" -l unclaimed -d 'Only issues nobody holds a claim on'
 complete -c vissue -n "__fish_vissue_using_subcommand ready" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand ready" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand ready" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand ready" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand claim" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand claim" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand claim" -l force -d 'Take over a claim held by another identity'
 complete -c vissue -n "__fish_vissue_using_subcommand claim" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand claim" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand claim" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand claim" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand release" -l holder -d 'Identity whose claims to drop' -r
 complete -c vissue -n "__fish_vissue_using_subcommand release" -l older-than -d 'Only claims whose claim stamp is older than this many days' -r
 complete -c vissue -n "__fish_vissue_using_subcommand release" -l why -d 'Why this holder is being released; written on each ticket' -r
@@ -208,7 +208,7 @@ complete -c vissue -n "__fish_vissue_using_subcommand release" -l prefix -d 'Dir
 complete -c vissue -n "__fish_vissue_using_subcommand release" -l dry-run -d 'Print what would be released without writing'
 complete -c vissue -n "__fish_vissue_using_subcommand release" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand release" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand release" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand release" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand vote" -l for -d 'What to vote for. Omit to read the tally without casting' -r
 complete -c vissue -n "__fish_vissue_using_subcommand vote" -l used -d 'Deed accessions this ballot used, or `none`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand vote" -l confidence -d 'Probability in (0, 1] that the choice is the outcome' -r
@@ -284,7 +284,7 @@ complete -c vissue -n "__fish_vissue_using_subcommand note" -l root -d 'Tracker 
 complete -c vissue -n "__fish_vissue_using_subcommand note" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand note" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand note" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand note" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand note" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand append" -l text -d 'The text to append' -r
 complete -c vissue -n "__fish_vissue_using_subcommand append" -l file -d 'Read the text from a file; `-` reads stdin' -r
 complete -c vissue -n "__fish_vissue_using_subcommand append" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
@@ -299,13 +299,13 @@ complete -c vissue -n "__fish_vissue_using_subcommand claims" -l prefix -d 'Dire
 complete -c vissue -n "__fish_vissue_using_subcommand claims" -l json -d 'Machine-readable output'
 complete -c vissue -n "__fish_vissue_using_subcommand claims" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand claims" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand claims" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand claims" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand fold" -s p -l project -d 'Project the folded issues are created in. Auto-detected from .project-ctx.toml when omitted' -r
 complete -c vissue -n "__fish_vissue_using_subcommand fold" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand fold" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand fold" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand fold" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand fold" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand fold" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand agenda" -s d -l days -d 'Days ahead to include' -r
 complete -c vissue -n "__fish_vissue_using_subcommand agenda" -s p -l project -d 'Only this project; every project when omitted' -r
 complete -c vissue -n "__fish_vissue_using_subcommand agenda" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
@@ -313,23 +313,23 @@ complete -c vissue -n "__fish_vissue_using_subcommand agenda" -l prefix -d 'Dire
 complete -c vissue -n "__fish_vissue_using_subcommand agenda" -l json -d 'Emit a JSON array instead of text'
 complete -c vissue -n "__fish_vissue_using_subcommand agenda" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand agenda" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand agenda" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand agenda" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand hygiene" -l stale-days -d 'Days a claim may be held before it counts as stale' -r
 complete -c vissue -n "__fish_vissue_using_subcommand hygiene" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand hygiene" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand hygiene" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand hygiene" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand hygiene" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand hygiene" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand whoami" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand whoami" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand whoami" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand whoami" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand whoami" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand whoami" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand waiting-on" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand waiting-on" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand waiting-on" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand waiting-on" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand waiting-on" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand waiting-on" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand body-excerpt" -l lines -d 'Most heading lines to keep. Default 40, or `VISSUE_EXCERPT_LINES`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand body-excerpt" -l chars -d 'Most characters of those lines. Default 4000, or `VISSUE_EXCERPT_CHARS`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand body-excerpt" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
@@ -337,7 +337,7 @@ complete -c vissue -n "__fish_vissue_using_subcommand body-excerpt" -l prefix -d
 complete -c vissue -n "__fish_vissue_using_subcommand body-excerpt" -l json -d 'Emit a JSON object instead of text'
 complete -c vissue -n "__fish_vissue_using_subcommand body-excerpt" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand body-excerpt" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand body-excerpt" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand body-excerpt" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand find" -l prop -d 'Property match: the key, an equals sign, and the value' -r
 complete -c vissue -n "__fish_vissue_using_subcommand find" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand find" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
@@ -351,27 +351,27 @@ complete -c vissue -n "__fish_vissue_using_subcommand search" -l prefix -d 'Dire
 complete -c vissue -n "__fish_vissue_using_subcommand search" -l json -d 'Emit a JSON array instead of text'
 complete -c vissue -n "__fish_vissue_using_subcommand search" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand search" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand search" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand search" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand children" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand children" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand children" -l json -d 'Emit a JSON array instead of text'
 complete -c vissue -n "__fish_vissue_using_subcommand children" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand children" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand children" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand children" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand ancestors" -s d -l depth -d 'How many blocker hops to follow' -r
 complete -c vissue -n "__fish_vissue_using_subcommand ancestors" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand ancestors" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand ancestors" -l json -d 'Emit a JSON array instead of text'
 complete -c vissue -n "__fish_vissue_using_subcommand ancestors" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand ancestors" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand ancestors" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand ancestors" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand impact" -s d -l depth -d 'How many waiting hops to follow' -r
 complete -c vissue -n "__fish_vissue_using_subcommand impact" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand impact" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand impact" -l json -d 'Emit a JSON array instead of text'
 complete -c vissue -n "__fish_vissue_using_subcommand impact" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand impact" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand impact" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand impact" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand related" -s d -l depth -d 'How many hops to follow' -r
 complete -c vissue -n "__fish_vissue_using_subcommand related" -s n -l limit -d 'Most connections to print' -r
 complete -c vissue -n "__fish_vissue_using_subcommand related" -l format -d 'text or org; org emits links to the source headings' -r
@@ -379,14 +379,14 @@ complete -c vissue -n "__fish_vissue_using_subcommand related" -l root -d 'Track
 complete -c vissue -n "__fish_vissue_using_subcommand related" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand related" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand related" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand related" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand related" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand stale" -s d -l days -d 'Age in days past which an open issue counts as stale' -r
 complete -c vissue -n "__fish_vissue_using_subcommand stale" -s p -l project -d 'Only this project; every project when omitted' -r
 complete -c vissue -n "__fish_vissue_using_subcommand stale" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand stale" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand stale" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand stale" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand stale" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand stale" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand count" -s p -l project -d 'Only this project; every project when omitted' -r
 complete -c vissue -n "__fish_vissue_using_subcommand count" -s s -l state -d 'Count only issues in this state: TODO, STARTED, BLOCKED, DONE, or CANCELLED' -r
 complete -c vissue -n "__fish_vissue_using_subcommand count" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
@@ -394,31 +394,31 @@ complete -c vissue -n "__fish_vissue_using_subcommand count" -l prefix -d 'Direc
 complete -c vissue -n "__fish_vissue_using_subcommand count" -s r -l ready -d 'Count only actionable issues'
 complete -c vissue -n "__fish_vissue_using_subcommand count" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand count" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand count" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand count" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand export" -s p -l project -d 'Only this project; every project when omitted' -r
 complete -c vissue -n "__fish_vissue_using_subcommand export" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand export" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand export" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand export" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand export" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand export" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand tree" -s f -l format -d 'ascii or dot' -r
 complete -c vissue -n "__fish_vissue_using_subcommand tree" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand tree" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand tree" -l json -d 'Emit the tree as JSON instead of ascii or dot'
 complete -c vissue -n "__fish_vissue_using_subcommand tree" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand tree" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand tree" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand tree" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand cycles" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand cycles" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand cycles" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand cycles" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand cycles" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand cycles" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand graph" -s p -l project -d 'Only this project; every project when omitted' -r
 complete -c vissue -n "__fish_vissue_using_subcommand graph" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand graph" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand graph" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand graph" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand graph" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand graph" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand satchel" -l out -d 'Where to write the satchel' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand satchel" -l project -d 'Take these projects whole. Repeatable' -r
 complete -c vissue -n "__fish_vissue_using_subcommand satchel" -l issue -d 'Take these issues, and whatever they stand on. Repeatable' -r
@@ -434,24 +434,24 @@ complete -c vissue -n "__fish_vissue_using_subcommand refile" -l root -d 'Tracke
 complete -c vissue -n "__fish_vissue_using_subcommand refile" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand refile" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand refile" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand refile" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand refile" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand backlinks" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand backlinks" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand backlinks" -l json -d 'Emit a JSON array instead of text'
 complete -c vissue -n "__fish_vissue_using_subcommand backlinks" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand backlinks" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand backlinks" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand backlinks" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand roadmap" -s p -l project -d 'Only this project; every project when omitted' -r
 complete -c vissue -n "__fish_vissue_using_subcommand roadmap" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand roadmap" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand roadmap" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand roadmap" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand roadmap" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand roadmap" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand check" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand check" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand check" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand check" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand check" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand check" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand normalize" -s p -l project -d 'Only this project; every project when omitted' -r
 complete -c vissue -n "__fish_vissue_using_subcommand normalize" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand normalize" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
@@ -466,19 +466,19 @@ complete -c vissue -n "__fish_vissue_using_subcommand digest" -l json -d 'Emit a
 complete -c vissue -n "__fish_vissue_using_subcommand digest" -s q -l quiet -d 'Print only the combined digest'
 complete -c vissue -n "__fish_vissue_using_subcommand digest" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand digest" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand digest" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand digest" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand project" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand project" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand project" -l check -d 'Compare each mirror\'s stamp against its source instead of writing. Exits 0 when every reachable mirror is fresh, 1 when one is stale'
 complete -c vissue -n "__fish_vissue_using_subcommand project" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand project" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand project" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand project" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand merge-driver" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand merge-driver" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand merge-driver" -l install -d 'Register the driver in this repository\'s git config and .gitattributes instead of merging'
 complete -c vissue -n "__fish_vissue_using_subcommand merge-driver" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand merge-driver" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand merge-driver" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand merge-driver" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand mirror" -s p -l project -d 'Project to include; repeat for several. Omit for every project' -r
 complete -c vissue -n "__fish_vissue_using_subcommand mirror" -s o -l out -d 'Destination file; `-` writes to standard output' -r
 complete -c vissue -n "__fish_vissue_using_subcommand mirror" -l check -d 'Compare an existing mirror\'s stamp against the tracker instead of writing. Exits 0 when fresh, 1 when stale' -r -F
@@ -488,20 +488,20 @@ complete -c vissue -n "__fish_vissue_using_subcommand mirror" -l root -d 'Tracke
 complete -c vissue -n "__fish_vissue_using_subcommand mirror" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand mirror" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand mirror" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand mirror" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand mirror" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand events" -l since -d 'Only events newer than this sequence' -r
 complete -c vissue -n "__fish_vissue_using_subcommand events" -s n -l limit -d 'Maximum events returned' -r
 complete -c vissue -n "__fish_vissue_using_subcommand events" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand events" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand events" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand events" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand events" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand events" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand ping" -l detail -d 'A line recorded with the event' -r
 complete -c vissue -n "__fish_vissue_using_subcommand ping" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand ping" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand ping" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand ping" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand ping" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand ping" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand wait" -l last -d 'The generation already seen; returns once the counter passes it' -r
 complete -c vissue -n "__fish_vissue_using_subcommand wait" -l id -d 'Issue to watch when --until-terminal is set' -r
 complete -c vissue -n "__fish_vissue_using_subcommand wait" -l poll-ms -d 'How often to look, in milliseconds' -r
@@ -511,28 +511,28 @@ complete -c vissue -n "__fish_vissue_using_subcommand wait" -l prefix -d 'Direct
 complete -c vissue -n "__fish_vissue_using_subcommand wait" -l until-terminal -d 'Block until the issue is DONE or CANCELLED'
 complete -c vissue -n "__fish_vissue_using_subcommand wait" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand wait" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand wait" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand wait" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand gen" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand gen" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand gen" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand gen" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand gen" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand gen" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand projects" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand projects" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand projects" -l json -d 'Emit a JSON array instead of one name per line'
 complete -c vissue -n "__fish_vissue_using_subcommand projects" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand projects" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand projects" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand projects" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand surface" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand surface" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand surface" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand surface" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand surface" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand surface" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand identity" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand identity" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand identity" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand identity" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand identity" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand identity" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand serve; and not __fish_seen_subcommand_from stop restart status help" -s s -l socket -d 'Control socket path. Falls back to VISSUE_CONTROL_SOCKET, then $XDG_RUNTIME_DIR/vissue/control.sock, then ~/.vissue/run/control.sock' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand serve; and not __fish_seen_subcommand_from stop restart status help" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand serve; and not __fish_seen_subcommand_from stop restart status help" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
@@ -549,20 +549,20 @@ complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_sub
 complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_subcommand_from stop" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_subcommand_from stop" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_subcommand_from stop" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_subcommand_from stop" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_subcommand_from stop" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_subcommand_from restart" -s s -l socket -d 'Control socket path. Falls back to VISSUE_CONTROL_SOCKET, then $XDG_RUNTIME_DIR/vissue/control.sock, then ~/.vissue/run/control.sock' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_subcommand_from restart" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_subcommand_from restart" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_subcommand_from restart" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_subcommand_from restart" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_subcommand_from restart" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_subcommand_from restart" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_subcommand_from status" -s s -l socket -d 'Control socket path. Falls back to VISSUE_CONTROL_SOCKET, then $XDG_RUNTIME_DIR/vissue/control.sock, then ~/.vissue/run/control.sock' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_subcommand_from status" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_subcommand_from status" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_subcommand_from status" -l json -d 'Machine-readable object'
 complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_subcommand_from status" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_subcommand_from status" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_subcommand_from status" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_subcommand_from status" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_subcommand_from help" -f -a "stop" -d 'Signal the owner (SIGTERM, then SIGKILL) and wait'
 complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_subcommand_from help" -f -a "restart" -d 'Stop, then start detached'
 complete -c vissue -n "__fish_vissue_using_subcommand serve; and __fish_seen_subcommand_from help" -f -a "status" -d 'Print a live/pid/socket snapshot. Exit 0 if live, 1 otherwise'
@@ -597,7 +597,7 @@ complete -c vissue -n "__fish_vissue_using_subcommand man" -l root -d 'Tracker r
 complete -c vissue -n "__fish_vissue_using_subcommand man" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand man" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand man" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand man" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand man" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand keys" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand keys" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand keys" -l check -d 'Load the overlay and exit 1 on conflict'
@@ -611,7 +611,7 @@ complete -c vissue -n "__fish_vissue_using_subcommand bottlenecks" -l prefix -d 
 complete -c vissue -n "__fish_vissue_using_subcommand bottlenecks" -l json -d 'Machine-readable JSON report'
 complete -c vissue -n "__fish_vissue_using_subcommand bottlenecks" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand bottlenecks" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand bottlenecks" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand bottlenecks" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand schedule" -s p -l project -d 'Only this project; every visible project when omitted' -r
 complete -c vissue -n "__fish_vissue_using_subcommand schedule" -s w -l workers -d 'Maximum concurrent worker shards per wave' -r
 complete -c vissue -n "__fish_vissue_using_subcommand schedule" -l unscoped -d 'Policy for issues without `:FILES:` or `:TARGET:` scopes' -r -f -a "warn\t''
@@ -624,7 +624,7 @@ complete -c vissue -n "__fish_vissue_using_subcommand schedule" -l no-fence-acti
 complete -c vissue -n "__fish_vissue_using_subcommand schedule" -l json -d 'Machine-readable JSON schedule'
 complete -c vissue -n "__fish_vissue_using_subcommand schedule" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand schedule" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand schedule" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand schedule" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand metrics" -s p -l project -d 'Only this project; every visible project when omitted' -r
 complete -c vissue -n "__fish_vissue_using_subcommand metrics" -l window -d 'Lookback window in days for throughput and completion quantiles' -r
 complete -c vissue -n "__fish_vissue_using_subcommand metrics" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
@@ -632,7 +632,7 @@ complete -c vissue -n "__fish_vissue_using_subcommand metrics" -l prefix -d 'Dir
 complete -c vissue -n "__fish_vissue_using_subcommand metrics" -l json -d 'Machine-readable JSON report'
 complete -c vissue -n "__fish_vissue_using_subcommand metrics" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand metrics" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand metrics" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand metrics" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand query" -s p -l project -d 'Narrow to one project before evaluating' -r
 complete -c vissue -n "__fish_vissue_using_subcommand query" -l limit -d 'Cap the number of matching rows' -r
 complete -c vissue -n "__fish_vissue_using_subcommand query" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
@@ -640,7 +640,7 @@ complete -c vissue -n "__fish_vissue_using_subcommand query" -l prefix -d 'Direc
 complete -c vissue -n "__fish_vissue_using_subcommand query" -l json -d 'Machine-readable JSON array of matching issue rows'
 complete -c vissue -n "__fish_vissue_using_subcommand query" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand query" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand query" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand query" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand init" -s p -l project -d 'Project name inside the tracker (defaults to git repo or directory name)' -r
 complete -c vissue -n "__fish_vissue_using_subcommand init" -l dir -d 'Explicit tracker directory path (defaults to `<repo>/.ljos/tickets`)' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand init" -l recipient -d 'Enroll an `age1...` public recipient (repeatable)' -r
@@ -653,24 +653,24 @@ complete -c vissue -n "__fish_vissue_using_subcommand init" -l force -d 'Overwri
 complete -c vissue -n "__fish_vissue_using_subcommand init" -l json -d 'Machine-readable JSON output'
 complete -c vissue -n "__fish_vissue_using_subcommand init" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand init" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand init" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand init" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand seal" -l scope -d 'Encryption scope name (defaults to `[encryption].default_scope`)' -r
 complete -c vissue -n "__fish_vissue_using_subcommand seal" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand seal" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand seal" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand seal" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand seal" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand seal" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand unseal" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand unseal" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand unseal" -l drop-secrets -d 'Also remove any attached encrypted secrets (by default secrets stay encrypted)'
 complete -c vissue -n "__fish_vissue_using_subcommand unseal" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand unseal" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand unseal" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand unseal" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and not __fish_seen_subcommand_from keygen add list get revoke rekey compact verify help" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and not __fish_seen_subcommand_from keygen add list get revoke rekey compact verify help" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and not __fish_seen_subcommand_from keygen add list get revoke rekey compact verify help" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and not __fish_seen_subcommand_from keygen add list get revoke rekey compact verify help" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand secret; and not __fish_seen_subcommand_from keygen add list get revoke rekey compact verify help" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand secret; and not __fish_seen_subcommand_from keygen add list get revoke rekey compact verify help" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and not __fish_seen_subcommand_from keygen add list get revoke rekey compact verify help" -f -a "keygen" -d 'Generate a local X25519 age identity (mode 0600) and optionally enroll it'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and not __fish_seen_subcommand_from keygen add list get revoke rekey compact verify help" -f -a "add" -d 'Append an immutable encrypted secret chunk to an issue (public-key only)'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and not __fish_seen_subcommand_from keygen add list get revoke rekey compact verify help" -f -a "list" -d 'List secret metadata attached to an issue (never prints secret values)'
@@ -689,7 +689,7 @@ complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_su
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from keygen" -l json -d 'Machine-readable JSON output'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from keygen" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from keygen" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from keygen" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from keygen" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from add" -l value -d 'Inline secret string' -r
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from add" -l file -d 'Read secret bytes from a file (`-` reads stdin)' -r
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from add" -l scope -d 'Encryption scope name (defaults to `[encryption].default_scope`)' -r
@@ -700,28 +700,28 @@ complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_su
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from add" -l json -d 'Machine-readable JSON output'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from add" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from add" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from add" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from add" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from list" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from list" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from list" -l all -d 'Include superseded and revoked historical entries'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from list" -l json -d 'Machine-readable JSON output'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from list" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from list" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from list" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from list" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from get" -l out -d 'Write raw decrypted bytes to a file (mode 0600 on Unix) instead of stdout' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from get" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from get" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from get" -l raw -d 'Emit raw bytes without a trailing newline'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from get" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from get" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from get" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from get" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from revoke" -l reason -d 'Optional revocation reason' -r
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from revoke" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from revoke" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from revoke" -l json -d 'Machine-readable JSON output'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from revoke" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from revoke" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from revoke" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from revoke" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from rekey" -l scope -d 'Target encryption scope (defaults to each issue\'s existing scope)' -r
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from rekey" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from rekey" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
@@ -730,14 +730,14 @@ complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_su
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from rekey" -l json -d 'Machine-readable JSON output'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from rekey" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from rekey" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from rekey" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from rekey" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from compact" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from compact" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from compact" -l drop-revoked -d 'Drop revoked and superseded secret versions during compaction'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from compact" -l json -d 'Machine-readable JSON output'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from compact" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from compact" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from compact" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from compact" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from verify" -s p -l project -d 'Verify every sealed issue in this project' -r
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from verify" -l root -d 'Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory' -r -F
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from verify" -l prefix -d 'Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`' -r
@@ -745,7 +745,7 @@ complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_su
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from verify" -l json -d 'Machine-readable JSON output'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from verify" -l no-route -d 'Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on the process default layout'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from verify" -l in-repo -d 'Prefer the in-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`'
-complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from verify" -s h -l help -d 'Print help'
+complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from verify" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from help" -f -a "keygen" -d 'Generate a local X25519 age identity (mode 0600) and optionally enroll it'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from help" -f -a "add" -d 'Append an immutable encrypted secret chunk to an issue (public-key only)'
 complete -c vissue -n "__fish_vissue_using_subcommand secret; and __fish_seen_subcommand_from help" -f -a "list" -d 'List secret metadata attached to an issue (never prints secret values)'

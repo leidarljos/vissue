@@ -10,7 +10,9 @@ Plain\-text issue tracking over per\-project orgmode files
 .SH OPTIONS
 .TP
 \fB\-\-root\fR \fI<ROOT>\fR
-Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory
+Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory.
+
+A project that a route names stays on the tracker of its route. A command that rewrites whole trackers, such as `normalize` or `migrate\-ledger`, writes to the one named here and to no other.
 .TP
 \fB\-\-prefix\fR \fI<PREFIX>\fR
 Directory under the root holding one subdirectory per project. Falls back to VISSUE_PREFIX, then `prefix` in vissue.toml, then `Software`
@@ -22,7 +24,7 @@ Ignore `$VISSUE_CONFIG` / `~/.config/vissue/config.toml` and keep every verb on 
 Prefer the in\-repo tracker (`.ljos/tickets` or `.vissue`) discovered walking up from the current directory, overriding `VISSUE_ROOT` / `ISSUE_ROOT`
 .TP
 \fB\-h\fR, \fB\-\-help\fR
-Print help
+Print help (see a summary with \*(Aq\-h\*(Aq)
 .TP
 \fB\-V\fR, \fB\-\-version\fR
 Print version

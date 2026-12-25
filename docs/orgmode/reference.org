@@ -81,11 +81,11 @@ not listed, because =--help= does not show it.
 
 | Flag | Meaning |
 |------+---------|
-| =--root= =<ROOT>= | Tracker root. Falls back to =ISSUE_ROOT=, =VISSUE_ROOT=, then the current directory |
+| =--root= =<ROOT>= | Tracker root. Falls back to =ISSUE_ROOT=, =VISSUE_ROOT=, then the current directory. A project that a route names stays on the tracker of its route. A command that rewrites whole trackers, such as =normalize= or =migrate-ledger=, writes to the one named here and to no other. |
 | =--prefix= =<PREFIX>= | Directory under the root holding one subdirectory per project. Falls back to =VISSUE_PREFIX=, then =prefix= in vissue.toml, then =Software= |
 | =--no-route= | Ignore =$VISSUE_CONFIG= / =~/.config/vissue/config.toml= and keep every verb on the process default layout |
 | =--in-repo= | Prefer the in-repo tracker (=.ljos/tickets= or =.vissue=) discovered walking up from the current directory, overriding =VISSUE_ROOT= / =ISSUE_ROOT= |
-| =-h=, =--help= | Print help |
+| =-h=, =--help= | Print help (see a summary with '-h') |
 | =-V=, =--version= | Print version |
 
 ** =create=
