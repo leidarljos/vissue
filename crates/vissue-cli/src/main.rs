@@ -10,7 +10,7 @@
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 
 use vissue_core::config::Layout;
@@ -3026,17 +3026,7 @@ fn run() -> Result<()> {
             }
         }
         Command::Tui { offline, socket } => {
-            if !offline && cfg!(not(unix)) {
-                bail!("vissue tui is Unix-only");
-            }
-            let socket = socket.unwrap_or_else(vissue_control::default_socket_path);
-            let agent = vissue_core::config::identity(&layout);
-            vissue_tui::run(vissue_tui::RunOpts {
-                layout,
-                socket,
-                offline,
-                agent,
-            })?;
+            run_tui(layout, socket, offline)?;
         }
         Command::Hud {
             mode,
@@ -3207,6 +3197,26 @@ fn resolve_hud_bin() -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Open the terminal board, which draws on stdout and so needs it to be a terminal.
+fn run_tui(layout: Layout, socket: Option<PathBuf>, offline: bool) -> Result<()> {
+    if !offline && cfg!(not(unix)) {
+        bail!("vissue tui is Unix-only");
+    }
+    if !std::io::stdout().is_terminal() {
+        bail!(
+            "tui needs a terminal, and stdout is not one; `vissue ready` prints its first pane as text"
+        );
+    }
+    let agent = vissue_core::config::identity(&layout);
+    vissue_tui::run(vissue_tui::RunOpts {
+        layout,
+        socket: socket.unwrap_or_else(vissue_control::default_socket_path),
+        offline,
+        agent,
+    })?;
+    Ok(())
 }
 
 fn exec_hud(opts: ExecHud) -> Result<()> {

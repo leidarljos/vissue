@@ -215,6 +215,14 @@ fn tui_help_names_offline() {
 }
 
 #[test]
+fn tui_without_a_terminal_says_what_it_needs() {
+    let out = vissue(&["tui", "--offline"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("tui needs a terminal"), "{err}");
+}
+
+#[test]
 fn hud_help_names_rofi_and_iced() {
     let out = vissue(&["hud", "--help"]);
     assert!(
