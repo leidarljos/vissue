@@ -2196,26 +2196,32 @@ impl Palette {
     }
 
     fn bind_selectables(&mut self) {
-        self.selectables.retain(|id| {
-            id.starts_with("excerpt-") || id.starts_with("note-") || id.starts_with("clock-")
-        });
-        let Some(detail) = self.detail.as_ref() else {
-            return;
-        };
-        for row in excerpt_form(detail) {
-            self.selectables.bind(row.id, row.value);
+        let mut texts: Vec<(String, String)> = Vec::new();
+        if let Some(detail) = self.detail.as_ref() {
+            texts.extend(
+                excerpt_form(detail)
+                    .into_iter()
+                    .map(|row| (row.id, row.value)),
+            );
+            texts.push(("excerpt-body".to_string(), detail.body.trim().to_string()));
+            for (i, entry) in detail.logbook.iter().enumerate() {
+                if let Some(note) = &entry.note {
+                    texts.push((format!("note-{i}"), note.clone()));
+                }
+                if let Some(raw) = &entry.raw
+                    && entry.to_state.is_none()
+                    && entry.note.is_none()
+                {
+                    texts.push((format!("clock-{i}"), clock_text(raw)));
+                }
+            }
         }
-        self.selectables.bind("excerpt-body", detail.body.trim());
-        for (i, entry) in detail.logbook.iter().enumerate() {
-            if let Some(note) = &entry.note {
-                self.selectables.bind(format!("note-{i}"), note);
-            }
-            if let Some(raw) = &entry.raw
-                && entry.to_state.is_none()
-                && entry.note.is_none()
-            {
-                self.selectables.bind(format!("clock-{i}"), clock_text(raw));
-            }
+        // An id is a place in the pane. What another ticket, or this one before a
+        // new note, had in a place that is empty now must not show there.
+        self.selectables
+            .retain(|id| texts.iter().any(|(kept, _)| kept == id));
+        for (id, text) in texts {
+            self.selectables.bind(id, text);
         }
     }
 

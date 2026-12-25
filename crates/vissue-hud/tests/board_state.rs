@@ -323,6 +323,32 @@ fn a_note_set_directly_is_recorded_against_the_selection() {
     assert!(file.contains("wired directly"), "{file}");
 }
 
+/// The texts of a logbook are kept by their place in it, and the first entry of
+/// one ticket is a note where that of the other is a state change.
+#[test]
+fn a_ticket_shows_no_note_of_the_one_before_it() {
+    let (_dir, layout) = tracker();
+    let mut palette = Palette::open_core(layout.clone(), "state-test".into()).expect("open");
+    palette.show();
+    palette.enter_project("atlas");
+    let [noted, moved] = [0, 1].map(|row| palette.filtered_items()[row].id.clone());
+    ops::note(&layout, &noted, "Ask about the summary").expect("note");
+    ops::update(&layout, &moved, Some("STARTED"), None, None, None).expect("start");
+    palette.handle_key(PaletteKey::Char('R'));
+    palette.set_detail_tab(DetailTab::Notes);
+
+    palette.select_id(&noted);
+    let note = palette.selectable("note-0").expect("the note");
+    assert_eq!(note.text().trim_end(), "Ask about the summary");
+    palette.select_id(&moved);
+    let first = &palette.detail().expect("a ticket").logbook[0];
+    assert_eq!(first.to_state.as_deref(), Some("STARTED"), "{first:?}");
+    assert!(
+        palette.selectable("note-0").is_none(),
+        "the note of the other ticket shows under the state change"
+    );
+}
+
 /// Ready lists a ticket whose blockers are done, so no mark may say that it is
 /// blocked. The names stay in the file.
 #[test]
