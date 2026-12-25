@@ -13,8 +13,8 @@ use crate::error::Error;
 use crate::graph::DependencyGraph;
 use crate::model::{IssueHeading, LogEntry, today_inactive_bracket};
 use crate::store::{
-    IssueDoc, collect_org_ids, collect_org_ids_under, detect_project_from_ctx,
-    detect_project_from_ctx_until, find_by_id, find_org_ids, generate_id, load_all,
+    IssueDoc, collect_issue_ids_under, collect_org_ids_under, detect_project_from_ctx,
+    detect_project_from_ctx_until, existing_ids, find_by_id, generate_id, load_all,
     named_issues_path, resolve_existing_project_case, with_all_issues_locks, with_id_locks,
     with_issues_locks,
 };
@@ -195,40 +195,10 @@ pub fn create(layout: &Layout, project: &str, title: &str, opts: CreateOpts<'_>)
         None
     };
     let path = layout.project_issues_path(&project);
-    let (spec, named) = match IssueDoc::parse_file(&project, &path) {
-        Ok(doc) => (doc.priority_spec(), doc.priorities_are_named()),
-        Err(_) => (crate::org::PrioritySpec::default(), false),
-    };
-    let house_new = !path.exists();
-    let priority = opts.priority.unwrap_or(if named || house_new {
-        spec.default
-    } else {
-        cfg.issues.default_priority
-    });
-    if !spec.contains(priority) {
-        return Err(anyhow!(
-            "invalid priority {priority:?}; file allows [#{}]..[#{}]",
-            spec.highest,
-            spec.lowest
-        )
-        .into());
-    }
 
-    // Parent and body [[id:]] links only need to resolve those candidate ids.
-    // Skip the corpus walk when neither is present, and short-circuit once
-    // every candidate is found.
-    let mut wanted = std::collections::HashSet::new();
-    if let Some(p) = opts.parent {
-        wanted.insert(p.to_string());
-    }
-    if let Some(body) = opts.body {
-        collect_id_link_targets(body, &mut wanted);
-    }
-    let known_ids = if wanted.is_empty() {
-        std::collections::HashSet::new()
-    } else {
-        find_org_ids(layout, &wanted)?
-    };
+    let links = opts.body.into_iter().flat_map(id_links);
+    let wanted = opts.parent.into_iter().chain(links);
+    let known_ids = existing_ids(layout, wanted.map(str::to_string).collect())?;
     if let Some(p) = opts.parent
         && !known_ids.contains(p)
     {
@@ -236,12 +206,13 @@ pub fn create(layout: &Layout, project: &str, title: &str, opts: CreateOpts<'_>)
     }
 
     // The target file and its twins are locked; with_issues_locks dedups paths.
-    // The other files the id walk reads are not.
+    // The other projects, whose ids are taken too, are not.
     let mut lock_paths: Vec<PathBuf> = vec![path.clone()];
     lock_paths.extend(opts.extra_id_paths.iter().cloned());
     let lock_refs: Vec<&Path> = lock_paths.iter().map(PathBuf::as_path).collect();
     with_issues_locks(&lock_refs, || {
         let mut doc = IssueDoc::parse_file(&project, &path)?;
+        let priority = create_priority(&doc, opts.priority, cfg.issues.default_priority)?;
         let mut taken = doc.known_ids();
         taken.extend(opts.extra_ids.iter().cloned());
         for twin in opts.extra_id_paths {
@@ -252,7 +223,7 @@ pub fn create(layout: &Layout, project: &str, title: &str, opts: CreateOpts<'_>)
                 taken.extend(doc.known_ids());
             }
         }
-        taken.extend(ids_taken_anywhere(layout, &project, opts.extra_id_paths)?);
+        taken.extend(ids_taken_anywhere(layout, &project, &opts)?);
         let id = if let Some(want) = opts.id {
             validate_explicit_id(&project, want)?;
             if taken.iter().any(|seen| seen == want) {
@@ -308,6 +279,28 @@ pub fn create(layout: &Layout, project: &str, title: &str, opts: CreateOpts<'_>)
     })
 }
 
+/// The priority of a new heading of `doc`: `asked`, else the default the file
+/// names, else `house`. A file that does not exist yet names one.
+fn create_priority(doc: &IssueDoc, asked: Option<char>, house: char) -> Result<char> {
+    let spec = doc.priority_spec();
+    let priority = asked.unwrap_or_else(|| {
+        if doc.path.exists() {
+            doc.default_create_priority(house)
+        } else {
+            spec.default
+        }
+    });
+    if !spec.contains(priority) {
+        return Err(anyhow!(
+            "invalid priority {priority:?}; file allows [#{}]..[#{}]",
+            spec.highest,
+            spec.lowest
+        )
+        .into());
+    }
+    Ok(priority)
+}
+
 /// Build the initial property drawer and Org heading tags for a newly created
 /// issue heading.
 fn build_create_props_and_tags(
@@ -320,9 +313,9 @@ fn build_create_props_and_tags(
     props.insert("CREATED".into(), today_inactive_bracket());
     if crate::props::get(&props, crate::props::DISCOVERED_FROM).is_none()
         && let Some(body) = opts.body
-        && let Some(origin) = first_existing_id_link(body, known_ids)
+        && let Some(origin) = id_links(body).find(|id| known_ids.contains(*id))
     {
-        crate::props::insert(&mut props, crate::props::DISCOVERED_FROM, origin);
+        crate::props::insert(&mut props, crate::props::DISCOVERED_FROM, origin.into());
     }
     let mut org_tags: Vec<String> = Vec::new();
     if let Some(t) = opts.issue_type {
@@ -388,12 +381,18 @@ fn insert_create_files_and_effort(
     }
 }
 
-/// Every id a new heading must not take beyond its own file: each org id and
-/// sealed id under `layout`, and under the layout of each twin file. A
-/// heading refiled to another project keeps its id, so the target project's
-/// file and its twins alone leave that id looking free.
-fn ids_taken_anywhere(layout: &Layout, project: &str, twins: &[PathBuf]) -> Result<Vec<String>> {
-    let mut ids = collect_org_ids(layout)?;
+/// The ids a new heading must not take beyond its own file, under `layout`
+/// and under the layout of each twin file. A heading refiled to another
+/// project keeps its id, so the target project's file and its twins alone
+/// leave that id looking free.
+///
+/// A minted id only has to differ from the ids issues have. A chosen one may
+/// repeat an id on purpose, so every org file counts for it.
+fn ids_taken_anywhere(
+    layout: &Layout,
+    project: &str,
+    opts: &CreateOpts<'_>,
+) -> Result<BTreeSet<String>> {
     // A twin is `<root>/<prefix>/<project>/issues.org` on its layout, and a
     // nested project such as `Infra/brio` adds one directory per part of its name.
     // `Path::parent` skips a leading `./`, so that part adds none.
@@ -401,18 +400,26 @@ fn ids_taken_anywhere(layout: &Layout, project: &str, twins: &[PathBuf]) -> Resu
         .components()
         .filter(|part| !matches!(part, Component::CurDir))
         .count();
-    for twin in twins {
-        if let Some(dir) = twin.ancestors().nth(depth) {
-            ids.extend(collect_org_ids_under(dir)?);
-        }
+    let twins = opts.extra_id_paths.iter();
+    let mut dirs: BTreeSet<PathBuf> = twins
+        .filter_map(|twin| twin.ancestors().nth(depth).map(Path::to_path_buf))
+        .collect();
+    dirs.insert(layout.projects_dir());
+    let mut ids = BTreeSet::new();
+    for dir in dirs {
+        ids.extend(if opts.id.is_some() {
+            collect_org_ids_under(&dir)?
+        } else {
+            collect_issue_ids_under(&dir, project)?
+        });
     }
-    Ok(ids.into_iter().collect())
+    Ok(ids)
 }
 
 /// [`create`] for a projected board: a `* TODO` heading with its minted id,
 /// type, parent and tags appended to the board's inbox. The id is free in
-/// the mirror, the inbox and every file the id walk reads, and a parent may
-/// be any id the corpus, the mirror or the inbox holds.
+/// the mirror, the inbox and the whole tracker, and a parent may be any id
+/// that the tracker, the mirror or the inbox holds.
 fn create_in_inbox(
     layout: &Layout,
     board: &crate::projection::Board,
@@ -442,9 +449,10 @@ fn create_in_inbox(
             .map(str::to_string)
             .collect();
         taken.extend(opts.extra_ids.iter().cloned());
-        taken.extend(ids_taken_anywhere(layout, project, opts.extra_id_paths)?);
+        taken.extend(ids_taken_anywhere(layout, project, opts)?);
         if let Some(p) = opts.parent
             && !taken.iter().any(|t| t == p)
+            && existing_ids(layout, [p.to_string()].into())?.is_empty()
         {
             return Err(anyhow!("--parent {p} does not refer to any known id").into());
         }
@@ -2878,7 +2886,11 @@ fn push_successor(
             taken.extend(other.known_ids());
         }
     }
-    taken.extend(ids_taken_anywhere(layout, project, extra_id_paths)?);
+    let mint = CreateOpts {
+        extra_id_paths,
+        ..Default::default()
+    };
+    taken.extend(ids_taken_anywhere(layout, project, &mint)?);
     let id = generate_id(project, title, &taken, cfg.issues.id_length)?;
     let mut props = BTreeMap::new();
     props.insert("ID".into(), id.clone());
@@ -2966,45 +2978,14 @@ fn append_reason(h: &mut IssueHeading, text: &str, identity: &str) {
     h.body.push('\n');
 }
 
-/// Collect every `[[id:XXX]]` target id referenced in `body`.
-fn collect_id_link_targets(body: &str, out: &mut std::collections::HashSet<String>) {
-    let mut rest = body;
-    while let Some(start) = rest.find("[[") {
-        let after_start = &rest[start + 2..];
-        let Some(end) = after_start.find("]]") else {
-            break;
-        };
-        let raw = &after_start[..end];
-        let target = raw.split_once("][").map_or(raw, |(target, _)| target);
-        let target = target.trim();
-        if let Some(raw_id) = target.strip_prefix("id:") {
-            let (id, _) = crate::org::split_edge_token(raw_id);
-            if !id.is_empty() {
-                out.insert(id.to_string());
-            }
-        }
-        rest = &after_start[end + 2..];
-    }
-}
-
-/// First `[[id:XXX]]` (optionally `[[id:XXX][label]]`) whose id is in `known`.
-fn first_existing_id_link(body: &str, known: &std::collections::HashSet<String>) -> Option<String> {
-    let mut rest = body;
-    while let Some(start) = rest.find("[[") {
-        let after_start = &rest[start + 2..];
-        let end = after_start.find("]]")?;
-        let raw = &after_start[..end];
-        let target = raw.split_once("][").map_or(raw, |(target, _)| target);
-        let target = target.trim();
-        if let Some(raw_id) = target.strip_prefix("id:") {
-            let (id, _) = crate::org::split_edge_token(raw_id);
-            if known.contains(id) {
-                return Some(id.to_string());
-            }
-        }
-        rest = &after_start[end + 2..];
-    }
-    None
+/// The id of each `[[id:XXX]]` and `[[id:XXX][label]]` in `body`, in order.
+fn id_links(body: &str) -> impl Iterator<Item = &str> {
+    body.split("[[").skip(1).filter_map(|rest| {
+        let (link, _) = rest.split_once("]]")?;
+        let target = link.split_once("][").map_or(link, |(target, _)| target);
+        let (id, _) = crate::org::split_edge_token(target.trim().strip_prefix("id:")?);
+        (!id.is_empty()).then_some(id)
+    })
 }
 
 /// Rewrite project files onto the Org / ELPA / vissue property split.
@@ -4282,6 +4263,39 @@ mod tests {
         };
         let id = create(&layout, "sample", "a new one", quiet).unwrap();
         assert_eq!(id.trim(), "sample-zz");
+    }
+
+    /// A refiled issue in a split project shows its id only as the name of
+    /// its file or of its sealed directory. That name is enough: what the
+    /// file holds is not read.
+    #[test]
+    fn a_mint_skips_ids_that_files_in_another_project_are_named_after() {
+        let _seed = SeedPin::zero();
+        let mint = |held: &dyn Fn(&Path)| {
+            let dir = tempfile::tempdir().unwrap();
+            let layout = fresh_layout(dir.path());
+            write_project(&layout, "gpridge", "#+TITLE: gpridge issues\n");
+            let issues = layout.projects_dir().join("gpridge/issues");
+            fs::create_dir_all(&issues).unwrap();
+            held(&issues);
+            let quiet = CreateOpts {
+                quiet: true,
+                ..Default::default()
+            };
+            let id = create(&layout, "sample", "a new one", quiet).unwrap();
+            id.trim().to_string()
+        };
+        let free = mint(&|_| ());
+        let filed = mint(&|issues| {
+            fs::write(issues.join(format!("{free}.org")), [0xff]).unwrap();
+        });
+        let sealed = mint(&|issues| {
+            let sealed = issues.join(format!("{free}.sealed"));
+            fs::create_dir(&sealed).unwrap();
+            fs::write(sealed.join("x.srec"), "").unwrap();
+        });
+        assert_ne!(filed, free);
+        assert_ne!(sealed, free);
     }
 
     /// The same holds for a project on a twin layout: its twin path names

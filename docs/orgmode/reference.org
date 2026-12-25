@@ -1263,7 +1263,9 @@ file (and its local =#+SETUPFILE:=) has no such line, it uses
 * Properties
 
 =:ID:= is required. =create= mints one unless =--id= keeps a free
-={project}-= suffix of =0-9a-z=. =project= may contain =/= when the
+={project}-= suffix of =0-9a-z=. No issue in any project has the minted
+one, and =--id= also refuses an id that a document has.
+=project= may contain =/= when the
 tracker lives in a nested directory (=Infra/terra-6cx2=). An org-gcal
 =<event>/<calendar>= value is not an issue id; that heading stays Org
 around the issues.

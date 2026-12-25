@@ -555,39 +555,11 @@ pub fn sealed_dir(issues_org: &Path, id: &str) -> PathBuf {
 }
 
 fn sealed_dir_name(id: &str) -> String {
-    let mut name = String::new();
-    for byte in id.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.') {
-            name.push(byte as char);
-        } else {
-            name.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    name.push_str(".sealed");
-    name
+    ledger::encoded(id) + ".sealed"
 }
 
 fn decode_sealed_dir_name(name: &str) -> Option<String> {
-    let stem = name.strip_suffix(".sealed")?;
-    if stem.is_empty() {
-        return None;
-    }
-    let bytes = stem.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
-            if let Ok(val) = u8::from_str_radix(hex, 16) {
-                out.push(val);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8(out).ok()
+    ledger::decoded(name.strip_suffix(".sealed")?)
 }
 
 /// Every issue id that has a non-empty `<project>/issues/<id>.sealed/` directory.

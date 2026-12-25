@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use crate::error::Result;
+use crate::ledger_cache::CachedLoaded;
 use crate::ledger_log::{self, Flaw, LEDGER_MARK, LOG_MARK, Piece, line_at, pieces, split_log};
 use crate::model::{IssueHeading, LogEntry, parse_log_line};
 use crate::store::IssueDoc;
@@ -317,12 +318,7 @@ fn write_proof(dir: &Path, name: &str, text: &str) -> Result<()> {
 ///
 /// Returns an error if a ledger file cannot be read or a record does not parse.
 pub fn load(project: &str, path: &Path) -> Result<IssueDoc> {
-    let dir = issues_dir(path);
-    let loaded = if dir.is_dir() {
-        crate::ledger_cache::read_dir_cached(&dir, |file| read_file_for_cache(path, file))?
-    } else {
-        Vec::new()
-    };
+    let loaded = fold_all(path)?;
     let preamble = loaded
         .iter()
         .find_map(|item| item.preamble.clone())
@@ -581,54 +577,53 @@ pub(crate) fn commit_sealed_tickets(
 
 /// Append the difference between the on-disk ledger and `doc`.
 ///
-/// Creates a header file for an id the ledger does not have. Does not open
-/// `issues.org` for writing.
+/// Creates a header file for an id the ledger does not have. Opens no file
+/// of an issue that `doc` leaves as it is, and does not open `issues.org`
+/// for writing.
 ///
 /// # Errors
 ///
 /// Returns an error if the ledger cannot be read or a record cannot be appended.
 pub fn commit(doc: &IssueDoc) -> Result<()> {
-    let disk = read_dir(&doc.path)?;
-    let mut by_id: BTreeMap<String, Loaded> = BTreeMap::new();
+    let mut by_id: BTreeMap<String, CachedLoaded> = BTreeMap::new();
     let mut plaintext_ids: BTreeSet<String> = BTreeSet::new();
-    for item in disk {
+    for item in fold_all(&doc.path)? {
         let id = item.heading.id.clone();
         plaintext_ids.insert(id.clone());
         if by_id.insert(id.clone(), item).is_some() {
             return Err(anyhow!("duplicate ledger file for {id}").into());
         }
     }
+    let mut kept: BTreeSet<&str> = BTreeSet::new();
     for heading in &doc.headings {
+        kept.insert(&heading.id);
         if doc.sealed_ids.contains(&heading.id) {
             continue;
         }
         plaintext_ids.insert(heading.id.clone());
-        match by_id.get(&heading.id) {
-            None => write_header(doc, heading)?,
-            Some(existing) if existing.tombstoned => {
-                let mut buf = Vec::new();
-                push_op(&mut buf, "replace", &heading.render());
-                existing.append(&doc.preamble, &buf)?;
-            }
-            Some(existing) => {
-                let mut buf = Vec::new();
-                push_diff(&mut buf, &existing.heading, heading);
-                if !buf.is_empty() {
-                    existing.append(&doc.preamble, &buf)?;
-                }
-            }
+        let mut records = Vec::new();
+        let Some(existing) = by_id.get(&heading.id) else {
+            write_header(doc, heading)?;
+            continue;
+        };
+        if existing.tombstoned {
+            push_op(&mut records, "replace", &heading.render());
+        } else {
+            push_diff(&mut records, &existing.heading, heading);
+        }
+        if !records.is_empty() {
+            let source = read_source(&existing.file)?;
+            append(&existing.file, &source, &doc.preamble, &records)?;
         }
     }
     for (id, existing) in &by_id {
-        if existing.tombstoned {
+        if existing.tombstoned || kept.contains(id.as_str()) {
             continue;
         }
-        if doc.headings.iter().any(|heading| heading.id == *id) {
-            continue;
-        }
-        let mut buf = Vec::new();
-        push_op(&mut buf, "tombstone", "");
-        existing.append(&doc.preamble, &buf)?;
+        let mut records = Vec::new();
+        push_op(&mut records, "tombstone", "");
+        let source = read_source(&existing.file)?;
+        append(&existing.file, &source, &doc.preamble, &records)?;
     }
     commit_sealed_tickets(doc, &plaintext_ids)?;
     Ok(())
@@ -725,28 +720,25 @@ struct Loaded {
     tombstoned: bool,
 }
 
-impl Loaded {
-    /// Add `records` to the file.
-    ///
-    /// The file grows and keeps what it has. A file without a ledger head was
-    /// started by a person or another program: it is written again with the
-    /// head in place, so that every reader finds the log.
-    fn append(&self, preamble: &str, records: &[u8]) -> Result<()> {
-        let Some(mut text) = ledger_log::headed(&self.source, preamble) else {
-            // A last line without its line break would swallow the first
-            // record.
-            return if self.source.ends_with('\n') {
-                append_record(&self.file, records)
-            } else {
-                append_record(&self.file, &[b"\n".as_slice(), records].concat())
-            };
+/// Add `records` to `file`, whose text is `source`.
+///
+/// The file grows and keeps what it has. A file without a ledger head was
+/// started by a person or another program: it is written again with the head
+/// in place, so that every reader finds the log.
+fn append(file: &Path, source: &str, preamble: &str, records: &[u8]) -> Result<()> {
+    let Some(mut text) = ledger_log::headed(source, preamble) else {
+        // A last line without its line break would swallow the first record.
+        return if source.ends_with('\n') {
+            append_record(file, records)
+        } else {
+            append_record(file, &[b"\n".as_slice(), records].concat())
         };
-        if !text.ends_with('\n') {
-            text.push('\n');
-        }
-        text.push_str(std::str::from_utf8(records).map_err(|err| anyhow!("ledger record: {err}"))?);
-        crate::store::replace_file_atomically(&self.file, &text)
+    };
+    if !text.ends_with('\n') {
+        text.push('\n');
     }
+    text.push_str(std::str::from_utf8(records).map_err(|err| anyhow!("ledger record: {err}"))?);
+    crate::store::replace_file_atomically(file, &text)
 }
 
 /// One run of `migrate-ledger` over the boards it was given.
@@ -965,7 +957,7 @@ impl<'a> CatchUp<'a> {
             write_header(board, heading)?;
         }
         for (existing, records) in &self.updates {
-            existing.append(&board.preamble, records)?;
+            append(&existing.file, &existing.source, &board.preamble, records)?;
         }
         Ok(())
     }
@@ -1250,6 +1242,24 @@ fn issue_files(issues_org: &Path) -> Result<Vec<PathBuf>> {
         }
     }
     Ok(files)
+}
+
+/// The ids that the per-issue files of a project are named after.
+pub(crate) fn file_ids(issues_org: &Path) -> Result<Vec<String>> {
+    Ok(issue_files(issues_org)?
+        .iter()
+        .filter_map(|file| decoded(file.file_stem()?.to_str()?))
+        .collect())
+}
+
+/// Every per-issue file of a project, folded. A file that has not changed
+/// since it was last folded is not opened.
+fn fold_all(issues_org: &Path) -> Result<Vec<CachedLoaded>> {
+    let dir = issues_dir(issues_org);
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    crate::ledger_cache::read_dir_cached(&dir, |file| read_file_for_cache(issues_org, file))
 }
 
 fn read_dir(issues_org: &Path) -> Result<Vec<Loaded>> {
@@ -1756,6 +1766,12 @@ fn short_ledger_file(issues_org: &Path, id: &str) -> Option<PathBuf> {
 }
 
 fn file_name(id: &str) -> String {
+    encoded(id) + ".org"
+}
+
+/// `id` as part of a file name: a byte that is no letter, digit, `-`, `_` or
+/// `.` is written `%XX`.
+pub(crate) fn encoded(id: &str) -> String {
     let mut name = String::new();
     for byte in id.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.') {
@@ -1764,8 +1780,30 @@ fn file_name(id: &str) -> String {
             name.push_str(&format!("%{byte:02X}"));
         }
     }
-    name.push_str(".org");
     name
+}
+
+/// The id that [`encoded`] wrote as `name`.
+pub(crate) fn decoded(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return None;
+    }
+    let bytes = name.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            if let Ok(val) = u8::from_str_radix(hex, 16) {
+                out.push(val);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).ok()
 }
 
 #[cfg(test)]
