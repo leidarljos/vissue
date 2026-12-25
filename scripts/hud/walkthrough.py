@@ -367,21 +367,23 @@ class Board:
     def settle(self):
         """Wait until nothing new appears.
 
-        Returns when the last new picture came, and the pictures shown since: one,
-        or two when a caret blinks.
+        Returns when the picture that stays came, and that picture. When a caret
+        blinks there are two that stay, and the one with the caret is the first: a
+        field that opens shows it at once.
         """
-        known, since, changed = [self.look()], [], time.perf_counter()
-        deadline = changed + PATIENCE_S
-        while time.perf_counter() - changed < STILL_S:
+        came = time.perf_counter()
+        known, since, deadline = [(came, self.look())], [], came + PATIENCE_S
+        while time.perf_counter() - known[-1][0] < STILL_S:
             picture = self.look()
-            if picture not in known:
-                known, since, changed = [picture, known[0]], [], time.perf_counter()
+            if all(picture != old for _, old in known):
+                known, since = [known[-1], (time.perf_counter(), picture)], []
             if picture not in since:
                 since.append(picture)
-            if changed > deadline:
+            if known[-1][0] > deadline:
                 raise Unmet(f"the picture still changes after {PATIENCE_S:.0f} s")
             time.sleep(0.01)
-        return changed, since
+        stay = [(came, picture) for came, picture in known if picture in since]
+        return stay[0][0], [picture for _, picture in stay]
 
     def new_window(self):
         """Whether another window of the board is painted. If so, it takes the keyboard."""
@@ -426,7 +428,7 @@ class Board:
         else:
             first = self.wait(started, lambda: self.look() not in before, "the picture did not change")
         changed, shown = self.settle()
-        if step.ends == "picture" and shown[0] in before:
+        if step.ends == "picture" and all(picture in before for picture in shown):
             raise Unmet("the picture changed and went back")
         if empty(shown[0]):
             raise Unmet("the picture is empty")
