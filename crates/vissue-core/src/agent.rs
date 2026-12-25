@@ -10,8 +10,8 @@ use crate::config::Layout;
 use crate::error::Error;
 use crate::ops;
 use crate::report;
-use crate::store::{list_projects, load_all};
-use crate::views::ListQuery;
+use crate::store::list_projects;
+use crate::views::{IssueRec, ListQuery};
 
 /// Issue rows as JSON, filtered the same way [`report::list`] filters them.
 ///
@@ -58,7 +58,7 @@ pub fn issues_rows(
 ///
 /// Does not fail for a parsed corpus.
 pub fn issues_rows_in(
-    recs: &[crate::views::IssueRec],
+    recs: &[IssueRec],
     project_filter: Option<&str>,
     state_filter: Option<&str>,
     ready_only: bool,
@@ -147,7 +147,16 @@ pub fn body_excerpt_with(layout: &Layout, id: &str, limits: ExcerptLimits) -> Re
 /// be read. Credential-shaped text is returned as stored; a `[warn]` line
 /// is written to stderr.
 pub fn org_text(layout: &Layout, id: &str) -> Result<String> {
-    let recs = load_recs(layout)?;
+    org_text_in(&load_recs(layout)?, id)
+}
+
+/// [`org_text`] over a corpus the caller already holds.
+///
+/// # Errors
+///
+/// Returns an error if `id` is not in `recs`, or the heading's file cannot be
+/// read.
+pub fn org_text_in(recs: &[IssueRec], id: &str) -> Result<String> {
     let rec = recs
         .iter()
         .find(|r| r.heading.id == id)
@@ -177,6 +186,15 @@ pub fn waiting_on(layout: &Layout, id: &str) -> Result<String> {
 ///
 /// Returns an error if the corpus or configuration cannot be read.
 pub fn hygiene(layout: &Layout, stale_days: Option<i64>) -> Result<String> {
+    hygiene_in(layout, &load_recs(layout)?, stale_days)
+}
+
+/// [`hygiene`] over a corpus the caller already holds.
+///
+/// # Errors
+///
+/// Returns an error if the configuration or a project file cannot be read.
+pub fn hygiene_in(layout: &Layout, recs: &[IssueRec], stale_days: Option<i64>) -> Result<String> {
     let mut out = String::new();
     writeln!(out, "=== vissue hygiene ===")?;
     writeln!(
@@ -186,16 +204,13 @@ pub fn hygiene(layout: &Layout, stale_days: Option<i64>) -> Result<String> {
 
     // Compare ids, not rendered rows: `id_length` is configurable, so one id
     // can be a prefix of another and a row match would pair the wrong issues.
-    let ready_ids: std::collections::HashSet<String> = issues_json(layout, None, None, true)?
-        .as_array()
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|row| row["id"].as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
+    let ready_ids: std::collections::HashSet<String> = issues_rows_in(recs, None, None, true)?
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
     let mut started_not_ready = 0usize;
-    for (project, h) in load_all(layout)? {
+    for rec in recs {
+        let (project, h) = (&rec.project, &rec.heading);
         if h.state != "STARTED" || ready_ids.contains(&h.id) {
             continue;
         }
@@ -207,14 +222,8 @@ pub fn hygiene(layout: &Layout, stale_days: Option<i64>) -> Result<String> {
         )?;
     }
 
-    let threshold = match stale_days {
-        Some(d) => d,
-        None => {
-            crate::config::VissueConfig::load(layout)?
-                .issues
-                .stale_claim_days
-        }
-    };
+    let config = crate::config::VissueConfig::load(layout)?.issues;
+    let threshold = stale_days.unwrap_or(config.stale_claim_days);
     let today = chrono::Local::now().date_naive();
     let mut stale_claims = 0usize;
     let mut unclaimed_started = 0usize;
@@ -224,7 +233,8 @@ pub fn hygiene(layout: &Layout, stale_days: Option<i64>) -> Result<String> {
     }
     let mut holders: std::collections::BTreeMap<String, HolderRow> =
         std::collections::BTreeMap::new();
-    for (project, h) in load_all(layout)? {
+    for rec in recs {
+        let (project, h) = (&rec.project, &rec.heading);
         if h.state == "STARTED" && h.claimed_by().is_none() {
             unclaimed_started += 1;
             writeln!(out, "[warn] STARTED with no claimant: {} ({project})", h.id)?;
@@ -291,11 +301,9 @@ pub fn hygiene(layout: &Layout, stale_days: Option<i64>) -> Result<String> {
     // Only where the tracker says the handoff matters. Elsewhere it would
     // report every answered question and closed review as a hole.
     let mut closed_without_a_product = 0usize;
-    if crate::config::VissueConfig::load(layout)?
-        .issues
-        .expect_deeds
-    {
-        for (project, h) in load_all(layout)? {
+    if config.expect_deeds {
+        for rec in recs {
+            let (project, h) = (&rec.project, &rec.heading);
             if h.state != "DONE" || !h.deeds().is_empty() {
                 continue;
             }
@@ -308,7 +316,7 @@ pub fn hygiene(layout: &Layout, stale_days: Option<i64>) -> Result<String> {
         }
     }
 
-    let check = report::check(layout)?;
+    let check = report::check_in(layout, recs)?;
     if check.errors == 0 {
         writeln!(out, "[ok] check passed")?;
     } else {

@@ -1426,10 +1426,13 @@ fn entry_is_dir(entry: &fs::DirEntry, path: &Path) -> bool {
 ///
 /// Returns an error if the projects directory exists but cannot be read.
 pub fn list_projects(layout: &Layout) -> Result<Vec<String>> {
+    list_projects_in(&layout.projects_dir())
+}
+
+fn list_projects_in(dir: &Path) -> Result<Vec<String>> {
     use rayon::prelude::*;
 
-    let dir = layout.projects_dir();
-    let read = match fs::read_dir(&dir) {
+    let read = match fs::read_dir(dir) {
         Ok(read) => read,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => return Err(anyhow!("read dir {}: {err}", dir.display()).into()),
@@ -2011,11 +2014,7 @@ fn collect_org_paths(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn read_org_ids_from_path(path: &Path, acc: &mut std::collections::HashSet<String>) -> Result<()> {
-    let content = match fs::read_to_string(path) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        read => read.with_context(|| format!("read {}", path.display()))?,
-    };
-    for id in org_ids(&content) {
+    for id in org_ids(&read_if_there(path)?) {
         if !crate::org::is_gcal_event_id(id) {
             acc.insert(id.to_string());
         }
@@ -2055,10 +2054,7 @@ pub fn find_org_ids(
         if all_found.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let content = match fs::read_to_string(&path) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            read => read.with_context(|| format!("read {}", path.display()))?,
-        };
+        let content = read_if_there(&path)?;
         let mut local_hits = Vec::new();
         for id in org_ids(&content) {
             if !crate::org::is_gcal_event_id(id) && wanted.contains(id) {
@@ -2088,6 +2084,38 @@ pub fn find_org_ids(
             }
         }
     }
+    Ok(found)
+}
+
+/// The ids among `wanted` that something under the layout prefix has.
+///
+/// An issue is found by the name of its file or sealed directory. Any other
+/// id, such as one a design document has, takes [`find_org_ids`].
+///
+/// # Errors
+///
+/// Returns an error if the projects cannot be listed, or an org file under
+/// the prefix cannot be read.
+pub fn existing_ids(
+    layout: &Layout,
+    wanted: std::collections::HashSet<String>,
+) -> Result<std::collections::HashSet<String>> {
+    if wanted.is_empty() {
+        return Ok(wanted);
+    }
+    let boards: Vec<PathBuf> = list_projects(layout)?
+        .iter()
+        .map(|project| layout.project_issues_path(project))
+        .collect();
+    let is_issue = |id: &String| {
+        boards.iter().any(|board| {
+            matches!(crate::ledger::load_one(board, id), Ok(Some(_)))
+                || crate::sealed::count_srec_files(board, id) > 0
+        })
+    };
+    let (mut found, elsewhere): (std::collections::HashSet<_>, _) =
+        wanted.into_iter().partition(is_issue);
+    found.extend(find_org_ids(layout, &elsewhere)?);
     Ok(found)
 }
 
@@ -2168,6 +2196,45 @@ pub fn collect_org_ids_under(dir: &Path) -> Result<std::collections::HashSet<Str
     });
     ids.extend(crate::sealed::list_sealed_ids_under(dir)?);
     Ok(ids)
+}
+
+/// Every id of `project` that an issue under `dir` has, in whatever project
+/// the issue sits: a refiled issue keeps its id. A per-issue file and a
+/// sealed directory are named after the id, so only the boards are read.
+///
+/// # Errors
+///
+/// Returns an error if a directory or a board cannot be read.
+pub fn collect_issue_ids_under(
+    dir: &Path,
+    project: &str,
+) -> Result<std::collections::HashSet<String>> {
+    use rayon::prelude::*;
+
+    let prefix = format!("{project}-");
+    let by_project = list_projects_in(dir)?
+        .into_par_iter()
+        .map(|name| {
+            let board = dir.join(name).join("issues.org");
+            let mut ids = crate::ledger::file_ids(&board)?;
+            ids.extend(crate::sealed::list_sealed_ids(&board)?);
+            let text = read_if_there(&board)?;
+            if text.contains(&prefix) {
+                ids.extend(org_ids(&text).map(str::to_string));
+            }
+            ids.retain(|id| id.starts_with(&prefix));
+            Ok(ids)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(by_project.into_iter().flatten().collect())
+}
+
+/// The text of an org file, empty for one that is gone by now.
+fn read_if_there(path: &Path) -> Result<String> {
+    match fs::read_to_string(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        read => Ok(read.with_context(|| format!("read {}", path.display()))?),
+    }
 }
 
 #[cfg(test)]

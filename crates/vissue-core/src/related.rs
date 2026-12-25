@@ -6,10 +6,10 @@ use crate::error::Result;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 
+use crate::catalog::load_recs;
 use crate::config::Layout;
 use crate::error::Error;
 use crate::model::IssueHeading;
-use crate::store::load_all;
 use crate::views::{IssueRec, RelatedHit};
 
 const STOP_WORDS: &[&str] = &[
@@ -207,20 +207,26 @@ pub fn related(
     limit: usize,
     format: &str,
 ) -> Result<String> {
+    related_in(&load_recs(layout)?, id, depth, limit, format)
+}
+
+/// [`related`] over a corpus the caller already holds.
+///
+/// # Errors
+///
+/// Returns an error if `format` is not `text` or `org`, or `id` is not in
+/// `recs`.
+pub fn related_in(
+    recs: &[IssueRec],
+    id: &str,
+    depth: usize,
+    limit: usize,
+    format: &str,
+) -> Result<String> {
     if !matches!(format, "text" | "org") {
         return Err(anyhow!("related format must be text or org, got {format:?}").into());
     }
-    let loaded = load_all(layout)?;
-    let recs: Vec<IssueRec> = loaded
-        .into_iter()
-        .map(|(project, heading)| IssueRec {
-            project,
-            heading,
-            path: std::path::PathBuf::new(),
-            tag_settings: crate::org::TagSettings::default(),
-        })
-        .collect();
-    let hits = related_hits_from(&recs, id, depth, limit)?;
+    let hits = related_hits_from(recs, id, depth, limit)?;
     let mut out = String::new();
     for hit in hits {
         if format == "org" {

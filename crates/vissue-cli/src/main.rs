@@ -493,10 +493,15 @@ enum Command {
     /// Split each `issues.org` into one append-only file per issue.
     ///
     /// After this, a note or a field change appends to `PROJECT/issues/ID.org`
-    /// and `issues.org` is not written. `--dry-run` reports the split and
+    /// and `issues.org` is not written. Run it again when an older vissue has
+    /// written to `issues.org` since: it copies what is new there, and names
+    /// an issue that changed on both sides. `--dry-run` reports the split and
     /// writes nothing. `--freeze-shows` holds every project lock, writes
     /// both show dumps, and then performs the split.
     MigrateLedger {
+        /// Only this project; every project when omitted
+        #[arg(short = 'p', short_alias = 'P', long, conflicts_with = "freeze_shows")]
+        project: Option<String>,
         /// Report the split and do not write.
         #[arg(long)]
         dry_run: bool,
@@ -746,6 +751,10 @@ enum Command {
     /// Validate the corpus. Exits non-zero on any error.
     Check,
     /// Rewrite files onto the Org / ELPA / vissue property split.
+    ///
+    /// In a project split by `migrate-ledger` it also writes a missing ledger
+    /// head, a count that does not give the length of its record, and a
+    /// missing line break at the end of a file.
     Normalize {
         /// Only this project; every project when omitted
         #[arg(short = 'p', short_alias = 'P', long)]
@@ -2664,20 +2673,18 @@ fn run() -> Result<()> {
             emit!("{}", ops::append_body(&found, &id, &body)?)
         }
         Command::MigrateLedger {
+            project,
             dry_run,
             freeze_shows,
-        } => {
-            if let Some(dir) = freeze_shows {
-                let layouts = router.unique_layouts();
-                emit!("{}", vissue_core::ledger::migrate_frozen(&layouts, &dir)?);
-            } else {
-                let mut out = String::new();
-                for one in router.unique_layouts() {
-                    out.push_str(&vissue_core::ledger::migrate(one, dry_run)?);
-                }
-                emit!("{out}");
-            }
-        }
+        } => emit!(
+            "{}",
+            migrate_routed(
+                &router,
+                project.as_deref(),
+                dry_run,
+                freeze_shows.as_deref()
+            )?
+        ),
         Command::Note { id, text } => {
             let found = layout_for_id(&router, &id)?;
             emit!("{}", ops::note(&found, &id, &text.join(" "))?)
@@ -3949,6 +3956,33 @@ fn normalize_routed(router: &Router, project: Option<&str>, dry_run: bool) -> Re
         for layout in router.unique_layouts() {
             out.push_str(&ops::normalize(layout, None, dry_run)?);
         }
+    }
+    Ok(out)
+}
+
+/// `migrate-ledger` over one project, or over every tracker the routes name.
+fn migrate_routed(
+    router: &Router,
+    project: Option<&str>,
+    dry_run: bool,
+    freeze_shows: Option<&std::path::Path>,
+) -> Result<String> {
+    use vissue_core::ledger;
+
+    if let Some(dir) = freeze_shows {
+        return Ok(ledger::migrate_frozen(&router.unique_layouts(), dir)?);
+    }
+    if let Some(name) = project {
+        let pref = router.route(name);
+        return Ok(ledger::migrate_projects(
+            &pref.layout,
+            Some(&pref.dir),
+            dry_run,
+        )?);
+    }
+    let mut out = String::new();
+    for layout in router.unique_layouts() {
+        out.push_str(&ledger::migrate(layout, dry_run)?);
     }
     Ok(out)
 }

@@ -10,6 +10,7 @@
 
 use rmcp::ServiceExt;
 
+mod calls;
 mod prompts;
 mod server;
 mod tools;
@@ -28,6 +29,10 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let server = server::VissueServer::from_env()?;
+    if let Some(quiet) = calls::quiet_window() {
+        let server = server.clone();
+        tokio::spawn(async move { server.release_when_quiet(quiet).await });
+    }
     let service = server.serve(rmcp::transport::io::stdio()).await?;
     service.waiting().await?;
     Ok(())

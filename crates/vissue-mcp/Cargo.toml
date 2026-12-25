@@ -35,10 +35,14 @@ rmcp = { version = "3.2", features = ["server", "transport-io", "transport-async
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std", "signal"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std", "signal", "sync", "time"] }
 vissue-core = { workspace = true, features = ["schema"] }
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 serde = { workspace = true }
 serde_json.workspace = true
 tempfile.workspace = true
+tokio = { version = "1", features = ["test-util"] }

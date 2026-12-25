@@ -314,6 +314,15 @@ $ vissue check
 $ vissue hygiene --stale-days 3
 #+end_src
 
+=check= also names a per-issue file that lost its form, after an edit by hand
+for example. =normalize= repairs the project, and =--dry-run= shows what it
+would write.
+
+#+begin_src console
+$ vissue normalize --project atlas --dry-run
+$ vissue normalize --project atlas
+#+end_src
+
 * Tell whether a copy of the backlog is current
 
 =digest= hashes the corpus, combined and per project, so a consumer can

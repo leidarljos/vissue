@@ -1,0 +1,2 @@
+`vissue create`, `vissue q` and `vissue reject --project` find the ids that are taken by the names of the per-issue files, the sealed directories and the headings of the boards. They read every org file under the tracker before, documents included, and in a tracker with 31,000 of them one create took seconds of processor time. An id chosen with `--id` is still looked for in every org file.
+A write to a split project opens the file of the issue it changes and no other.

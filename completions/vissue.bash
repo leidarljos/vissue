@@ -2726,12 +2726,20 @@ _vissue() {
             return 0
             ;;
         vissue__subcmd__migrate__subcmd__ledger)
-            opts="-h --dry-run --freeze-shows --root --prefix --no-route --in-repo --help"
+            opts="-p -h --project --dry-run --freeze-shows --root --prefix --no-route --in-repo --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --project)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -p)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --freeze-shows)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
