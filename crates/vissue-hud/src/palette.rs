@@ -2470,7 +2470,27 @@ impl Palette {
         };
     }
 
+    /// Count every pane, not the open one alone: a chip shows its number
+    /// before its pane is opened, and after a change made in another pane.
     fn refresh_chip_counts(&mut self, project: Option<&str>) {
+        if !self.browsing() {
+            if self.filter != BoardFilter::Ready
+                && let Ok(page) = self.backend.ready(project)
+                && !page.unchanged
+            {
+                self.ready_count = page.issues.len();
+            }
+            let one_row = ListQuery {
+                project: project.map(str::to_string),
+                limit: Some(1),
+                ..ListQuery::default()
+            };
+            if let Ok(page) = self.backend.list(one_row)
+                && !page.unchanged
+            {
+                self.list_count = page.matched as usize;
+            }
+        }
         if let Ok(rows) = self.backend.claims(None, project) {
             self.claims_count = rows.len();
         }
@@ -2501,7 +2521,6 @@ impl Palette {
             && !page.unchanged
         {
             self.items = page.issues.into_iter().map(HudItem::from_list).collect();
-            self.list_count = self.items.len();
         }
     }
 

@@ -582,6 +582,31 @@ fn the_counts_follow_what_the_panes_hold() {
 }
 
 #[test]
+fn a_chip_counts_its_pane_before_the_pane_is_opened() {
+    let (_dir, mut palette) = open();
+    assert_eq!(palette.filter(), BoardFilter::Ready);
+    assert_eq!(palette.count(BoardFilter::List), 3);
+
+    press(&mut palette, "2");
+    palette.enter_project("beacon");
+    assert_eq!(
+        palette.count(BoardFilter::List),
+        1,
+        "the count of the project that was open before"
+    );
+}
+
+#[test]
+fn the_ready_chip_follows_a_ticket_closed_in_the_list() {
+    let (_dir, mut palette) = open();
+    let ready = palette.count(BoardFilter::Ready);
+    press(&mut palette, "2");
+    palette.handle_key(PaletteKey::Space);
+    assert_eq!(palette.count(BoardFilter::Ready), ready - 1);
+    assert_eq!(palette.count(BoardFilter::List), 3, "a closed row stays");
+}
+
+#[test]
 fn the_status_line_names_the_agent_and_the_pane() {
     let (_dir, palette) = open();
     let line = palette.status_line();

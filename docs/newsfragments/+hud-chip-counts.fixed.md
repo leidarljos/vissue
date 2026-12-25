@@ -1,0 +1,1 @@
+The chips of the desktop board count every pane of the open project. The List chip had no number until the pane was opened, then kept the number of the project that was open before, and stopped at 200. The Ready chip follows a ticket closed in another pane.

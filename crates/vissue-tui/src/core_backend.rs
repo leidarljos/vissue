@@ -94,8 +94,16 @@ impl BoardBackend for CoreBackend {
 
     fn list(&self, q: ListQuery) -> Result<ListPage, Error> {
         self.with_service(|svc| {
-            let issues = svc.issues_rows(q)?;
-            let matched = issues.len() as u64;
+            // `matched` counts the rows before the page is cut out of them, as
+            // serve does.
+            let (offset, limit) = (q.offset.unwrap_or(0), q.limit.unwrap_or(usize::MAX));
+            let rows = svc.issues_rows(ListQuery {
+                offset: None,
+                limit: None,
+                ..q
+            })?;
+            let matched = rows.len() as u64;
+            let issues = rows.into_iter().skip(offset).take(limit).collect();
             Ok(ListPage {
                 issues,
                 total: matched,
@@ -276,6 +284,28 @@ mod tests {
         );
         assert_eq!(backend.open("atlas-2c3d").unwrap().id, "atlas-2c3d");
         assert!(backend.get("missing").is_err());
+    }
+
+    #[test]
+    fn a_page_counts_the_rows_it_leaves_out() {
+        let backend = CoreBackend::open(fixture(), "snap").unwrap();
+        let atlas = |offset, limit| {
+            let q = ListQuery {
+                project: Some("atlas".into()),
+                offset,
+                limit,
+                ..ListQuery::default()
+            };
+            backend.list(q).unwrap()
+        };
+        let all = atlas(None, None);
+        assert_eq!((all.issues.len(), all.matched), (4, 4));
+        let page = atlas(Some(1), Some(2));
+        assert_eq!(page.issues, all.issues[1..3]);
+        assert_eq!(page.matched, 4);
+        let past_the_end = atlas(Some(9), Some(2));
+        assert!(past_the_end.issues.is_empty());
+        assert_eq!(past_the_end.matched, 4);
     }
 
     #[test]
