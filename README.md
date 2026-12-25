@@ -11,45 +11,26 @@
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![docs](https://img.shields.io/badge/docs-vissue.rgoswami.me-teal.svg)](https://vissue.rgoswami.me)
 
-An issue tracker that is a directory of Org files. One file per project
-holds the issues as headings; `:PARENT:` groups them under a plan,
-`:BLOCKED_BY:` orders them, `ready` is the frontier any agent can pick
-up, `claim` is the lock so two agents do not take the same one, `recall`
-is what an issue stands on, `:DEEDS:` names what its work produced, and
-`consensus` weighs the ballots several agents cast on it. There is no
-second store: the files diff, merge and grep with the repository they
-live in, Emacs reads them with nothing installed, and a CLI and a Model
-Context Protocol server share one library. Agents write through those
-two surfaces, never by editing an `issues.org`.
+**What does this issue stand on, and who agrees?** vissue is an issue tracker
+that is a directory of Org files: one file per project, one heading per issue.
+The files diff, merge and grep with the repository they live in, and Emacs
+reads them with nothing installed. A command line and a Model Context Protocol
+server share one library, and there is no second store.
 
 ## Install
 
 ```console
-$ cargo binstall vissue-cli
+$ cargo binstall vissue-cli   # the `vissue` command
 $ cargo binstall vissue-mcp   # the MCP server, same version
 $ cargo binstall vissue-hud   # summonable overlay, optional
 ```
 
-`cargo binstall vissue-cli` installs the `vissue` binary.
-The three packages share one archive named `vissue-v<version>-<target>.tar.gz`.
-A `.sha256` file sits beside that archive.
-The files are on the [releases page](https://github.com/leidarljos/vissue/releases).
-Apple targets are aarch64-apple-darwin and x86_64-apple-darwin.
-Linux targets are aarch64-unknown-linux-gnu and x86_64-unknown-linux-gnu.
-`cargo install` takes the same names and builds from source.
-`vissue completions zsh` and `vissue man` come out of the binary.
+`cargo install --locked` takes the same names and builds from source. In a
+checkout, `cargo install --locked --path crates/vissue-cli` installs that tree.
+The [releases page](https://github.com/leidarljos/vissue/releases) has an
+archive for each Linux and macOS target, with its `.sha256` file.
 
-From a source checkout, install the CLI directly:
-
-```console
-$ cargo install --locked --path crates/vissue-cli
-```
-
-The leidarljos marketplace in
-[leidarljos/ljos](https://github.com/leidarljos/ljos) installs this MCP
-server as `vissue@leidarljos`. `vissue-mcp` stays on `PATH`.
-
-## A minute of it
+## First minute
 
 ```console
 $ mkdir -p /tmp/vissue-demo && cd /tmp/vissue-demo
@@ -73,18 +54,24 @@ $ vissue ready
 parser-k29f            TODO      [#C]  Reject a manifest with no header
 ```
 
-The files land under `<root>/Software/<project>/issues.org`; the prefix
-is configurable and `<root>` comes from `--root`, `VISSUE_ROOT`, or a
-user-level route table that sends named projects to other checkouts.
-A write names the generation it read:
-`generation=$(vissue gen)` followed by
-`vissue update parser-3xq7 --state DONE --if-gen "$generation"`.
-`vissue events` is the log of writes.
-Agents never `Write` or `StrReplace` an `issues.org`.
+`ready` lists what can be picked up now. The
+[tutorial](https://vissue.rgoswami.me/getting-started) goes on to work an issue,
+name what it made, and close it.
+
+## What holds
+
+- The file is the database: `<root>/Software/<project>/issues.org`. The root
+  comes from `--root`, `VISSUE_ROOT` or a table that routes projects to checkouts.
+- `:PARENT:` groups issues under a plan and `:BLOCKED_BY:` orders them. `claim`
+  is the lock, so two agents do not take the same one.
+- `recall` prints what an issue stands on, `:DEEDS:` names what its work
+  produced, and `consensus` weighs the ballots cast on it.
+- `vissue update ID --state DONE --if-gen "$(vissue gen)"` writes only if nobody
+  else wrote in between. `vissue events` is the log of writes.
+- Agents write through the command line or the MCP server, and
+  never `Write` or `StrReplace` an `issues.org`.
 
 ## Documentation
-
-Full documentation is at **[vissue.rgoswami.me](https://vissue.rgoswami.me)**.
 
 | Page | What it answers |
 |---|---|
@@ -97,19 +84,10 @@ Full documentation is at **[vissue.rgoswami.me](https://vissue.rgoswami.me)**.
 | [Org syntax](https://vissue.rgoswami.me/org-syntax) | Org 9.8 mapped onto an `issues.org` |
 | [Org ecosystem](https://vissue.rgoswami.me/ecosystem) | ELPA / MELPA names the tracker owns, reads, or preserves |
 
-The sources are Org under `docs/orgmode/`; `bash docs/build.sh` renders
-the site.
-
 ## Contributing
 
-Conventional commits, `cargo fmt`, and `cargo clippy -- -D warnings`.
-Run `prek install` for the hooks. The minimum supported Rust version is
-1.89. See [CONTRIBUTING.md](CONTRIBUTING.md) for the interop checks a
-change to the command surface or the on-disk shape has to pass.
-
-## Citation
-
-See [CITATION.cff](CITATION.cff).
+[CONTRIBUTING.md](CONTRIBUTING.md) has the hooks, the lints and the interop
+checks. [CITATION.cff](CITATION.cff) says how to cite this work.
 
 ## License
 
