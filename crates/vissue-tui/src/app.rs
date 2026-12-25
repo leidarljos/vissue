@@ -409,8 +409,12 @@ impl App {
                 }
             }
             ActionId::Reload => {
-                let _ = self.reload();
-                self.message = "reloaded".into();
+                // An edit by hand or a pull leaves no event, so nothing but
+                // the key tells the board of it.
+                self.message = match self.backend.refresh().and_then(|()| self.reload()) {
+                    Ok(()) => "reloaded".into(),
+                    Err(err) => err.to_string(),
+                };
             }
             ActionId::Help => self.help = true,
             ActionId::Add

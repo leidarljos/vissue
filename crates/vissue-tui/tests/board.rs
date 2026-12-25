@@ -296,6 +296,23 @@ fn detail_tabs_open_reload_and_prompt_escape() {
     assert_eq!(app.serve_status(), ServeStatus::Offline);
 }
 
+/// An edit by hand and a pull leave no event for the board to notice.
+#[test]
+fn the_reload_key_reads_the_files_again() {
+    let (_dir, layout) = writable();
+    let path = layout.project_issues_path("atlas");
+    let backend = CoreBackend::open(layout, "tui-test").unwrap();
+    let mut app =
+        App::with_backend(Box::new(backend), "tui-test".into(), ServeStatus::Offline).unwrap();
+    let title = app.rows[0].title.clone();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains(&title), "{title}");
+    fs::write(&path, text.replace(&title, "Edited by hand")).unwrap();
+    app.handle_key(ch('R'));
+    assert_eq!(app.rows[0].title, "Edited by hand");
+    assert!(app.status_line().contains("reloaded"));
+}
+
 #[test]
 fn s_ignores_closed_states() {
     let (_dir, layout) = writable();

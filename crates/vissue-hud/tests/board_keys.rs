@@ -657,6 +657,20 @@ fn reload_keeps_the_rows_it_already_had() {
     assert_eq!(titles(&palette), before);
 }
 
+/// An edit by hand and a pull leave no event for the board to notice.
+#[test]
+fn the_reload_key_reads_the_files_again() {
+    let (dir, mut palette) = open();
+    let path = Layout::new(dir.path(), DEFAULT_PREFIX).project_issues_path("atlas");
+    let text = std::fs::read_to_string(&path).expect("read");
+    std::fs::write(&path, text.replace("Parse the header", "Parse the footer")).expect("write");
+    palette.poll_updates();
+    assert!(titles(&palette).contains(&"Parse the header".to_string()));
+    press(&mut palette, "R");
+    assert!(titles(&palette).contains(&"Parse the footer".to_string()));
+    assert_eq!(palette.message(), "reloaded");
+}
+
 /// The ticket that is closed leaves the list. The next one moves up to the
 /// cursor, and the cursor does not run to the end.
 #[test]

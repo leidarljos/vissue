@@ -1576,10 +1576,7 @@ impl Palette {
             ActionId::ConfirmCancel => self.start_confirm(ConfirmKind::Cancelled),
             ActionId::Open => self.open_selected(),
             ActionId::CopyId => self.copy_selected(),
-            ActionId::Reload => {
-                self.backend.invalidate_since();
-                let _ = self.reload();
-            }
+            ActionId::Reload => self.reload_from_disk(),
             ActionId::Help => self.focus = Focus::Help,
             ActionId::Palette => self.open_command_palette(),
             ActionId::PreviewToggle => {
@@ -2387,12 +2384,16 @@ impl Palette {
         if let Ok(next) = self.backend.wait(last, 0)
             && next > last
         {
-            // The notices go out whether or not the board is in view; that
-            // is what they are for.
-            self.observe_transitions();
-            if self.visible {
-                let _ = self.reload();
-            }
+            self.tracker_changed();
+        }
+    }
+
+    /// Post the notices of a change and load the rows. The notices go out
+    /// whether or not the board is in view; that is what they are for.
+    fn tracker_changed(&mut self) {
+        self.observe_transitions();
+        if self.visible {
+            let _ = self.reload();
         }
     }
 
@@ -2420,6 +2421,17 @@ impl Palette {
     #[must_use]
     pub fn notices(&self) -> &[Notice] {
         &self.notices
+    }
+
+    /// Read the files again. An edit by hand or a pull leaves no event, so
+    /// nothing but the key tells the board of it.
+    fn reload_from_disk(&mut self) {
+        self.message = match self.backend.refresh() {
+            Ok(()) => "reloaded".to_string(),
+            Err(err) => err.to_string(),
+        };
+        self.backend.invalidate_since();
+        self.tracker_changed();
     }
 
     /// Fetch the current filter from the backend and refresh detail.
