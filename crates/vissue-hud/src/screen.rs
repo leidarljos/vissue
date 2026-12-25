@@ -2,12 +2,13 @@
 //! its widgets get each event first, and their messages go back into the app.
 
 use iced::advanced::renderer::Headless;
+use iced::advanced::widget::operation::Scrollable;
 use iced::advanced::widget::{Operation, Tree};
 use iced::advanced::{Layout as Place, Shell, clipboard, layout};
 use iced::event::{self, Event};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::Id;
-use iced::{Font, Pixels, Rectangle, Size};
+use iced::{Font, Pixels, Rectangle, Size, Vector};
 use vissue_core::config::{DEFAULT_PREFIX, Layout};
 use vissue_core::ops::{self, CreateOpts};
 
@@ -131,7 +132,8 @@ impl Screen {
         self.send(event)
     }
 
-    /// Every text on the screen, in the order of the view, with its place.
+    /// Every text on the screen, in the order of the view, with the part of it
+    /// that no pane cuts off.
     pub(crate) fn texts(&mut self) -> Vec<(String, Rectangle)> {
         let mut board = crate::view::view(&self.app.palette);
         self.tree.diff(board.as_widget());
@@ -140,25 +142,57 @@ impl Screen {
             &self.renderer,
             &layout::Limits::new(Size::ZERO, SIZE),
         );
-        let mut texts = Texts(Vec::new());
+        let mut texts = Texts {
+            seen: Vec::new(),
+            pane: Rectangle::with_size(SIZE),
+            inner: None,
+        };
         board.as_widget_mut().operate(
             &mut self.tree,
             Place::new(&node),
             &self.renderer,
             &mut texts,
         );
-        texts.0
+        texts.seen
     }
 }
 
-struct Texts(Vec<(String, Rectangle)>);
+struct Texts {
+    seen: Vec<(String, Rectangle)>,
+    /// What is left of the screen inside the panes around the widget at hand.
+    pane: Rectangle,
+    /// The pane whose content comes next.
+    inner: Option<Rectangle>,
+}
 
 impl Operation for Texts {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        let outer = self.pane;
+        if let Some(inner) = self.inner.take() {
+            self.pane = outer.intersection(&inner).unwrap_or_default();
+        }
         operate(self);
+        self.pane = outer;
+    }
+
+    fn container(&mut self, _id: Option<&Id>, bounds: Rectangle) {
+        self.inner = Some(bounds);
+    }
+
+    fn scrollable(
+        &mut self,
+        _id: Option<&Id>,
+        bounds: Rectangle,
+        _content: Rectangle,
+        _translation: Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        self.inner = Some(bounds);
     }
 
     fn text(&mut self, _id: Option<&Id>, bounds: Rectangle, text: &str) {
-        self.0.push((text.to_string(), bounds));
+        if let Some(seen) = self.pane.intersection(&bounds) {
+            self.seen.push((text.to_string(), seen));
+        }
     }
 }

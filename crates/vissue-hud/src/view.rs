@@ -297,11 +297,15 @@ fn project_browser(palette: &Palette, tea: Tokens) -> Element<'_, Message> {
 fn task_board<'a>(palette: &'a Palette, tea: Tokens) -> Element<'a, Message> {
     let rows = palette.board_rows();
     let selected = palette.selected_index();
+    // The list scrolls to this row when a key moves the selection out of sight.
+    let cover = rows
+        .iter()
+        .position(|row| matches!(row, BoardRow::Task { index, .. } if *index == selected));
     let list = widget::virtual_column(
         palette.task_heights(),
         palette.task_window(),
         2,
-        None,
+        cover,
         Message::TaskScroll,
         // A click handler is a parameter now. The list had none before, and a
         // row that suddenly answered a click would be a change nobody asked
@@ -1379,6 +1383,43 @@ mod tests {
         let mark = between(src, "fn project_mark", "fn badge_priority");
         assert!(mark.contains("Variant::Chip"));
         assert!(!mark.contains("Variant::Danger"));
+    }
+
+    /// The selected ticket is in the list and in the header under it. A list
+    /// that stays where it is shows it in the header alone.
+    #[test]
+    fn the_list_scrolls_to_the_ticket_a_key_selects() {
+        let titles: Vec<String> = (1..=30).map(|n| format!("Parse header {n}")).collect();
+        let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+        let mut screen = crate::screen::Screen::over(&titles);
+        screen.app.palette.enter_project("atlas");
+        for key in ["j", "k"] {
+            for _ in 1..titles.len() {
+                screen.key(key);
+            }
+            let title = screen
+                .app
+                .palette
+                .selected_item()
+                .expect("a ticket")
+                .title
+                .clone();
+            let heights: Vec<f32> = screen
+                .texts()
+                .iter()
+                .filter(|(text, _)| *text == title)
+                .map(|(_, seen)| seen.height)
+                .collect();
+            assert_eq!(
+                heights.len(),
+                2,
+                "after {key} the list does not show {title}"
+            );
+            assert_eq!(
+                heights[0], heights[1],
+                "after {key} the list cuts {title} off"
+            );
+        }
     }
 
     #[test]
