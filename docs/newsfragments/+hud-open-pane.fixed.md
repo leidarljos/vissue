@@ -1,0 +1,1 @@
+The chip of the open pane on the desktop board is filled and the others are outlined; they all had one fill. A `todo` mark is outlined as well, so work that has started stands out, and the title of a cancelled ticket is dimmed in the list as it is in the tree.

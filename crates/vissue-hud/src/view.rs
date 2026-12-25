@@ -196,15 +196,21 @@ fn filter_chip(
         Some(msg),
         None,
         tea,
-        if active {
-            Variant::Primary
-        } else {
-            Variant::Chip
-        },
+        chip_variant(active),
         widget::ChipKind::Filter,
         Icons::NONE,
         A11y::button(title),
     )
+}
+
+/// The open pane is filled and the others are outlined. `Variant::Chip` has the
+/// fill of `Primary`, so it does not tell them apart.
+pub(crate) fn chip_variant(active: bool) -> Variant {
+    if active {
+        Variant::Primary
+    } else {
+        Variant::Quiet
+    }
 }
 
 fn project_browser(palette: &Palette, tea: Tokens) -> Element<'_, Message> {
@@ -380,11 +386,7 @@ fn tree_row<'a>(node: TreeRow<'a>, selected: bool, tea: Tokens) -> Element<'a, M
     } else {
         Space::new().width(tree_twisty_width(tea)).into()
     };
-    let title_color = if matches!(node.state, "DONE" | "CANCELLED") {
-        tea.muted
-    } else {
-        tea.text
-    };
+    let title_color = title_ink(node.state, tea);
     let pick = node.tea_id;
     let open = node.issue_id.to_string();
     let indent: Element<'a, Message> = Space::new().width(tree_indent_px(node.depth, tea)).into();
@@ -446,7 +448,7 @@ fn task_row(item: &HudItem, selected: bool, tea: Tokens) -> Element<'_, Message>
     if let Some(due) = item.due.as_deref() {
         bits.push(due.to_string());
     }
-    let title_color = if done { tea.muted } else { tea.text };
+    let title_color = title_ink(&item.state, tea);
     let indent: Element<'_, Message> = Space::new()
         .width(item.depth as f32 * tea.density.gap() * 4.0)
         .into();
@@ -504,6 +506,15 @@ pub(crate) fn extra_blocked_mark(state: &str, blocked: bool) -> bool {
     blocked && matches!(state, "TODO" | "STARTED")
 }
 
+/// The title of a finished ticket steps back, done and cancelled alike.
+fn title_ink(state: &str, tea: Tokens) -> iced::Color {
+    if matches!(state, "DONE" | "CANCELLED") {
+        tea.muted
+    } else {
+        tea.text
+    }
+}
+
 fn issue_marks(
     priority: Option<&str>,
     state: &str,
@@ -543,18 +554,18 @@ fn badge_priority(priority: &str, tea: Tokens) -> Element<'static, Message> {
 }
 
 fn badge_state(state: &str, tea: Tokens) -> Element<'static, Message> {
-    badge_mark(
-        state.to_lowercase(),
-        match state {
-            "STARTED" => Variant::Primary,
-            "BLOCKED" => Variant::Warning,
-            "DONE" => Variant::Success,
-            "CANCELLED" => Variant::Quiet,
-            _ => Variant::Chip,
-        },
-        tea,
-        "state",
-    )
+    badge_mark(state.to_lowercase(), state_variant(state), tea, "state")
+}
+
+/// Only a state that somebody has to look at has a fill: work under way, a
+/// stop, and a finished ticket.
+pub(crate) fn state_variant(state: &str) -> Variant {
+    match state {
+        "STARTED" => Variant::Primary,
+        "BLOCKED" => Variant::Warning,
+        "DONE" => Variant::Success,
+        _ => Variant::Quiet,
+    }
 }
 
 fn badge_mark(
@@ -600,11 +611,7 @@ fn issue_header(palette: &Palette, tea: Tokens) -> Element<'_, Message> {
     let Some(issue) = palette.header_issue() else {
         return Space::new().width(Fill).into();
     };
-    let title_color = if issue.state == "DONE" {
-        tea.muted
-    } else {
-        tea.text
-    };
+    let title_color = title_ink(issue.state, tea);
     column![
         row![
             issue_marks(
@@ -1327,6 +1334,24 @@ mod tests {
         let mark = between(src, "fn project_mark", "fn badge_priority");
         assert!(mark.contains("Variant::Chip"));
         assert!(!mark.contains("Variant::Danger"));
+    }
+
+    /// The toolkit gives two variants one face, so the faces are compared and
+    /// not the names.
+    #[test]
+    fn the_open_pane_and_started_work_look_different_from_the_rest() {
+        let tea = crate::theme::tokens();
+        let fill = |variant| icedtea::widget::chip_face(tea, variant).0;
+        assert_ne!(
+            fill(crate::view::chip_variant(true)),
+            fill(crate::view::chip_variant(false)),
+            "nothing shows which pane is open"
+        );
+        let state = |name| fill(crate::view::state_variant(name));
+        assert_ne!(state("STARTED"), state("TODO"));
+        assert_ne!(state("STARTED"), state("BLOCKED"));
+        assert_ne!(state("TODO"), state("BLOCKED"));
+        assert_ne!(state("TODO"), state("DONE"));
     }
 
     #[test]
