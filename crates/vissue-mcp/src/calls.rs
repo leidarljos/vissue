@@ -111,8 +111,27 @@ where
         .map_err(|e| McpError::internal_error(format!("blocking task failed: {e}"), None))?
 }
 
-/// Return the allocator's free pages to the system. glibc keeps them for a
-/// later call.
+/// Have glibc return the free end of a heap once it is longer than its
+/// documented 128 KiB.
+///
+/// Without this call glibc raises that limit to twice the largest block it
+/// has freed, up to 64 MiB, and the text of one large project is such a block.
+/// The heap of a thread is never longer than 64 MiB, so it would keep all it
+/// ever held: `malloc_trim` returns the end of the main heap and no other.
+///
+/// Call it before the process has a second thread.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[expect(unsafe_code, reason = "glibc offers no safe call for it")]
+pub(crate) fn return_free_ends() {
+    const KEPT: libc::c_int = 128 * 1024;
+    // SAFETY: mallopt takes no pointer, and no other thread allocates yet.
+    unsafe {
+        libc::mallopt(libc::M_TRIM_THRESHOLD, KEPT);
+    }
+}
+
+/// Return the free pages between the allocator's blocks to the system. glibc
+/// keeps them for a later call.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 #[expect(unsafe_code, reason = "glibc offers no safe call for it")]
 pub(crate) fn return_free_pages() {
@@ -121,6 +140,10 @@ pub(crate) fn return_free_pages() {
         libc::malloc_trim(0);
     }
 }
+
+/// Other allocators return free memory without being asked.
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub(crate) fn return_free_ends() {}
 
 /// Other allocators return free pages without being asked.
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]

@@ -15,8 +15,7 @@ mod prompts;
 mod server;
 mod tools;
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     let mut args = std::env::args_os().skip(1);
     let version_arg = args.next();
     if version_arg
@@ -27,7 +26,12 @@ async fn main() -> anyhow::Result<()> {
         println!("vissue-mcp {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    calls::return_free_ends();
+    serve()
+}
 
+#[tokio::main]
+async fn serve() -> anyhow::Result<()> {
     let server = server::VissueServer::from_env()?;
     if let Some(quiet) = calls::quiet_window() {
         let server = server.clone();
