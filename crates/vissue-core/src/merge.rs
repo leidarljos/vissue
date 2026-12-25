@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use anyhow::anyhow;
 
 use crate::error::Result;
-use crate::model::{CLAIM_RELEASED_NOTE, CLAIMED_AT, CLAIMED_BY, IssueHeading, LogEntry};
+use crate::model::{CLAIMED_AT, CLAIMED_BY, IssueHeading, LogEntry};
 use crate::ops::{VOTES_DRAWER, drawer_name_is, parse_ballot};
 use crate::props::CLOSED;
 use crate::store::IssueDoc;
@@ -214,6 +214,183 @@ fn state_logged_at(h: &IssueHeading) -> &str {
         .unwrap_or_default()
 }
 
+/// A field both sides changed to different values, by name, and theirs' value.
+type Clash = (String, String);
+
+/// A field that holds one value: the value of the side that changed it. Where
+/// both did ours is kept, and the field is a clash.
+fn scalar(field: &str, base: &str, ours: &str, theirs: &str, clashes: &mut Vec<Clash>) -> String {
+    let (value, clash) = pick(&base, &ours, &theirs);
+    if clash {
+        clashes.push((field.to_string(), theirs.to_string()));
+    }
+    value.to_string()
+}
+
+/// Where an issue stands: its state, the closing stamp that goes with the
+/// state, and the claim on it.
+struct Standing {
+    state: String,
+    closed: Option<String>,
+    claim: Claim,
+}
+
+/// Who holds an issue and since when: the values of [`CLAIM_KEYS`].
+type Claim = [Option<String>; 2];
+
+const CLAIM_KEYS: [&str; 2] = [CLAIMED_BY, CLAIMED_AT];
+
+fn claim_of(h: &IssueHeading) -> Claim {
+    CLAIM_KEYS.map(|key| h.properties.get(key).cloned())
+}
+
+/// Where the issue stands after both sides. The closing stamp and the claim
+/// go with the state, so one decision gives the three.
+fn merge_standing(
+    o: &IssueHeading,
+    a: &IssueHeading,
+    b: &IssueHeading,
+    clashes: &mut Vec<Clash>,
+) -> Standing {
+    // A state change is logged with its time, so two sides that both moved
+    // the state are ordered: the later move wins. A move without a logged
+    // time has no place in that order, and the two clash.
+    let moved_apart = a.state != b.state && a.state != o.state && b.state != o.state;
+    let (at_a, at_b) = (state_logged_at(a), state_logged_at(b));
+    let ordered = !at_a.is_empty() && !at_b.is_empty() && at_a != at_b;
+    let state = if moved_apart && ordered {
+        let later = if at_a > at_b { a } else { b };
+        later.state.clone()
+    } else {
+        scalar("state", &o.state, &a.state, &b.state, clashes)
+    };
+    let state_stands = !moved_apart || ordered;
+
+    let stamp = |h: &IssueHeading| h.properties.get(CLOSED).cloned();
+    let (kept, clash) = pick(&stamp(o), &stamp(a), &stamp(b));
+    let closed = if state_stands && a.state != b.state {
+        // Org stamps `CLOSED` with the state, so it comes from the side
+        // whose state stands.
+        stamp(if state == a.state { a } else { b })
+    } else if !clash {
+        kept
+    } else if state_stands {
+        // Closed on both sides: the later stamp.
+        stamp(a).max(stamp(b))
+    } else {
+        clashes.push((format!("property {CLOSED}"), stamp(b).unwrap_or_default()));
+        kept
+    };
+
+    let claim = merge_claim(o, a, b, closed.as_ref(), clashes);
+    Standing {
+        state,
+        closed,
+        claim,
+    }
+}
+
+/// Who holds the issue after both sides, where `closed` is the closing stamp
+/// that stands.
+///
+/// A claim one side released stays released when the release note is later
+/// than the claim the other side still carries. No claim outlives the close
+/// that stands.
+fn merge_claim(
+    o: &IssueHeading,
+    a: &IssueHeading,
+    b: &IssueHeading,
+    closed: Option<&String>,
+    clashes: &mut Vec<Clash>,
+) -> Claim {
+    let (was, mine, other) = (claim_of(o), claim_of(a), claim_of(b));
+    let mut claim: Claim = [None, None];
+    for (i, key) in CLAIM_KEYS.iter().enumerate() {
+        let (kept, clash) = pick(&was[i], &mine[i], &other[i]);
+        if clash {
+            clashes.push((
+                format!("property {key}"),
+                other[i].clone().unwrap_or_default(),
+            ));
+        }
+        claim[i] = kept;
+    }
+    let released_after = |x: &IssueHeading, claimed_at: &str| {
+        x.logbook
+            .iter()
+            .any(|e| e.is_bookkeeping() && e.timestamp.as_str() >= claimed_at)
+    };
+    if mine[0].is_some() != other[0].is_some() {
+        let (held, releaser) = if mine[0].is_some() {
+            (&mine, b)
+        } else {
+            (&other, a)
+        };
+        if let Some(at) = &held[1]
+            && (released_after(releaser, at) || closed.is_some_and(|stamp| stamp >= at))
+        {
+            return [None, None];
+        }
+    }
+    claim
+}
+
+/// The properties of both sides, one key at a time, less those that
+/// [`merge_standing`] decides.
+fn merge_properties(
+    o: &BTreeMap<String, String>,
+    a: &BTreeMap<String, String>,
+    b: &BTreeMap<String, String>,
+    clashes: &mut Vec<Clash>,
+) -> BTreeMap<String, String> {
+    let keys: BTreeSet<&String> = o.keys().chain(a.keys()).chain(b.keys()).collect();
+    let mut props = BTreeMap::new();
+    for k in keys {
+        if k == CLOSED || CLAIM_KEYS.contains(&k.as_str()) {
+            continue;
+        }
+        let (was, mine, other) = (o.get(k), a.get(k), b.get(k));
+        let (kept, clash) = pick(&was, &mine, &other);
+        let value = if !clash {
+            // The side that changed it, as it wrote it.
+            kept.cloned()
+        } else if LIST_PROPERTIES.contains(&k.as_str()) {
+            merge_tokens(was, mine, other)
+        } else if k == crate::props::TARGETS
+            && let Some(list) = same_target_list(mine, other)
+        {
+            Some(list)
+        } else {
+            clashes.push((format!("property {k}"), other.cloned().unwrap_or_default()));
+            kept.cloned()
+        };
+        if let Some(v) = value {
+            props.insert(k.clone(), v);
+        }
+    }
+    props
+}
+
+/// The heading's own tags: what either side added, less what either side
+/// removed.
+fn merge_org_tags(base: &[String], ours: &[String], theirs: &[String]) -> Vec<String> {
+    let removed: BTreeSet<&String> = base
+        .iter()
+        .filter(|t| !ours.contains(t) || !theirs.contains(t))
+        .collect();
+    let mut tags: Vec<String> = ours
+        .iter()
+        .filter(|t| !removed.contains(t))
+        .cloned()
+        .collect();
+    for t in theirs {
+        if !removed.contains(t) && !ours.contains(t) {
+            tags.push(t.clone());
+        }
+    }
+    tags
+}
+
 /// One heading merged from three versions.
 struct MergedHeading {
     heading: IssueHeading,
@@ -230,129 +407,44 @@ fn merge_heading(
 ) -> MergedHeading {
     let (o, a, b) = (&base.0, &ours.0, &theirs.0);
     let mut h = a.clone();
-    let mut clashes: Vec<(String, String)> = Vec::new();
-    let mut scalar = |field: &str, bv: &str, av: &str, tv: &str| -> String {
-        let (v, clash) = pick(&bv.to_string(), &av.to_string(), &tv.to_string());
-        if clash {
-            clashes.push((field.to_string(), tv.to_string()));
-        }
-        v
-    };
-    h.title = scalar("title", &o.title, &a.title, &b.title);
-    // A state change is logged with its time, so two sides that both moved
-    // the state are ordered: the later move wins. A move without a logged
-    // time has no place in that order, and the two clash.
-    let moved_apart = a.state != b.state && a.state != o.state && b.state != o.state;
-    let (at_a, at_b) = (state_logged_at(a), state_logged_at(b));
-    let ordered = !at_a.is_empty() && !at_b.is_empty() && at_a != at_b;
-    h.state = if moved_apart && ordered {
-        let later = if at_a > at_b { a } else { b };
-        later.state.clone()
-    } else {
-        scalar("state", &o.state, &a.state, &b.state)
-    };
-    let state_stands = !moved_apart || ordered;
-    h.body = scalar("body", &o.body, &a.body, &b.body);
-    let pri = scalar(
+    let mut clashes: Vec<Clash> = Vec::new();
+    h.title = scalar("title", &o.title, &a.title, &b.title, &mut clashes);
+    let standing = merge_standing(o, a, b, &mut clashes);
+    h.body = scalar("body", &o.body, &a.body, &b.body, &mut clashes);
+    let priority = |h: &IssueHeading| h.priority.to_string();
+    h.priority = scalar(
         "priority",
-        &o.priority.to_string(),
-        &a.priority.to_string(),
-        &b.priority.to_string(),
-    );
-    h.priority = pri.chars().next().unwrap_or(a.priority);
-    let stats = scalar(
+        &priority(o),
+        &priority(a),
+        &priority(b),
+        &mut clashes,
+    )
+    .chars()
+    .next()
+    .unwrap_or(a.priority);
+    let statistics = |h: &IssueHeading| h.statistics.clone().unwrap_or_default();
+    let kept = scalar(
         "statistics",
-        o.statistics.as_deref().unwrap_or(""),
-        a.statistics.as_deref().unwrap_or(""),
-        b.statistics.as_deref().unwrap_or(""),
+        &statistics(o),
+        &statistics(a),
+        &statistics(b),
+        &mut clashes,
     );
-    h.statistics = (!stats.is_empty()).then_some(stats);
+    h.statistics = (!kept.is_empty()).then_some(kept);
+    h.org_tags = merge_org_tags(&o.org_tags, &a.org_tags, &b.org_tags);
 
-    // Tags: whatever either side added, less whatever either side removed.
-    let removed: BTreeSet<&String> = o
-        .org_tags
-        .iter()
-        .filter(|t| !a.org_tags.contains(t) || !b.org_tags.contains(t))
-        .collect();
-    let mut tags: Vec<String> = a
-        .org_tags
-        .iter()
-        .filter(|t| !removed.contains(t))
-        .cloned()
-        .collect();
-    for t in &b.org_tags {
-        if !removed.contains(t) && !a.org_tags.contains(t) {
-            tags.push(t.clone());
+    h.properties = merge_properties(&o.properties, &a.properties, &b.properties, &mut clashes);
+    let [holder, since] = standing.claim;
+    for (key, value) in [
+        (CLOSED, standing.closed),
+        (CLAIMED_BY, holder),
+        (CLAIMED_AT, since),
+    ] {
+        if let Some(value) = value {
+            h.properties.insert(key.to_string(), value);
         }
     }
-    h.org_tags = tags;
-
-    // Properties, one key at a time.
-    let keys: BTreeSet<&String> = o
-        .properties
-        .keys()
-        .chain(a.properties.keys())
-        .chain(b.properties.keys())
-        .collect();
-    let mut props = BTreeMap::new();
-    for k in keys {
-        let (was, mine, other) = (
-            o.properties.get(k),
-            a.properties.get(k),
-            b.properties.get(k),
-        );
-        let (kept, clash) = pick(&was, &mine, &other);
-        let value = if k == CLOSED && state_stands && a.state != b.state {
-            // Org stamps `CLOSED` with the state, so it comes from the side
-            // whose state stands.
-            let side = if h.state == a.state { mine } else { other };
-            side.cloned()
-        } else if !clash {
-            // The side that changed it, as it wrote it.
-            kept.cloned()
-        } else if k == CLOSED && state_stands {
-            // Closed on both sides: the later stamp.
-            mine.max(other).cloned()
-        } else if LIST_PROPERTIES.contains(&k.as_str()) {
-            merge_tokens(was, mine, other)
-        } else if k == crate::props::TARGETS
-            && let Some(list) = same_target_list(mine, other)
-        {
-            Some(list)
-        } else {
-            clashes.push((format!("property {k}"), other.cloned().unwrap_or_default()));
-            kept.cloned()
-        };
-        if let Some(v) = value {
-            props.insert(k.clone(), v);
-        }
-    }
-    // A claim one side released stays released when the release note is
-    // later than the claim the other side still carries. No claim outlives
-    // the close that stands.
-    let released_after = |x: &IssueHeading, claimed_at: &str| {
-        x.logbook.iter().any(|e| {
-            e.note
-                .as_deref()
-                .is_some_and(|n| n.trim_start().starts_with(CLAIM_RELEASED_NOTE))
-                && e.timestamp.as_str() >= claimed_at
-        })
-    };
-    if a.properties.contains_key(CLAIMED_BY) != b.properties.contains_key(CLAIMED_BY) {
-        let (held, releaser) = if a.properties.contains_key(CLAIMED_BY) {
-            (a, b)
-        } else {
-            (b, a)
-        };
-        if let Some(at) = held.properties.get(CLAIMED_AT)
-            && (released_after(releaser, at)
-                || props.get(CLOSED).is_some_and(|closed| closed >= at))
-        {
-            props.remove(CLAIMED_BY);
-            props.remove(CLAIMED_AT);
-        }
-    }
-    h.properties = props;
+    h.state = standing.state;
     for k in &b.property_order {
         if !h.property_order.contains(k) {
             h.property_order.push(k.clone());
@@ -367,42 +459,48 @@ fn merge_heading(
         &b.extra_drawers,
         &mut clashes,
     );
-    let (tail, clash) = pick(&base.1, &ours.1, &theirs.1);
-    if clash {
-        clashes.push(("the org after the heading".into(), theirs.1.clone()));
-    }
-
-    if !clashes.is_empty() {
-        let mut entries = h
-            .extra_drawers
-            .iter()
-            .find(|drawer| drawer_name_is(drawer, CONFLICT_DRAWER))
-            .map(|drawer| conflict_entries(drawer))
-            .unwrap_or_default();
-        for (field, theirs_value) in &clashes {
-            conflict_note(
-                &mut h,
-                &format!(
-                    "{field} changed on both sides; kept ours, theirs is in the {CONFLICT_DRAWER} drawer"
-                ),
-            );
-            let value = theirs_value.trim_end().to_string();
-            if !entries
-                .iter()
-                .any(|(have_field, have_value)| have_field == field && have_value == &value)
-            {
-                entries.push((field.clone(), value));
-            }
-        }
-        h.extra_drawers
-            .retain(|drawer| !drawer_name_is(drawer, CONFLICT_DRAWER));
-        h.extra_drawers.push(render_conflict_drawer(&entries));
-    }
+    let after = scalar(
+        "the org after the heading",
+        &base.1,
+        &ours.1,
+        &theirs.1,
+        &mut clashes,
+    );
+    record_clashes(&mut h, &clashes);
     MergedHeading {
         heading: h,
-        after: tail,
+        after,
         clashes: clashes.into_iter().map(|(field, _)| field).collect(),
     }
+}
+
+/// Write each clash on the heading: a note that names the field, and theirs'
+/// value in the `:MERGE_CONFLICT:` drawer.
+fn record_clashes(h: &mut IssueHeading, clashes: &[Clash]) {
+    if clashes.is_empty() {
+        return;
+    }
+    let mut entries = h
+        .extra_drawers
+        .iter()
+        .find(|drawer| drawer_name_is(drawer, CONFLICT_DRAWER))
+        .map(|drawer| conflict_entries(drawer))
+        .unwrap_or_default();
+    for (field, value) in clashes {
+        conflict_note(
+            h,
+            &format!(
+                "{field} changed on both sides; kept ours, theirs is in the {CONFLICT_DRAWER} drawer"
+            ),
+        );
+        let entry = (field.clone(), value.trim_end().to_string());
+        if !entries.contains(&entry) {
+            entries.push(entry);
+        }
+    }
+    h.extra_drawers
+        .retain(|drawer| !drawer_name_is(drawer, CONFLICT_DRAWER));
+    h.extra_drawers.push(render_conflict_drawer(&entries));
 }
 
 /// Properties that hold a space-separated set: two sides that each added
