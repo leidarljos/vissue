@@ -2471,6 +2471,11 @@ impl Palette {
         }
         if !self.query.is_empty() && self.filter != BoardFilter::Search {
             self.filtered = rank_indices(&self.query, &self.items);
+            // The best match comes first, so a row does not hang under the one
+            // above it. Without an indent it names its parent.
+            for item in &mut self.items {
+                item.depth = 0;
+            }
         } else {
             self.filtered = (0..self.items.len()).collect();
         }

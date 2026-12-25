@@ -694,6 +694,31 @@ fn a_query_that_drops_the_selected_ticket_starts_at_the_first_match() {
     assert_eq!(palette.selected_index(), 0);
 }
 
+/// The indent of a child says that its parent is above it, which holds in the
+/// order of the tree and not in the order of the matches.
+#[test]
+fn a_child_is_indented_in_the_tree_and_not_among_matches() {
+    let (dir, mut palette) = open();
+    let layout = Layout::new(dir.path(), DEFAULT_PREFIX);
+    let parent = palette.filtered_items()[0].id.clone();
+    let opts = CreateOpts {
+        parent: Some(&parent),
+        ..CreateOpts::default()
+    };
+    ops::create(&layout, "atlas", "Clean the window", opts).expect("create");
+    press(&mut palette, "R2");
+    let depth = |palette: &Palette| {
+        let rows = palette.filtered_items();
+        let child = rows.iter().find(|item| item.title == "Clean the window");
+        child.expect("a row").depth
+    };
+    assert_eq!(depth(&palette), 1);
+    press(&mut palette, "/window");
+    assert_eq!(depth(&palette), 0);
+    palette.set_query("");
+    assert_eq!(depth(&palette), 1);
+}
+
 #[test]
 fn selecting_by_id_moves_the_cursor_to_that_row() {
     let (_dir, mut palette) = open();
