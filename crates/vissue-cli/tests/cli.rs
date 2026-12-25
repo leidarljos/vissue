@@ -92,7 +92,11 @@ fn check_exits_zero_on_the_fixture() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(stdout(&out).contains("0 error(s), 0 warning(s)"));
+    // With nothing found the summary is the whole report.
+    assert_eq!(
+        stdout(&out),
+        "checked 6 issue(s) across 2 project(s): 0 error(s), 0 warning(s)\n"
+    );
 }
 
 /// A quoted `:ID:` inside an appended report is not a definition, so a

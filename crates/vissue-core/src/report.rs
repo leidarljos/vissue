@@ -2032,7 +2032,9 @@ pub fn check_in(layout: &Layout, recs: &[IssueRec]) -> Result<CheckReport> {
         f.err(format_args!("blocker graph: {err}"));
     }
 
-    let _ = writeln!(f.text);
+    if !f.text.is_empty() {
+        let _ = writeln!(f.text);
+    }
     let projects = list_projects(layout)?.len();
     let _ = writeln!(
         f.text,
