@@ -13,6 +13,7 @@ use icedtea::variant::Variant;
 use icedtea::widget;
 
 use crate::app::Message;
+use crate::list_start::{Start, starting_at};
 use crate::palette::{
     BoardFilter, BoardRow, DetailTab, Focus, HudItem, Palette, TreeRow, finished,
 };
@@ -257,6 +258,9 @@ pub(crate) fn chip_variant(active: bool) -> Variant {
     }
 }
 
+/// Height of a project's row.
+const PROJECT_H: f32 = 56.0;
+
 fn project_browser(palette: &Palette, tea: Tokens) -> Element<'_, Message> {
     let cards = palette.project_cards();
     if cards.is_empty() {
@@ -269,14 +273,22 @@ fn project_browser(palette: &Palette, tea: Tokens) -> Element<'_, Message> {
         );
     }
     let muted = tea.muted;
-    widget::list_view(
+    let start = Start {
+        rows: "projects".to_string(),
+        scroll: palette.project_window().scroll,
+        selected: Some((
+            palette.selected_project_index() as f32 * PROJECT_H,
+            PROJECT_H,
+        )),
+    };
+    let list = widget::list_view(
         palette.project_list(),
         palette.project_selection(),
         |click| Message::PickProject(click.id),
         tea,
         widget::ListOpts {
             window: palette.project_window(),
-            row_h: 56.0,
+            row_h: PROJECT_H,
             overscan: 2,
             on_scroll: Message::ProjectScroll,
             empty: "No projects under this prefix.",
@@ -291,7 +303,8 @@ fn project_browser(palette: &Palette, tea: Tokens) -> Element<'_, Message> {
             on_context: |_| Message::Noop,
         },
         A11y::new("projects", Role::List),
-    )
+    );
+    starting_at(list, start)
 }
 
 fn task_board<'a>(palette: &'a Palette, tea: Tokens) -> Element<'a, Message> {
@@ -301,8 +314,17 @@ fn task_board<'a>(palette: &'a Palette, tea: Tokens) -> Element<'a, Message> {
     let cover = rows
         .iter()
         .position(|row| matches!(row, BoardRow::Task { index, .. } if *index == selected));
+    let heights = palette.task_heights();
+    let start = Start {
+        rows: palette.task_rows().to_string(),
+        scroll: palette.task_window().scroll,
+        selected: cover.and_then(|row| {
+            let top = heights.get(..row)?.iter().sum();
+            Some((top, *heights.get(row)?))
+        }),
+    };
     let list = widget::virtual_column(
-        palette.task_heights(),
+        heights,
         palette.task_window(),
         2,
         cover,
@@ -325,7 +347,10 @@ fn task_board<'a>(palette: &'a Palette, tea: Tokens) -> Element<'a, Message> {
         },
         A11y::new("tasks", Role::List),
     );
-    let list = container(list).width(Fill).height(Fill).into();
+    let list = container(starting_at(list, start))
+        .width(Fill)
+        .height(Fill)
+        .into();
     if palette.painted_id().is_some() {
         list_detail(palette, list, tea)
     } else {
@@ -1275,7 +1300,7 @@ fn empty_copy(palette: &Palette) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use crate::palette::DetailTab;
+    use crate::palette::{DetailTab, Focus};
 
     /// The body of one function in this file; there is no widget tree to walk
     /// headless.
@@ -1439,44 +1464,110 @@ mod tests {
         assert!(screen.app.palette.task_heights()[0] > wide[0]);
     }
 
-    #[test]
-    fn the_list_scrolls_to_the_ticket_a_key_selects() {
+    /// An open project with 30 tickets.
+    fn long_list() -> crate::screen::Screen {
         let titles: Vec<String> = (1..=30).map(|n| format!("Parse header {n}")).collect();
         let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
         let mut screen = crate::screen::Screen::over(&titles);
         screen.app.palette.enter_project("atlas");
+        screen
+    }
+
+    /// The list has the selected ticket in sight, with the whole of its title.
+    fn assert_shows_the_selected(screen: &mut crate::screen::Screen, when: &str) {
+        let selected = screen.app.palette.selected_item().expect("a ticket");
+        let title = selected.title.clone();
+        // The detail pane shows the title too, below its row of tabs.
+        let texts = screen.texts();
+        let tabs = texts.iter().find(|(text, _)| text == "tree");
+        let list_end = tabs.map_or(f32::INFINITY, |(_, tabs)| tabs.y);
+        let row = texts
+            .iter()
+            .find(|(text, seen)| *text == title && seen.y < list_end);
+        let (_, seen) = row.unwrap_or_else(|| panic!("after {when} no row shows {title}"));
+        assert!(seen.height > 18.0, "after {when} the list cuts {title} off");
+    }
+
+    #[test]
+    fn the_list_scrolls_to_the_ticket_a_key_selects() {
+        let mut screen = long_list();
         for key in ["j", "k"] {
-            for _ in 1..titles.len() {
+            for _ in 1..30 {
                 screen.key(key);
             }
-            let selected = screen.app.palette.selected_item().expect("a ticket");
-            let title = selected.title.clone();
-            // The detail pane shows the title too, below its row of tabs.
-            let texts = screen.texts();
-            let tabs = texts.iter().find(|(text, _)| text == "tree");
-            let list_end = tabs.expect("the detail tabs").1.y;
-            let row = texts
-                .iter()
-                .find(|(text, seen)| *text == title && seen.y < list_end);
-            let (_, seen) = row.unwrap_or_else(|| panic!("after {key} no row shows {title}"));
-            assert!(seen.height > 18.0, "after {key} the list cuts {title} off");
+            assert_shows_the_selected(&mut screen, key);
         }
     }
 
     #[test]
-    fn the_last_project_fits_on_the_board() {
+    fn a_list_that_comes_back_shows_its_selected_ticket() {
+        let mut screen = long_list();
+        for _ in 1..30 {
+            screen.key("j");
+        }
+        screen.key("z");
+        assert_shows_the_selected(&mut screen, "hiding the preview");
+        screen.key("z");
+        assert_shows_the_selected(&mut screen, "showing the preview");
+        screen.key("?");
+        assert_eq!(screen.app.palette.focus(), Focus::Help);
+        screen.key("?");
+        assert_shows_the_selected(&mut screen, "the help");
+        screen.app.palette.hide();
+        assert!(screen.texts().is_empty(), "a hidden board draws nothing");
+        screen.app.palette.show();
+        assert_shows_the_selected(&mut screen, "a summon");
+    }
+
+    #[test]
+    fn a_pane_starts_at_its_first_row_wherever_the_last_one_stood() {
+        let mut screen = long_list();
+        let first = |screen: &mut crate::screen::Screen| {
+            let texts = screen.texts();
+            let mut rows = texts.iter().filter(|(text, _)| text.starts_with("Parse"));
+            rows.next().expect("a row").0.clone()
+        };
+        let top = first(&mut screen);
+        screen.wheel(20.0);
+        assert_ne!(first(&mut screen), top, "the wheel does not turn the list");
+        screen.key("2");
+        assert_eq!(first(&mut screen), top);
+    }
+
+    /// On the last of 30 projects, too many for the board.
+    fn long_browser() -> crate::screen::Screen {
         let names: Vec<String> = (10..40).map(|n| format!("project-{n}")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let mut screen = crate::screen::Screen::over_projects(&names);
         for _ in 1..names.len() {
             screen.key("j");
         }
+        screen
+    }
+
+    /// The last project has its whole row on the board.
+    fn assert_shows_the_last_project(screen: &mut crate::screen::Screen) {
         let texts = screen.texts();
         let name = texts.iter().position(|(text, _)| text == "project-39");
         let name = name.unwrap_or_else(|| panic!("the last project is not in {texts:?}"));
         let (count, seen) = &texts[name + 1];
         assert_eq!(count, "1 ready");
         assert!(seen.height > 15.0, "the board cuts it off: {seen:?}");
+    }
+
+    #[test]
+    fn the_last_project_fits_on_the_board() {
+        assert_shows_the_last_project(&mut long_browser());
+    }
+
+    #[test]
+    fn the_board_comes_back_to_the_project_it_left() {
+        let mut screen = long_browser();
+        screen.named(iced::keyboard::key::Named::Enter);
+        assert_eq!(screen.app.palette.project(), Some("project-39"));
+        screen.named(iced::keyboard::key::Named::Escape);
+        assert!(screen.app.palette.browsing());
+        assert_shows_the_last_project(&mut screen);
     }
 
     #[test]

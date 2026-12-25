@@ -12,6 +12,7 @@ pub mod detach;
 pub mod fuzzy;
 pub mod install_desktop;
 pub mod keys;
+pub(crate) mod list_start;
 pub mod log;
 pub mod palette;
 pub(crate) mod place;

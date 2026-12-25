@@ -7,8 +7,9 @@ use iced::advanced::widget::{Operation, Tree};
 use iced::advanced::{Layout as Place, Shell, clipboard, layout};
 use iced::event::{self, Event};
 use iced::keyboard::{self, Key, key::Named};
+use iced::mouse::{self, Cursor};
 use iced::widget::Id;
-use iced::{Font, Pixels, Rectangle, Size, Vector};
+use iced::{Font, Pixels, Point, Rectangle, Size, Vector};
 use vissue_core::config::{DEFAULT_PREFIX, Layout};
 use vissue_core::ops::{self, CreateOpts};
 
@@ -112,33 +113,52 @@ impl Screen {
 
     /// Press one key. The status says whether a widget took it.
     pub(crate) fn send(&mut self, press: keyboard::Event) -> event::Status {
-        let mut messages = Vec::new();
-        let status = {
-            let mut board = crate::view::view(&self.app.palette);
-            self.tree.diff(board.as_widget());
-            let node = board.as_widget_mut().layout(
-                &mut self.tree,
-                &self.renderer,
-                &layout::Limits::new(Size::ZERO, SIZE),
-            );
-            let mut shell = Shell::new(&mut messages);
-            board.as_widget_mut().update(
-                &mut self.tree,
-                &Event::Keyboard(press.clone()),
-                Place::new(&node),
-                iced::mouse::Cursor::Unavailable,
-                &self.renderer,
-                &mut clipboard::Null,
-                &mut shell,
-                &Rectangle::with_size(SIZE),
-            );
-            shell.event_status()
-        };
+        let event = Event::Keyboard(press.clone());
+        let (status, mut messages) = self.deliver(&event, Cursor::Unavailable);
         messages.extend(pressed(press, status));
+        self.apply(messages);
+        status
+    }
+
+    /// Turn the wheel over the list, this many lines down.
+    pub(crate) fn wheel(&mut self, lines: f32) {
+        let turn = Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y: -lines },
+        });
+        let over_the_list = Cursor::Available(Point::new(300.0, 200.0));
+        let (_, messages) = self.deliver(&turn, over_the_list);
+        self.apply(messages);
+    }
+
+    fn apply(&mut self, messages: Vec<Message>) {
         for message in messages {
             let _ = self.app.update(message);
         }
-        status
+    }
+
+    /// Lay the board out and give its widgets one event.
+    fn deliver(&mut self, event: &Event, cursor: Cursor) -> (event::Status, Vec<Message>) {
+        let mut messages = Vec::new();
+        let mut board = crate::view::view(&self.app.palette);
+        self.tree.diff(board.as_widget());
+        let node = board.as_widget_mut().layout(
+            &mut self.tree,
+            &self.renderer,
+            &layout::Limits::new(Size::ZERO, SIZE),
+        );
+        let mut shell = Shell::new(&mut messages);
+        board.as_widget_mut().update(
+            &mut self.tree,
+            event,
+            Place::new(&node),
+            cursor,
+            &self.renderer,
+            &mut clipboard::Null,
+            &mut shell,
+            &Rectangle::with_size(SIZE),
+        );
+        let status = shell.event_status();
+        (status, messages)
     }
 
     pub(crate) fn key(&mut self, typed: &str) -> event::Status {

@@ -1,0 +1,1 @@
+A list of the desktop board that comes back on the screen shows its selected row: the project list after a project, and any list after the help, the preview key or a hidden board. It came back at its top. Another pane starts at its first row, and not as far down as the pane before it.

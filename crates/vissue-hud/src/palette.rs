@@ -458,6 +458,8 @@ pub struct Palette {
     project_selection: icedtea::collection::Selection,
     project_window: icedtea::collection::VisibleWindow,
     task_window: icedtea::collection::VisibleWindow,
+    /// Names the rows that `task_window` is about.
+    task_rows: String,
     task_heights: Vec<f32>,
     detail_split: icedtea::layout::SplitState,
     sash_drag: icedtea::layout::SashDrag,
@@ -588,6 +590,7 @@ impl Palette {
             project_selection: icedtea::collection::Selection::None,
             project_window: icedtea::collection::VisibleWindow::new(480.0),
             task_window: icedtea::collection::VisibleWindow::new(480.0),
+            task_rows: String::new(),
             task_heights: Vec::new(),
             detail_split: icedtea::layout::SplitState::new(icedtea::layout::Axis::Vertical, 0.68),
             sash_drag: icedtea::layout::SashDrag::default(),
@@ -946,6 +949,11 @@ impl Palette {
         self.task_window = window;
     }
 
+    /// Names the rows of the task board: another project, pane or query has others.
+    pub(crate) fn task_rows(&self) -> &str {
+        &self.task_rows
+    }
+
     /// Per-row heights for [`icedtea::widget::virtual_column`].
     pub fn task_heights(&self) -> &[f32] {
         &self.task_heights
@@ -981,8 +989,15 @@ impl Palette {
             BoardRow::Task { index, .. } => *index == self.selected,
             BoardRow::Header { .. } => false,
         });
+        let names = format!("{:?} {:?} {}", self.project, self.filter, self.query);
         let viewport = self.task_window.viewport.max(1.0);
-        let mut scroll = self.task_window.scroll;
+        // How far down the list was says nothing about other rows.
+        let mut scroll = if names == self.task_rows {
+            self.task_window.scroll
+        } else {
+            0.0
+        };
+        self.task_rows = names;
         if let Some(i) = cover {
             let top: f32 = heights.iter().take(i).sum();
             let h = heights.get(i).copied().unwrap_or(0.0);
