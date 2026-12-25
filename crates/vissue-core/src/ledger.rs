@@ -2410,7 +2410,10 @@ Written by a program from before the split.
         assert_eq!(heading.claimed_by(), None);
         let shown = report::show(&layout, "sample-bbbb").unwrap();
         assert!(shown.contains("on the board"), "{shown}");
-        assert!(shown.contains("elsewhere: accept"), "{shown}");
+        let ballots = ops::ballots(&layout, "sample-bbbb").unwrap();
+        assert_eq!(ballots.len(), 1, "{ballots:?}");
+        assert_eq!(ballots[0].agent, "elsewhere");
+        assert_eq!(ballots[0].choice, "accept");
         let store = fs::read(issues_dir(&board).join(file_name("sample-bbbb"))).unwrap();
 
         fs::write(&board, worked + "\n").unwrap();
