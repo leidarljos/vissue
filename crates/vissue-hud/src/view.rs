@@ -1,5 +1,7 @@
 //! Board face on icedtea constructors. Drawing only; logic lives in [`crate::palette`].
 
+use std::sync::LazyLock;
+
 use iced::widget::{Id, Space, button, column, container, mouse_area, row, text};
 use iced::{Alignment, Element, Fill, Length};
 use icedtea::a11y::{A11y, Role};
@@ -13,9 +15,10 @@ use icedtea::variant::Variant;
 use icedtea::widget;
 
 use crate::app::Message;
+use crate::keys::KeyMap;
 use crate::list_start::{Start, starting_at};
 use crate::palette::{
-    BoardFilter, BoardRow, DetailTab, Focus, HudItem, Palette, TreeRow, finished,
+    BoardFilter, BoardRow, CommandHit, DetailTab, Focus, HudItem, Palette, TreeRow, finished,
 };
 use crate::theme;
 
@@ -781,30 +784,67 @@ fn deed_bar(palette: &Palette, tea: Tokens) -> Element<'_, Message> {
     )
 }
 
-fn command_overlay(palette: &Palette, tea: Tokens) -> Element<'_, Message> {
+/// Height of a command's row, with the space to the next one.
+const COMMAND_H: f32 = 28.0;
+/// Width of the column with the keys, enough for `leader+x`.
+const CHORD_W: f32 = 72.0;
+/// The height of every command's row, for the list to add up.
+static COMMAND_HEIGHTS: LazyLock<Vec<f32>> =
+    LazyLock::new(|| vec![COMMAND_H; KeyMap::catalog().len()]);
+
+fn command_row<'a>(hit: &CommandHit, selected: bool, tea: Tokens) -> Element<'a, Message> {
+    let word = |label: &str| {
+        text(label.to_string())
+            .size(tea.body())
+            .font(icedtea::typo::UI)
+            .wrapping(iced::widget::text::Wrapping::None)
+    };
+    let keys: Element<'a, Message> = word(&hit.chord).width(CHORD_W).into();
+    let title: Element<'a, Message> = word(&hit.title).width(Fill).into();
+    let mut line = row![].spacing(8);
+    for kid in icedtea::i18n::order(tea.direction, [keys, title]) {
+        line = line.push(kid);
+    }
+    mouse_area(
+        container(line)
+            .width(Fill)
+            .padding([4, 8])
+            .style(move |_| icedtea::style::list_row(tea, selected)),
+    )
+    .on_press(Message::CommandRun(hit.id))
+    .into()
+}
+
+fn command_list(palette: &Palette, tea: Tokens) -> Element<'_, Message> {
     let hits = palette.command_hits();
-    let selected = palette.command_selected();
-    let mut list = column![].spacing(2).width(Fill);
     if hits.is_empty() {
-        list = list.push(meta(
-            "Nothing matches.",
-            tea,
-            A11y::new("empty", Role::Status),
-        ));
+        return meta("Nothing matches.", tea, A11y::new("empty", Role::Status));
     }
-    for (i, hit) in hits.iter().enumerate() {
-        let on = i == selected;
-        let line = format!("{:<8}  {}", hit.chord, hit.title);
-        list = list.push(
-            mouse_area(
-                container(text(line).size(tea.body()).font(icedtea::typo::UI))
-                    .width(Fill)
-                    .padding([4, 8])
-                    .style(move |_| icedtea::style::list_row(tea, on)),
-            )
-            .on_press(Message::CommandRun(hit.id)),
-        );
-    }
+    let selected = palette.command_selected();
+    let start = Start {
+        rows: palette.command_query().to_string(),
+        scroll: 0.0,
+        selected: Some((selected as f32 * COMMAND_H, COMMAND_H)),
+    };
+    let list = widget::virtual_column(
+        &COMMAND_HEIGHTS[..hits.len().min(COMMAND_HEIGHTS.len())],
+        icedtea::collection::VisibleWindow::new(480.0),
+        2,
+        Some(selected),
+        |_| Message::Noop,
+        |_| Message::Noop,
+        None,
+        tea,
+        move |i| match hits.get(i) {
+            Some(hit) => command_row(hit, i == selected, tea),
+            None => Space::new().height(0).into(),
+        },
+        A11y::new("command-list", Role::List),
+    );
+    starting_at(list, start)
+}
+
+fn command_overlay(palette: &Palette, tea: Tokens) -> Element<'_, Message> {
     let q = palette.command_query();
     let prompt = if q.is_empty() {
         "type to filter actions".to_string()
@@ -820,14 +860,9 @@ fn command_overlay(palette: &Palette, tea: Tokens) -> Element<'_, Message> {
                 A11y::new("commands", Role::Header),
             ),
             meta(prompt, tea, A11y::new("query", Role::Status)),
-            widget::scroll(
-                list.into(),
-                tea,
-                A11y::new("command-list", Role::List),
-                false,
-                None,
-                None::<fn(f32) -> Message>,
-            ),
+            container(command_list(palette, tea))
+                .width(Fill)
+                .height(Fill),
             meta(
                 "enter runs the same handler as the chord",
                 tea,
@@ -1568,6 +1603,38 @@ mod tests {
         screen.named(iced::keyboard::key::Named::Escape);
         assert!(screen.app.palette.browsing());
         assert_shows_the_last_project(&mut screen);
+    }
+
+    #[test]
+    fn the_commands_stand_in_a_column_and_the_list_follows_its_cursor() {
+        let mut screen = crate::screen::Screen::new();
+        screen.key(":");
+        let titles: Vec<String> = screen
+            .app
+            .palette
+            .command_hits()
+            .into_iter()
+            .map(|hit| hit.title)
+            .collect();
+        let seen = |screen: &mut crate::screen::Screen| -> Vec<(String, iced::Rectangle)> {
+            let mut texts = screen.texts();
+            texts.retain(|(text, _)| titles.contains(text));
+            texts
+        };
+        let first = seen(&mut screen);
+        assert!(
+            first.iter().all(|(_, place)| place.x == first[0].1.x),
+            "the titles do not start in one line: {first:?}"
+        );
+        let last = titles.last().expect("a command");
+        assert!(!first.iter().any(|(title, _)| title == last), "all fit");
+        // Up from the first command goes round to the last one.
+        screen.named(iced::keyboard::key::Named::ArrowUp);
+        let end = seen(&mut screen);
+        assert!(
+            end.iter().any(|(title, _)| title == last),
+            "the cursor is on {last}, which is not in {end:?}"
+        );
     }
 
     #[test]
