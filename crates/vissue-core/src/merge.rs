@@ -709,44 +709,131 @@ fn drawer_name(d: &str) -> String {
         .to_uppercase()
 }
 
-/// Drawers by name: the votes drawer per voter, any other as a whole.
+/// What the items of two lists are matched on: a text or a name, and which of
+/// its kind the item is.
+type Key = (String, usize);
+
+/// One item of a list whose order each side keeps.
+struct Item<'a, T: ?Sized> {
+    key: Key,
+    value: &'a T,
+}
+
+/// `names` as keys, each numbered among those of its name.
+fn keyed(names: impl IntoIterator<Item = String>) -> Vec<Key> {
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let number = |name: String| {
+        let nth = seen.entry(name.clone()).or_default();
+        *nth += 1;
+        (name, *nth)
+    };
+    names.into_iter().map(number).collect()
+}
+
+/// The keys of `ours` and `theirs` in one order, in which each side keeps its
+/// own.
+///
+/// An item both sides have waits until both lists come to it, so that what one
+/// side put above it stays above it. Of two items that wait the side that
+/// moved them goes first, and of two that one side each added the lower key
+/// goes first, with those that follow it there. So the order is the same
+/// whichever side is ours.
+fn merge_order<'a, T: ?Sized>(
+    base: &[Item<T>],
+    ours: &'a [Item<T>],
+    theirs: &'a [Item<T>],
+) -> Vec<&'a Key> {
+    let keys = |items: &'a [Item<T>]| items.iter().map(|item| &item.key);
+    let (in_ours, in_theirs): (BTreeSet<_>, BTreeSet<_>) =
+        (keys(ours).collect(), keys(theirs).collect());
+    let shared = |key: &Key| in_ours.contains(key) && in_theirs.contains(key);
+    // Whether a side has the items that all three have in another order.
+    let was: Vec<&Key> = base
+        .iter()
+        .map(|item| &item.key)
+        .filter(|key| shared(key))
+        .collect();
+    let in_base: BTreeSet<&Key> = was.iter().copied().collect();
+    let moved = |items| {
+        !keys(items)
+            .filter(|key| in_base.contains(key))
+            .eq(was.iter().copied())
+    };
+    let leads = (moved(ours), moved(theirs));
+
+    let mut out: Vec<&Key> = Vec::new();
+    let mut placed: BTreeSet<&Key> = BTreeSet::new();
+    let (mut a, mut b) = (keys(ours).peekable(), keys(theirs).peekable());
+    loop {
+        while a.next_if(|key| placed.contains(key)).is_some() {}
+        while b.next_if(|key| placed.contains(key)).is_some() {}
+        let from = match (a.peek(), b.peek()) {
+            (Some(x), Some(y)) => {
+                let theirs_first = match (shared(x), shared(y), leads) {
+                    (true, true, (false, true)) => true,
+                    (true, true, (true, false)) => false,
+                    (x_waits, y_waits, _) => (y_waits, y) < (x_waits, x),
+                };
+                if theirs_first { &mut b } else { &mut a }
+            }
+            (Some(_), None) => &mut a,
+            (None, _) => &mut b,
+        };
+        let Some(first) = from.next() else {
+            return out;
+        };
+        out.push(first);
+        if shared(first) {
+            placed.insert(first);
+        } else {
+            while let Some(next) = from.next_if(|key| !shared(key)) {
+                out.push(next);
+            }
+        }
+    }
+}
+
+fn drawer_items(drawers: &[String]) -> Vec<Item<'_, String>> {
+    let keys = keyed(drawers.iter().map(|drawer| drawer_name(drawer)));
+    let items = keys.into_iter().zip(drawers);
+    items.map(|(key, value)| Item { key, value }).collect()
+}
+
+/// The drawers of both sides. The first of a name on one side is the first of
+/// that name on the other, and the second the second. The votes merge per
+/// voter, any other drawer as a whole.
 fn merge_drawers(
     base: &[String],
     ours: &[String],
     theirs: &[String],
-    clashes: &mut Vec<(String, String)>,
+    clashes: &mut Vec<Clash>,
 ) -> Vec<String> {
-    let find = |set: &[String], name: &str| set.iter().find(|d| drawer_name(d) == name).cloned();
-    let mut names: Vec<String> = Vec::new();
-    for d in ours.iter().chain(theirs) {
-        let n = drawer_name(d);
-        if n != CONFLICT_DRAWER && !names.contains(&n) {
-            names.push(n);
-        }
-    }
+    let [o, a, b] = [base, ours, theirs].map(drawer_items);
     let mut out = Vec::new();
-    for name in names {
-        let (o, a, b) = (find(base, &name), find(ours, &name), find(theirs, &name));
-        if name == VOTES_DRAWER {
-            if let Some(d) = merge_votes(o.as_deref(), a.as_deref(), b.as_deref(), clashes) {
-                out.push(d);
+    for key in merge_order(&o, &a, &b) {
+        let text = |items: &[Item<String>]| {
+            let item = items.iter().find(|item| item.key == *key);
+            item.map(|item| item.value.clone())
+        };
+        let (was, mine, other) = (text(&o), text(&a), text(&b));
+        let (one, both) = pick(&was, &mine, &other);
+        let drawer = match key {
+            // Clash values live only in this drawer. Keep those of both sides,
+            // in one drawer.
+            (name, nth) if name == CONFLICT_DRAWER => {
+                let entries = union_conflicts(ours, theirs);
+                (*nth == 1 && !entries.is_empty()).then(|| render_conflict_drawer(&entries))
             }
-            continue;
-        }
-        let (v, clash) = pick(&o, &a, &b);
-        if clash {
-            clashes.push((format!("drawer {name}"), b.clone().unwrap_or_default()));
-        }
-        if let Some(v) = v {
-            out.push(v);
-        }
-    }
-    // Earlier clash values live only in this drawer. Keep both sides.
-    if let Some(drawer) = union_conflict_drawers(
-        find(ours, CONFLICT_DRAWER).as_deref(),
-        find(theirs, CONFLICT_DRAWER).as_deref(),
-    ) {
-        out.push(drawer);
+            _ if !both => one,
+            (name, _) if name == VOTES_DRAWER => {
+                merge_votes(was.as_deref(), mine.as_deref(), other.as_deref(), clashes)
+            }
+            (name, _) => {
+                clashes.push((format!("drawer {name}"), other.unwrap_or_default()));
+                one
+            }
+        };
+        out.extend(drawer);
     }
     out
 }
@@ -1153,22 +1240,20 @@ fn same_target_list(ours: Option<&String>, theirs: Option<&String>) -> Option<St
     (list == ids(theirs)).then(|| list.into_iter().collect::<Vec<_>>().join(" "))
 }
 
-/// Ours' and theirs' clash entries, deduplicated, in a stable order.
-fn union_conflict_drawers(ours: Option<&str>, theirs: Option<&str>) -> Option<String> {
-    let mut entries = Vec::new();
-    for drawer in [ours, theirs].into_iter().flatten() {
-        for entry in conflict_entries(drawer) {
-            if !entries.contains(&entry) {
-                entries.push(entry);
-            }
-        }
-    }
-    if entries.is_empty() {
-        None
-    } else {
-        entries.sort();
-        Some(render_conflict_drawer(&entries))
-    }
+/// The clash entries that `drawers` hold.
+fn clash_entries(drawers: &[String]) -> Vec<Clash> {
+    let records = drawers
+        .iter()
+        .filter(|drawer| drawer_name_is(drawer, CONFLICT_DRAWER));
+    records
+        .flat_map(|drawer| conflict_entries(drawer))
+        .collect()
+}
+
+/// Ours' and theirs' clash entries, each once, in a stable order.
+fn union_conflicts(ours: &[String], theirs: &[String]) -> Vec<Clash> {
+    let entries: BTreeSet<Clash> = [ours, theirs].into_iter().flat_map(clash_entries).collect();
+    entries.into_iter().collect()
 }
 
 /// The votes drawer, merged by voter and then by revision.
@@ -1857,6 +1942,35 @@ mod tests {
                 assert!(text.contains(part), "{part} is lost: {text}");
             }
         });
+    }
+
+    /// The reader keeps every drawer, also a second one of a name. Each is
+    /// merged with the one at its place among those of its name.
+    #[test]
+    fn a_second_drawer_of_a_name_stays_and_takes_its_own_changes() {
+        let drawer = |name: &str, line: &str| format!(":{name}:\n{line}\n:END:\n");
+        let with = |second: &str| {
+            vec![
+                drawer("NOTES", "first"),
+                drawer("VOTES", "[2026-09-26 Sat] alice: yes"),
+                drawer("NOTES", second),
+                drawer("VOTES", "[2026-09-27 Sun] bob: no"),
+            ]
+        };
+        let base = after(&new_issue(), &[&|h| h.extra_drawers = with("second")]);
+        let titled = after(&base, &[&|h| h.title = "Another title".to_string()]);
+        let grown = after(&base, &[&|h| h.extra_drawers = with("second and more")]);
+        let noted = after(
+            &base,
+            &[&|h| log(h, "Note: \"seen\"", "[2026-09-27 Sun 09:00]")],
+        );
+        for (right, second) in [(&noted, "second"), (&grown, "second and more")] {
+            both_ways([&base, &titled, right], |h, clashes, text| {
+                assert_eq!(clashes, 0, "{text}");
+                assert_eq!(h.title, "Another title", "{text}");
+                assert_eq!(h.extra_drawers, with(second), "{text}");
+            });
+        }
     }
 
     /// Only a list that both sides changed is written anew.
