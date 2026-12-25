@@ -271,9 +271,14 @@ pub fn create(layout: &Layout, project: &str, title: &str, opts: CreateOpts<'_>)
                 crate::sealed::sealed_dir(&path, &id).display()
             ))
         } else {
+            let file = if crate::ledger::is_ledger(&path) {
+                crate::ledger::ledger_file_path(&path, &id)
+            } else {
+                path.clone()
+            };
             Ok(format!(
                 "{id}  TODO  [#{priority}]  {title}\nfile: {}\n",
-                path.display()
+                file.display()
             ))
         }
     })

@@ -270,3 +270,182 @@ fn migrate_ledger_splits_the_project_it_is_given() {
     assert!(root.join("Software/sample/issues/.ledger").is_file());
     assert!(!root.join("Software/other/issues").exists());
 }
+
+/// Two trackers, the second one named by a route, and the projects of both
+/// with an issue each. The commands run with the route in force.
+struct Routed {
+    dir: tempfile::TempDir,
+}
+
+impl Routed {
+    fn new() -> Self {
+        let routed = Self {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        for tracker in ["notes", "work"] {
+            fs::create_dir_all(routed.path(tracker).join("Software")).unwrap();
+        }
+        let config = format!(
+            "[layouts.work]\nroot = \"{}\"\n\n[routes]\nparser = \"work\"\n",
+            routed.path("work").display()
+        );
+        fs::write(routed.path("config.toml"), config).unwrap();
+        for project in ["sample", "parser"] {
+            let filed = routed.run(true, &["q", "-p", project, "An issue"]);
+            assert!(filed.status.success(), "{filed:?}");
+        }
+        routed
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// Run `args` on the first tracker, named with `--root` or by the
+    /// environment alone.
+    fn run(&self, named: bool, args: &[&str]) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_vissue"));
+        command
+            .env_remove("VISSUE_NO_ROUTE")
+            .env_remove("ISSUE_ROOT")
+            .env("VISSUE_CONFIG", self.path("config.toml"))
+            .env("VISSUE_CACHE_DIR", self.path("cache"))
+            .env("VISSUE_AGENT", "alice");
+        if named {
+            command.arg("--root").arg(self.path("notes"));
+        } else {
+            command.env("VISSUE_ROOT", self.path("notes"));
+        }
+        command.args(args).output().expect("run vissue")
+    }
+
+    /// The text of every org file and marker of `tracker`, by path.
+    fn text(&self, tracker: &str) -> Vec<(PathBuf, String)> {
+        let mut found = Vec::new();
+        let mut dirs = vec![self.path(tracker)];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_none_or(|ext| ext != "lock") {
+                    let text = fs::read_to_string(&path).unwrap();
+                    found.push((path, text));
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+}
+
+/// A route sends a project to its tracker whatever `--root` says. A command
+/// over whole trackers has no project to send, so it writes to the tracker it
+/// was given and leaves the one a route names alone.
+#[test]
+fn a_rewrite_of_whole_trackers_keeps_to_the_root_it_is_given() {
+    let trackers = Routed::new();
+    let board = trackers.path("work").join("Software/parser/issues.org");
+    let id = fs::read_to_string(&board)
+        .unwrap()
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(":ID:"))
+        .unwrap()
+        .trim()
+        .to_string();
+    let claimed = trackers.run(true, &["claim", &id]);
+    assert!(claimed.status.success(), "{claimed:?}");
+    // A property under its old name, which `normalize` moves.
+    let old = fs::read_to_string(&board)
+        .unwrap()
+        .replace(":ID:", ":EFFORT: 1h\n:ID:");
+    fs::write(&board, old).unwrap();
+    let before = trackers.text("work");
+
+    let rewrites = [
+        &["normalize"][..],
+        &["release", "--holder", "alice"],
+        &["migrate-ledger"],
+    ];
+    for args in rewrites {
+        let out = trackers.run(true, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        assert_eq!(trackers.text("work"), before, "{args:?}");
+    }
+    assert!(
+        trackers
+            .path("notes/Software/sample/issues/.ledger")
+            .is_file()
+    );
+
+    // With the root from the environment alone each command covers both, and
+    // says which tracker a report is about.
+    let mut last = before;
+    for args in rewrites {
+        let out = trackers.run(false, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        let said = String::from_utf8_lossy(&out.stdout).to_string();
+        for tracker in ["notes", "work"] {
+            let heading = format!("{}:", trackers.path(tracker).join("Software").display());
+            assert!(said.lines().any(|line| line == heading), "{said}");
+        }
+        let text = trackers.text("work");
+        assert_ne!(text, last, "{args:?}");
+        last = text;
+    }
+    assert!(
+        trackers
+            .path("work/Software/parser/issues/.ledger")
+            .is_file()
+    );
+}
+
+/// One tracker with a clash does not keep the next from its turn, and the
+/// error names what was written.
+#[test]
+fn a_clash_in_one_tracker_leaves_the_report_of_the_others() {
+    let trackers = Routed::new();
+    let split = trackers.run(true, &["migrate-ledger"]);
+    assert!(split.status.success(), "{split:?}");
+    // The same title changes on the board and in the ledger.
+    let board = trackers.path("notes/Software/sample/issues.org");
+    let text = fs::read_to_string(&board).unwrap();
+    fs::write(&board, text.replace("An issue", "Named on the board")).unwrap();
+    let file = org_files(&trackers.path("notes/Software/sample/issues")).remove(0);
+    append(&file, "%% title 19\nNamed in the ledger\n");
+
+    let out = trackers.run(false, &["migrate-ledger"]);
+    assert!(!out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(said.contains("stay as they are"), "{said}");
+    assert!(said.contains("parser: 1 issue(s)"), "{said}");
+    assert!(
+        trackers
+            .path("work/Software/parser/issues/.ledger")
+            .is_file()
+    );
+}
+
+#[test]
+fn a_create_names_the_file_it_wrote() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let said = |title: &str| {
+        let out = vissue(root, &["create", "-p", "sample", title]);
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let file = text.lines().find_map(|line| line.strip_prefix("file: "));
+        PathBuf::from(file.unwrap())
+    };
+    assert_eq!(
+        said("On the board"),
+        root.join("Software/sample/issues.org")
+    );
+    vissue(root, &["migrate-ledger"]);
+    let file = said("In a file of its own");
+    assert!(
+        file.starts_with(root.join("Software/sample/issues")),
+        "{file:?}"
+    );
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("In a file of its own"), "{text}");
+}
