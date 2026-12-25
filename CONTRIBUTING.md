@@ -30,6 +30,32 @@ Before changing file rewrites, add a fixture that includes properties, body
 text, LOGBOOK entries, and CLOCK entries. Tests must show that data outside the
 operation's ownership remains unchanged.
 
+### Looking at the desktop board
+
+Look at a change to `crates/vissue-hud` before it lands. The walkthrough starts
+the board on a virtual display, over a tracker with invented projects, presses
+keys as a person would, and keeps one picture per step:
+
+```console
+cargo build --release -p vissue-hud
+scripts/hud/walkthrough.py /tmp/board
+```
+
+It needs Python 3, `Xvfb`, `libX11` and `libXtst` (`xvfb libxtst6` on Debian),
+and no graphics card. The directory has to be new or empty.
+
+- `NN-STEP.png` is a copy of the board's own window after the step.
+- `timings.json` says what each step shows, and the milliseconds from its last
+  key press to the first changed picture. The bar is 100 ms. A step above it is
+  marked and does not fail the walk, because a busy machine is slow too.
+- The exit status is 1 when a step leaves the picture as it was, when a picture
+  is empty, and when the board stops. A step that failed keeps no picture.
+
+Walk through the board without the change as well (`--board PATH` takes another
+binary) and compare the pictures step by step. `STEPS` in the script is the list
+of steps and `scripts/hud/lantern.org` is the project it opens. A new view of the
+board gets a step there.
+
 ## Documentation
 
 The site sources are Org under `docs/orgmode/`, exported to RST and rendered
