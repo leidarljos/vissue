@@ -1,1 +1,0 @@
-A per-issue file that another program started with the heading alone now reads whole: its state, claims, votes and notes were taken for body text. The next write puts the missing lines in, `vissue check` names such a file, and `vissue normalize` repairs a whole project. A file that lost its last line break no longer loses the next record. The reference describes the format.

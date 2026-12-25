@@ -1,1 +1,0 @@
-`vissue hygiene` parsed the whole tracker up to five times and now parses it once. `vissue graph` over every project and `vissue check` no longer go through every issue again for each project or each link.

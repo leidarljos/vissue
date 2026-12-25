@@ -1,1 +1,0 @@
-The cache of folded per-issue files moved from `ledger-v1` to `ledger-v2` under the cache directory, because a stored fold of a damaged file would have kept its old reading. A file of the old format goes away once nothing has written it for a day.
