@@ -349,9 +349,9 @@ fn only_an_open_blocker_marks_a_ticket_as_blocked() {
         assert_eq!(header, !row.is_empty(), "the header and the row disagree");
         row
     };
-    assert_eq!(blockers(), [here.clone(), there.clone()]);
+    assert_eq!(blockers(), [here.as_str(), there.as_str()]);
     ops::update(&layout, &here, Some("DONE"), None, None, None).expect("done");
-    assert_eq!(blockers(), [there.clone()], "the one in the other project");
+    assert_eq!(blockers(), [there.as_str()], "the one in the other project");
     ops::update(&layout, &there, Some("DONE"), None, None, None).expect("done");
     assert!(blockers().is_empty(), "both are done");
 }
