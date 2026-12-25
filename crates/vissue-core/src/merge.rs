@@ -223,8 +223,8 @@ fn stand_in(
     let statistics = older.filter(|_| a.statistics.is_some() && b.statistics.is_some());
     let shared = |x: &str, y: &str| {
         let (short, long) = if x.len() < y.len() { (x, y) } else { (y, x) };
-        let begins = long.starts_with(short);
-        begins.then(|| short.to_string()).unwrap_or_default()
+        let shared = if long.starts_with(short) { short } else { "" };
+        shared.to_string()
     };
     let heading = IssueHeading {
         id: a.id.clone(),
