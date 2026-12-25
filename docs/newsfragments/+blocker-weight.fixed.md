@@ -1,0 +1,1 @@
+A merge keeps one weight per blocker. Two branches that gave one blocker different weights left both in the list, where the first counted. It is a clash now, with theirs in the `:MERGE_CONFLICT:` drawer, and a weight that only one branch changed stands.

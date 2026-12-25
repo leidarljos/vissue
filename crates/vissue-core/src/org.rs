@@ -1622,6 +1622,15 @@ pub fn format_edge_list(edges: &[(String, f64)]) -> String {
         .join(" ")
 }
 
+/// The edges of one id list, each id once. Inverse of [`format_edge_list`].
+pub(crate) fn parse_edge_list(raw: &str) -> Vec<(String, f64)> {
+    let mut edges = Vec::new();
+    for token in split_id_list(raw) {
+        push_edge_token(&mut edges, &token);
+    }
+    edges
+}
+
 /// Shortest decimal that round-trips the weights the writer emits.
 pub fn format_weight(weight: f64) -> String {
     let text = format!("{weight:.10}");

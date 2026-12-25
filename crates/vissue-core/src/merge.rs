@@ -28,6 +28,7 @@ use anyhow::anyhow;
 use crate::error::Result;
 use crate::model::{CLAIMED_AT, CLAIMED_BY, IssueHeading, LogEntry, claim_released_note};
 use crate::ops::{VOTES_DRAWER, drawer_name_is, is_terminal, keeps_claim, parse_ballot};
+use crate::org::{format_edge_list, format_edge_token, is_default_weight, parse_edge_list};
 use crate::props::CLOSED;
 use crate::store::IssueDoc;
 
@@ -476,6 +477,8 @@ fn merge_properties(
             kept.cloned()
         } else if LIST_PROPERTIES.contains(&k.as_str()) {
             merge_tokens(k, was, mine, other)
+        } else if k == crate::props::BLOCKED_BY {
+            merge_blockers(was, mine, other, clashes)
         } else if k == crate::props::TARGETS
             && let Some(list) = same_target_list(mine, other)
         {
@@ -629,12 +632,10 @@ fn record_clashes(h: &mut IssueHeading, clashes: &[Clash]) {
 /// Land fields `TARGET`, `QUORUM`, and `LANDERS` stay off this list. A clash
 /// keeps ours in the property and theirs in the `:MERGE_CONFLICT:` drawer, and
 /// the note reports it. Folding them as tokens would drop the clash.
-const LIST_PROPERTIES: &[&str] = &[
-    crate::props::DEEDS,
-    crate::props::BLOCKED_BY,
-    crate::props::FILES,
-    crate::props::TAGS,
-];
+///
+/// `BLOCKED_BY` is a set too, but each of its edges has a weight, so it goes
+/// through [`merge_blockers`].
+const LIST_PROPERTIES: &[&str] = &[crate::props::DEEDS, crate::props::FILES, crate::props::TAGS];
 
 /// A set property merged by token: ours as written, less what either side
 /// removed, then what theirs added.
@@ -669,6 +670,42 @@ fn merge_tokens(
         }
     }
     (!out.is_empty()).then(|| out.join(if tags { "," } else { " " }))
+}
+
+/// The blockers of both sides, one edge at a time and in the order of
+/// [`merge_tokens`]. An edge has one weight, so a side that changed it has its
+/// way, and two changes to one edge are a clash.
+fn merge_blockers(
+    base: Option<&String>,
+    ours: Option<&String>,
+    theirs: Option<&String>,
+    clashes: &mut Vec<Clash>,
+) -> Option<String> {
+    let edges = |raw: Option<&String>| raw.map(|raw| parse_edge_list(raw)).unwrap_or_default();
+    let (o, a, b) = (edges(base), edges(ours), edges(theirs));
+    let weight = |edges: &[(String, f64)], id: &str| {
+        let edge = edges.iter().find(|(seen, _)| seen == id);
+        edge.map(|(_, weight)| *weight)
+    };
+    let added = b.iter().filter(|(id, _)| weight(&a, id).is_none());
+    let mut out: Vec<(String, f64)> = Vec::new();
+    for (id, _) in a.iter().chain(added) {
+        let (was, mine, other) = (weight(&o, id), weight(&a, id), weight(&b, id));
+        let (one, both) = pick(&was, &mine, &other);
+        let kept = match (was, mine, other) {
+            _ if !both => one,
+            // New on both sides, and one of them did not weigh it.
+            (None, Some(default), named) if is_default_weight(default) => named,
+            (None, named, Some(default)) if is_default_weight(default) => named,
+            _ => {
+                let lost = other.map(|weight| format_edge_token(id, weight));
+                clashes.push((format!("blocker {id}"), lost.unwrap_or_default()));
+                mine
+            }
+        };
+        out.extend(kept.map(|weight| (id.clone(), weight)));
+    }
+    (!out.is_empty()).then(|| format_edge_list(&out))
 }
 
 /// Both sides' logbook lines, newest first, less a line one side removed.
@@ -2044,6 +2081,74 @@ mod tests {
             tags.sort();
             let expected = ["area/io", "needs-docs", "needs-review", "on hold"];
             assert_eq!(tags, expected, "{text}");
+        });
+    }
+
+    /// `h` with `blockers` in its list.
+    fn blocked(h: &IssueHeading, blockers: &str) -> IssueHeading {
+        after(
+            h,
+            &[&|h| {
+                let key = crate::props::BLOCKED_BY.to_string();
+                h.properties.insert(key, blockers.to_string());
+            }],
+        )
+    }
+
+    /// One blocker has one weight. Two sides that weighed it differently
+    /// disagree, and the issue says so.
+    #[test]
+    fn two_weights_of_one_blocker_are_a_clash() {
+        let base = blocked(&new_issue(), "acme-1 acme-2");
+        let left = blocked(&base, "acme-1*2 acme-2 acme-3");
+        let right = blocked(&base, "acme-1*3 acme-2 acme-4");
+        both_ways([&base, &left, &right], |h, clashes, text| {
+            assert_eq!(clashes, 1, "{text}");
+            let blockers = h.properties[crate::props::BLOCKED_BY].as_str();
+            let (kept, lost) = match on_record(h, "blocker acme-1").as_deref() {
+                Some("acme-1*3") => ("acme-1*2 acme-2 acme-3 acme-4", "3"),
+                Some("acme-1*2") => ("acme-1*3 acme-2 acme-4 acme-3", "2"),
+                other => panic!("{other:?}: {text}"),
+            };
+            assert_eq!(blockers, kept, "without the weight {lost}: {text}");
+        });
+    }
+
+    /// A weight that one side set stands, also where the other side added a
+    /// blocker or named the same new one without a weight.
+    #[test]
+    fn a_weight_that_one_side_set_stands() {
+        for (base, left, right, expected) in [
+            ("acme-1", "acme-1*2", "acme-1 acme-2", "acme-1*2 acme-2"),
+            ("acme-1*2", "acme-1", "acme-1*2 acme-2", "acme-1 acme-2"),
+            (
+                "acme-1",
+                "acme-1 acme-2*3",
+                "acme-1 acme-2",
+                "acme-1 acme-2*3",
+            ),
+        ] {
+            let sides = [base, left, right].map(|list| blocked(&new_issue(), list));
+            both_ways(sides.each_ref(), |h, clashes, text| {
+                assert_eq!(clashes, 0, "{text}");
+                let blockers = h.properties[crate::props::BLOCKED_BY].as_str();
+                assert_eq!(blockers, expected, "{text}");
+            });
+        }
+    }
+
+    /// One side drops a blocker and the other weighs it anew.
+    #[test]
+    fn a_blocker_dropped_here_and_weighed_there_is_a_clash() {
+        let base = blocked(&new_issue(), "acme-1 acme-2");
+        let dropped = blocked(&base, "acme-2");
+        let weighed = blocked(&base, "acme-1*3 acme-2");
+        both_ways([&base, &dropped, &weighed], |h, clashes, text| {
+            assert_eq!(clashes, 1, "{text}");
+            let blockers = h.properties[crate::props::BLOCKED_BY].as_str();
+            let lost = on_record(h, "blocker acme-1").unwrap();
+            let expected = [("acme-2", "acme-1*3"), ("acme-1*3 acme-2", "")];
+            assert!(expected.contains(&(blockers, lost.as_str())), "{text}");
         });
     }
 
