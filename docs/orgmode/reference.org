@@ -384,7 +384,9 @@ Usage: =vissue consensus [OPTIONS] <ID>=
 
 Split each =issues.org= into one append-only file per issue.
 
-After this, a note or a field change appends to =PROJECT/issues/ID.org= and =issues.org= is not written. Run it again when an older vissue has written to =issues.org= since: it copies what is new there, and names an issue that changed on both sides. =--dry-run= reports the split and writes nothing. =--freeze-shows= holds every project lock, writes both show dumps, and then performs the split.
+After this, a note or a field change appends to =PROJECT/issues/ID.org= and =issues.org= is not written. =--dry-run= reports the split and writes nothing. =--freeze-shows= holds every project lock, writes both show dumps, and then performs the split.
+
+Run it again when an older vissue has written to =issues.org= since. It copies what is new there, and merges an issue that changed on both sides as =merge-driver= does. A clash is named and stays as it is.
 
 Usage: =vissue migrate-ledger [OPTIONS]=
 
@@ -1381,7 +1383,10 @@ alone. It exits 1 where a reader, or an older vissue, misses something. It
 warns where all is read: at a conflict marker between whole records, and at a
 count that takes in the line break below its text. =normalize= writes the
 head and the counts, and =migrate-ledger= run again copies what an older
-vissue added to =issues.org= since the split.
+vissue added to =issues.org= since the split. An issue that changed in both
+places merges as two branches do: deeds, notes, ballots and tags of both stay,
+the later state stands with its =CLOSED= stamp, and a close settles a claim
+taken before it.
 
 * JSONL export schema
 

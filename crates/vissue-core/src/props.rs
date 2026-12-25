@@ -16,6 +16,8 @@ use crate::org::{
 pub const ID: &str = "ID";
 /// Capture / org-expiry stamp. Shared meaning, shared name.
 pub const CREATED: &str = "CREATED";
+/// When the issue reached a done state. Org writes it on the planning line.
+pub const CLOSED: &str = "CLOSED";
 /// Org effort estimate. `org-effort-property` defaults to this spelling.
 pub const EFFORT: &str = "Effort";
 /// Per-heading agenda category. File-level `#+CATEGORY:` is the default.
