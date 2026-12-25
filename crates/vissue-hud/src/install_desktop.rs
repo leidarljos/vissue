@@ -12,6 +12,11 @@ pub use crate::place::OVERLAY_APP_ID;
 /// Human name.
 pub const APP_NAME: &str = "vissue HUD";
 
+/// Name of the launcher's icon in the icon theme.
+const ICON_NAME: &str = "vissue-hud";
+/// The mark of the project. The crate is packaged alone, so it has a copy.
+const ICON: &str = include_str!("../assets/vissue-hud.svg");
+
 /// Sway fragment: float/sticky overlay + bindsym toggle.
 #[must_use]
 pub fn sway_overlay_rules() -> String {
@@ -58,6 +63,10 @@ pub fn install(home: &Path, exe: &Path, xdg_data: Option<&Path>) -> io::Result<R
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".config"));
+    write_files(&data, &config, exe)
+}
+
+fn write_files(data: &Path, config: &Path, exe: &Path) -> io::Result<Report> {
     let mut report = Report::default();
 
     let apps = data.join("applications");
@@ -73,7 +82,7 @@ pub fn install(home: &Path, exe: &Path, xdg_data: Option<&Path>) -> io::Result<R
              Comment=Summonable vissue task board\n\
              Exec={exec}\n\
              TryExec={exec}\n\
-             Icon=vissue-hud\n\
+             Icon={ICON_NAME}\n\
              Terminal=false\n\
              Categories=Utility;ProjectManagement;\n\
              StartupWMClass={APP_ID}\n\
@@ -81,6 +90,12 @@ pub fn install(home: &Path, exe: &Path, xdg_data: Option<&Path>) -> io::Result<R
         ),
     )?;
     report.wrote.push(desktop);
+
+    let icons = data.join("icons/hicolor/scalable/apps");
+    fs::create_dir_all(&icons)?;
+    let icon = icons.join(ICON_NAME).with_extension("svg");
+    fs::write(&icon, ICON)?;
+    report.wrote.push(icon);
 
     let vissue_cfg = config.join("vissue");
     fs::create_dir_all(&vissue_cfg)?;
@@ -129,6 +144,26 @@ mod tests {
         let rule = format!("[app_id=\"^{}$\"]", overlay.application_id);
         assert_eq!(sway_overlay_rules().matches(&rule).count(), 3, "{rule}");
         assert_eq!(APP_ID, popout.application_id);
+    }
+
+    /// A launcher whose icon is not in the theme shows a blank square.
+    #[test]
+    fn the_launcher_names_an_icon_that_the_install_writes() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("share");
+        write_files(&data, &root.path().join("config"), Path::new("/bin/true")).unwrap();
+        let desktop = fs::read_to_string(data.join("applications/vissue-hud.desktop")).unwrap();
+        let name = desktop
+            .lines()
+            .find_map(|line| line.strip_prefix("Icon="))
+            .expect("an icon");
+        let icon = data.join(format!("icons/hicolor/scalable/apps/{name}.svg"));
+        assert_eq!(fs::read_to_string(icon).unwrap(), ICON);
+
+        let mark = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/logo-mark.svg");
+        if let Ok(mark) = fs::read_to_string(mark) {
+            assert_eq!(ICON, mark, "the crate's copy of the mark is out of date");
+        }
     }
 
     #[test]
