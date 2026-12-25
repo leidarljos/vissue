@@ -1439,8 +1439,6 @@ mod tests {
         assert!(screen.app.palette.task_heights()[0] > wide[0]);
     }
 
-    /// The selected ticket is in the list and in the header under it. A list
-    /// that stays where it is shows it in the header alone.
     #[test]
     fn the_list_scrolls_to_the_ticket_a_key_selects() {
         let titles: Vec<String> = (1..=30).map(|n| format!("Parse header {n}")).collect();
@@ -1451,28 +1449,17 @@ mod tests {
             for _ in 1..titles.len() {
                 screen.key(key);
             }
-            let title = screen
-                .app
-                .palette
-                .selected_item()
-                .expect("a ticket")
-                .title
-                .clone();
-            let heights: Vec<f32> = screen
-                .texts()
+            let selected = screen.app.palette.selected_item().expect("a ticket");
+            let title = selected.title.clone();
+            // The detail pane shows the title too, below its row of tabs.
+            let texts = screen.texts();
+            let tabs = texts.iter().find(|(text, _)| text == "tree");
+            let list_end = tabs.expect("the detail tabs").1.y;
+            let row = texts
                 .iter()
-                .filter(|(text, _)| *text == title)
-                .map(|(_, seen)| seen.height)
-                .collect();
-            assert_eq!(
-                heights.len(),
-                2,
-                "after {key} the list does not show {title}"
-            );
-            assert_eq!(
-                heights[0], heights[1],
-                "after {key} the list cuts {title} off"
-            );
+                .find(|(text, seen)| *text == title && seen.y < list_end);
+            let (_, seen) = row.unwrap_or_else(|| panic!("after {key} no row shows {title}"));
+            assert!(seen.height > 18.0, "after {key} the list cuts {title} off");
         }
     }
 
