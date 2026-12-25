@@ -1024,7 +1024,7 @@ pub fn update_as_with_opts(
                 }
             }
             if repeated.is_empty() {
-                crate::props::insert(&mut h.properties, "CLOSED", LogEntry::now());
+                crate::props::insert(&mut h.properties, crate::props::CLOSED, LogEntry::now());
                 changed.push("CLOSED stamped".to_string());
             } else {
                 crate::props::insert(&mut h.properties, "LAST_REPEAT", LogEntry::now());
@@ -1045,8 +1045,8 @@ pub fn update_as_with_opts(
                     repeated.join(", ")
                 ));
             }
-        } else if was_done && !now_done && h.properties.contains_key("CLOSED") {
-            crate::props::remove(&mut h.properties, "CLOSED");
+        } else if was_done && !now_done && h.properties.contains_key(crate::props::CLOSED) {
+            crate::props::remove(&mut h.properties, crate::props::CLOSED);
             changed.push("CLOSED cleared".to_string());
         }
 

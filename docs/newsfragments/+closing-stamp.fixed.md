@@ -1,0 +1,1 @@
+A merge takes the `CLOSED` stamp from the side whose state stands. It could leave the stamp on an issue that was open again, or report a clash where the later close had already won. A close also settles a claim that was taken before it.

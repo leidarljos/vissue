@@ -46,7 +46,7 @@ pub(crate) fn with_setup_file_cache<R>(cache: &SetupFileCache, f: impl FnOnce() 
 }
 
 /// Keywords Org writes on the planning line, in the order Org writes them.
-pub const PLANNING_KEYS: &[&str] = &["CLOSED", "SCHEDULED", "DEADLINE"];
+pub const PLANNING_KEYS: &[&str] = &[crate::props::CLOSED, "SCHEDULED", "DEADLINE"];
 
 /// Whether `c` may appear in an Org tag (`[[:alnum:]_@#%]+`).
 pub fn is_org_tag_char(c: char) -> bool {

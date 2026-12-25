@@ -675,7 +675,7 @@ pub fn merge_file(base: &str, ours: &str, theirs: &str) -> Result<crate::merge::
     if o.id != a.id || o.id != b.id {
         return Err(anyhow!("merge: the three sides name different issues").into());
     }
-    let (merged, conflicts) = crate::merge::merge_one(&o, &a, &b);
+    let (merged, clashes) = crate::merge::merge_one(&o, &a, &b);
     let mut text = ledger_log::headed(ours, "").unwrap_or_else(|| ours.to_string());
     if !text.ends_with('\n') {
         text.push('\n');
@@ -701,7 +701,10 @@ pub fn merge_file(base: &str, ours: &str, theirs: &str) -> Result<crate::merge::
             anyhow!("merge: the merged file does not fold back to the merged issue").into(),
         );
     }
-    Ok(crate::merge::Merged { text, conflicts })
+    Ok(crate::merge::Merged {
+        text,
+        conflicts: clashes.len(),
+    })
 }
 
 /// Whether `text` is a per-issue ledger file rather than a project board.
@@ -925,6 +928,9 @@ impl<'a> CatchUp<'a> {
     }
 
     /// Queue what `heading`, as the board has it, adds to `existing`.
+    ///
+    /// The board and the file are two branches of the heading that was copied,
+    /// so they merge as branches do in [`crate::merge`].
     fn update(
         &mut self,
         issues_org: &Path,
@@ -932,22 +938,31 @@ impl<'a> CatchUp<'a> {
         heading: &IssueHeading,
     ) -> Result<()> {
         let snapshot = snapshot_heading(issues_org, &existing.source)?;
-        if existing.tombstoned {
+        if heading.render() == snapshot.render() {
             // The board keeps every issue it had at the split, a removed or
             // refiled one too.
-            if heading.render() != snapshot.render() {
-                self.clashes.push(format!(
-                    "{}: tombstoned in the ledger and changed on the board",
-                    heading.id
-                ));
-            }
+            return Ok(());
+        }
+        if existing.tombstoned {
+            self.clashes.push(format!(
+                "{}: tombstoned in the ledger and changed on the board",
+                heading.id
+            ));
+            return Ok(());
+        }
+        let (merged, clashes) = crate::merge::merge_one(&snapshot, &existing.heading, heading);
+        if !clashes.is_empty() {
+            self.clashes.push(format!(
+                "{}: {} changed on the board and in the ledger",
+                heading.id,
+                clashes.join(", ")
+            ));
             return Ok(());
         }
         let mut records = Vec::new();
-        match queue_merge(&mut records, &snapshot, &existing.heading, heading) {
-            Ok(()) if records.is_empty() => {}
-            Ok(()) => self.updates.push((existing, records)),
-            Err(clash) => self.clashes.push(clash.to_string()),
+        push_diff(&mut records, &existing.heading, &merged);
+        if !records.is_empty() {
+            self.updates.push((existing, records));
         }
         Ok(())
     }
@@ -991,165 +1006,6 @@ fn snapshot_heading(issues_org: &Path, source: &str) -> Result<IssueHeading> {
         .into_iter()
         .next()
         .ok_or_else(|| anyhow!("ledger snapshot has no heading").into())
-}
-
-fn queue_merge(
-    buf: &mut Vec<u8>,
-    snapshot: &IssueHeading,
-    folded: &IssueHeading,
-    board: &IssueHeading,
-) -> Result<()> {
-    queue_str(
-        buf,
-        &board.id,
-        "state",
-        "state",
-        &snapshot.state,
-        &folded.state,
-        &board.state,
-    )?;
-    if let Some(priority) = board_decision(
-        &board.id,
-        "priority",
-        &snapshot.priority,
-        &folded.priority,
-        &board.priority,
-    )? {
-        push_op(buf, "priority", &priority.to_string());
-    }
-    queue_str(
-        buf,
-        &board.id,
-        "title",
-        "title",
-        &snapshot.title,
-        &folded.title,
-        &board.title,
-    )?;
-    if let Some(statistics) = board_decision(
-        &board.id,
-        "statistics",
-        &snapshot.statistics,
-        &folded.statistics,
-        &board.statistics,
-    )? {
-        push_op(buf, "statistics", statistics.as_deref().unwrap_or(""));
-    }
-    if let Some(tags) = board_decision(
-        &board.id,
-        "tags",
-        &snapshot.org_tags,
-        &folded.org_tags,
-        &board.org_tags,
-    )? {
-        push_op(buf, "org-tags", &tags.join("\n"));
-    }
-    queue_props(buf, snapshot, folded, board)?;
-    if let Some(drawers) = board_decision(
-        &board.id,
-        "drawers",
-        &snapshot.extra_drawers,
-        &folded.extra_drawers,
-        &board.extra_drawers,
-    )? {
-        push_op(buf, "drawers", &drawers.concat());
-    }
-    queue_str(
-        buf,
-        &board.id,
-        "body",
-        "body",
-        &snapshot.body,
-        &folded.body,
-        &board.body,
-    )?;
-    queue_log(buf, folded, board);
-    Ok(())
-}
-
-fn queue_str(
-    buf: &mut Vec<u8>,
-    id: &str,
-    field: &str,
-    op: &str,
-    snapshot: &str,
-    folded: &str,
-    board: &str,
-) -> Result<()> {
-    if let Some(value) = board_decision(id, field, snapshot, folded, board)? {
-        push_op(buf, op, value);
-    }
-    Ok(())
-}
-
-fn queue_props(
-    buf: &mut Vec<u8>,
-    snapshot: &IssueHeading,
-    folded: &IssueHeading,
-    board: &IssueHeading,
-) -> Result<()> {
-    let mut keys: BTreeSet<&str> = BTreeSet::new();
-    for key in snapshot
-        .properties
-        .keys()
-        .chain(folded.properties.keys())
-        .chain(board.properties.keys())
-    {
-        if key != "ID" {
-            keys.insert(key.as_str());
-        }
-    }
-    for key in keys {
-        let previous = snapshot.properties.get(key);
-        let current = folded.properties.get(key);
-        let seen = board.properties.get(key);
-        if seen == current || seen == previous {
-            continue;
-        }
-        if current == previous {
-            match seen {
-                Some(value) => push_op(buf, "prop", &format!("{key}\n{value}")),
-                None => push_op(buf, "prop-del", key),
-            }
-            continue;
-        }
-        return Err(anyhow!(
-            "{}: property {key} changed on the board and in the ledger",
-            board.id
-        )
-        .into());
-    }
-    Ok(())
-}
-
-fn queue_log(buf: &mut Vec<u8>, folded: &IssueHeading, board: &IssueHeading) {
-    let missing: Vec<&LogEntry> = board
-        .logbook
-        .iter()
-        .filter(|entry| !folded.logbook.contains(entry))
-        .collect();
-    for entry in missing.into_iter().rev() {
-        push_op(buf, "log", &entry.render());
-    }
-}
-
-/// `Some(board)` when the board moved this value and the ledger still has
-/// the copied one. `None` when the ledger already has the board value, or
-/// the ledger moved and the board did not. Both moved apart is an error.
-fn board_decision<'a, T: PartialEq + ?Sized>(
-    id: &str,
-    field: &str,
-    snapshot: &'a T,
-    folded: &'a T,
-    board: &'a T,
-) -> Result<Option<&'a T>> {
-    if board == folded || board == snapshot {
-        return Ok(None);
-    }
-    if folded == snapshot {
-        return Ok(Some(board));
-    }
-    Err(anyhow!("{id}: {field} changed on the board and in the ledger").into())
 }
 
 fn board_digest(bytes: &[u8]) -> String {
@@ -2513,6 +2369,60 @@ Written by a program from before the split.
         assert!(shown.contains("State:    DONE"), "{shown}");
         let again = migrate(&layout, false).unwrap();
         assert!(again.contains("skipped"), "{again}");
+    }
+
+    /// An older vissue claimed an issue on the board, cited a deed and took a
+    /// ballot there. This one cited another deed and closed it. The two merge
+    /// as two branches do: every deed, note and ballot stays, the close
+    /// stands, and it settles the claim. The next run finds nothing to do.
+    #[test]
+    fn a_catch_up_merges_an_issue_that_both_sides_worked_on() {
+        let (_dir, layout) = layout_with_fixture();
+        let board = layout.project_issues_path("sample");
+        migrate(&layout, false).unwrap();
+        ops::deed(&layout, "sample-bbbb", &["deed-ledger".into()], &[]).unwrap();
+        ops::update(&layout, "sample-bbbb", Some("DONE"), None, None, None).unwrap();
+        let text = fs::read_to_string(&board).unwrap();
+        let worked = text.replace(
+            ":BLOCKED_BY: sample-aaaa\n:END:\n",
+            ":BLOCKED_BY: sample-aaaa\n\
+             :CLAIMED_BY: elsewhere\n\
+             :CLAIMED_AT: [2026-10-05 Mon 09:00]\n\
+             :DEEDS:      deed-board\n\
+             :END:\n\
+             :LOGBOOK:\n\
+             - Note: \"on the board\" [2026-10-05 Mon 10:00]\n\
+             :END:\n\
+             :VOTES:\n\
+             [2026-10-05 Mon] elsewhere: accept\n\
+             :END:\n",
+        );
+        assert_ne!(worked, text);
+        fs::write(&board, &worked).unwrap();
+
+        let caught = migrate(&layout, false).unwrap();
+        assert!(caught.contains("caught up 1 issue(s)"), "{caught}");
+        let (heading, _, _) = crate::store::find_by_id(&layout, "sample-bbbb")
+            .unwrap()
+            .unwrap();
+        assert_eq!(heading.state, "DONE");
+        assert_eq!(heading.properties["DEEDS"], "deed-ledger deed-board");
+        assert_eq!(heading.claimed_by(), None);
+        let shown = report::show(&layout, "sample-bbbb").unwrap();
+        assert!(shown.contains("on the board"), "{shown}");
+        let ballots = ops::ballots(&layout, "sample-bbbb").unwrap();
+        assert_eq!(ballots.len(), 1, "{ballots:?}");
+        assert_eq!(ballots[0].agent, "elsewhere");
+        assert_eq!(ballots[0].choice, "accept");
+        let store = fs::read(issues_dir(&board).join(file_name("sample-bbbb"))).unwrap();
+
+        fs::write(&board, worked + "\n").unwrap();
+        let again = migrate(&layout, false).unwrap();
+        assert!(again.contains("no heading change"), "{again}");
+        assert_eq!(
+            fs::read(issues_dir(&board).join(file_name("sample-bbbb"))).unwrap(),
+            store
+        );
     }
 
     /// The board keeps an issue the ledger has moved to another project. A
