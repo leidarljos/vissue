@@ -4,22 +4,24 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Overlay app_id (Sway float/sticky).
-pub const OVERLAY_APP_ID: &str = "me.leidarljos.vissue-hud.overlay";
 /// Decorated / pop-out app_id.
-pub const APP_ID: &str = "me.leidarljos.vissue-hud";
+pub use crate::app::POPOUT_APP_ID as APP_ID;
+/// Overlay app_id (Sway float/sticky).
+pub use crate::place::OVERLAY_APP_ID;
+
 /// Human name.
 pub const APP_NAME: &str = "vissue HUD";
 
 /// Sway fragment: float/sticky overlay + bindsym toggle.
 #[must_use]
 pub fn sway_overlay_rules() -> String {
+    let overlay = crate::place::overlay_criteria();
     format!(
         "# vissue overlay ({OVERLAY_APP_ID}). Include from sway config:\n\
          #   include ~/.config/vissue/sway-hud.conf\n\
-         for_window [app_id=\"{OVERLAY_APP_ID}\"] floating enable\n\
-         for_window [app_id=\"{OVERLAY_APP_ID}\"] border pixel 0\n\
-         for_window [app_id=\"{OVERLAY_APP_ID}\"] sticky enable\n\
+         for_window {overlay} floating enable\n\
+         for_window {overlay} border pixel 0\n\
+         for_window {overlay} sticky enable\n\
          bindsym $mod+Shift+v exec vissue hud --toggle\n"
     )
 }
@@ -116,6 +118,17 @@ mod tests {
         assert!(s.contains(OVERLAY_APP_ID));
         assert!(s.contains("vissue hud --toggle"));
         assert!(s.contains("floating enable"));
+    }
+
+    /// A rule on an id that no window carries matches nothing and says nothing.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_rules_and_the_launcher_name_the_windows_the_board_opens() {
+        let overlay = crate::app::board_window().platform_specific;
+        let popout = crate::app::popout_window().platform_specific;
+        let rule = format!("[app_id=\"^{}$\"]", overlay.application_id);
+        assert_eq!(sway_overlay_rules().matches(&rule).count(), 3, "{rule}");
+        assert_eq!(APP_ID, popout.application_id);
     }
 
     #[test]

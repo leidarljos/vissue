@@ -42,12 +42,20 @@ pub fn pick_focused_or_active(outputs: &[OutputPick]) -> Option<usize> {
         .or(Some(usable[0]))
 }
 
+/// Sway criteria for the overlay alone. Sway searches the id for the value as
+/// a pattern, and the pop-out's id begins with the overlay's, so the value is
+/// held at both ends.
+#[must_use]
+pub fn overlay_criteria() -> String {
+    format!("[app_id=\"^{OVERLAY_APP_ID}$\"]")
+}
+
 /// One Sway criteria command: float, move to output, center.
 #[must_use]
 pub fn place_command(output_name: &str) -> String {
     format!(
-        "[app_id=\"{OVERLAY_APP_ID}\"] floating enable, \
-         move to output \"{}\", move position center",
+        "{} floating enable, move to output \"{}\", move position center",
+        overlay_criteria(),
         escape_quotes(output_name)
     )
 }
@@ -196,6 +204,17 @@ mod tests {
         assert!(cmd.contains("move to output \"DP-1\""));
         assert!(cmd.contains("move position center"));
         assert!(cmd.contains("floating enable"));
+    }
+
+    #[test]
+    fn the_overlay_criteria_leave_the_pop_out_alone() {
+        assert!(crate::app::POPOUT_APP_ID.starts_with(OVERLAY_APP_ID));
+        assert_eq!(
+            overlay_criteria(),
+            "[app_id=\"^me.rgoswami.vissue-hud$\"]",
+            "a bare id also matches every id that begins with it"
+        );
+        assert!(place_command("DP-1").starts_with(&overlay_criteria()));
     }
 
     #[test]

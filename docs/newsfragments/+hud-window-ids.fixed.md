@@ -1,0 +1,1 @@
+The files `vissue hud --install-desktop` writes name the windows the board opens. The Sway rules named an id that no window has, so the overlay did not stay on every workspace and kept its border. Run the command again to replace the files.
