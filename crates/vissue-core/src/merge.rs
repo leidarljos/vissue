@@ -19,6 +19,7 @@
 //! or a result that does not parse back, is an error; the caller then
 //! leaves git's ordinary conflict, never a file vissue cannot read.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -203,17 +204,6 @@ fn conflict_note(h: &mut IssueHeading, what: &str) {
     );
 }
 
-/// The time of the newest logged move to the state a heading is in, empty
-/// where its logbook has none. Org stamps sort as text.
-fn state_logged_at(h: &IssueHeading) -> &str {
-    h.logbook
-        .iter()
-        .filter(|e| e.to_state.as_deref() == Some(h.state.as_str()))
-        .map(|e| e.timestamp.as_str())
-        .max()
-        .unwrap_or_default()
-}
-
 /// A field both sides changed to different values, by name, and theirs' value.
 type Clash = (String, String);
 
@@ -244,6 +234,81 @@ fn claim_of(h: &IssueHeading) -> Claim {
     CLAIM_KEYS.map(|key| h.properties.get(key).cloned())
 }
 
+fn log_lines<'a>(headings: impl IntoIterator<Item = &'a IssueHeading>) -> BTreeSet<String> {
+    let lines = headings.into_iter().flat_map(|h| &h.logbook);
+    lines.map(LogEntry::render).collect()
+}
+
+/// The newest change of state among `lines`, which run newest first. Org
+/// stamps sort as text; of two with one stamp the upper one is the newer.
+fn last_move<'a>(lines: impl DoubleEndedIterator<Item = &'a LogEntry>) -> Option<&'a LogEntry> {
+    lines
+        .rev()
+        .filter(|e| e.to_state.is_some())
+        .max_by(|x, y| x.timestamp.cmp(&y.timestamp))
+}
+
+/// The state both sides last had together: where the newest move that both
+/// logged led, or the state of the base if the base has that line too.
+fn common_state<'a>(o: &'a IssueHeading, a: &'a IssueHeading, b: &IssueHeading) -> &'a str {
+    let (in_base, in_theirs) = (log_lines([o]), log_lines([b]));
+    let shared = a.logbook.iter();
+    last_move(shared.filter(|e| in_theirs.contains(&e.render())))
+        .filter(|e| !in_base.contains(&e.render()))
+        .and_then(|e| e.to_state.as_deref())
+        .unwrap_or(&o.state)
+}
+
+/// One side of the merge of a heading.
+struct Side<'a> {
+    heading: &'a IssueHeading,
+    /// The lines of its logbook that neither the base nor the other side has.
+    own: Vec<&'a LogEntry>,
+}
+
+impl<'a> Side<'a> {
+    fn new(heading: &'a IssueHeading, base: &IssueHeading, other: &IssueHeading) -> Self {
+        let known = log_lines([base, other]);
+        let own = heading.logbook.iter();
+        Self {
+            heading,
+            own: own.filter(|e| !known.contains(&e.render())).collect(),
+        }
+    }
+
+    /// When this side moved the issue away from the state `common`: `None`
+    /// where it did not, and an empty time where it logged none. A line that
+    /// the base or the other side has does not date a state typed since.
+    fn moved_at(&self, common: &str) -> Option<&'a str> {
+        let state = self.heading.state.as_str();
+        if state == common {
+            return None;
+        }
+        let logged = last_move(self.own.iter().copied())
+            .filter(|e| e.to_state.as_deref() == Some(state))
+            .map(|e| e.timestamp.as_str());
+        Some(logged.unwrap_or_default())
+    }
+}
+
+/// Which side moved the state later: `Equal` where the states agree, and
+/// `None` where nothing says which of two moves came first.
+///
+/// A state change is logged with its time, so two sides that both moved the
+/// state are ordered. A move without a logged time has no place in that
+/// order.
+fn later_move(o: &IssueHeading, a: &IssueHeading, b: &IssueHeading) -> Option<Ordering> {
+    if a.state == b.state {
+        return Some(Ordering::Equal);
+    }
+    let common = common_state(o, a, b);
+    let (ours, theirs) = (Side::new(a, o, b), Side::new(b, o, a));
+    match (ours.moved_at(common), theirs.moved_at(common)) {
+        (Some(x), Some(y)) if x == y || x.is_empty() || y.is_empty() => None,
+        (x, y) => Some(x.cmp(&y)),
+    }
+}
+
 /// Where the issue stands after both sides. The closing stamp and the claim
 /// go with the state, so one decision gives the three.
 fn merge_standing(
@@ -252,39 +317,31 @@ fn merge_standing(
     b: &IssueHeading,
     clashes: &mut Vec<Clash>,
 ) -> Standing {
-    // A state change is logged with its time, so two sides that both moved
-    // the state are ordered: the later move wins. A move without a logged
-    // time has no place in that order, and the two clash.
-    let moved_apart = a.state != b.state && a.state != o.state && b.state != o.state;
-    let (at_a, at_b) = (state_logged_at(a), state_logged_at(b));
-    let ordered = !at_a.is_empty() && !at_b.is_empty() && at_a != at_b;
-    let state = if moved_apart && ordered {
-        let later = if at_a > at_b { a } else { b };
-        later.state.clone()
-    } else {
-        scalar("state", &o.state, &a.state, &b.state, clashes)
-    };
-    let state_stands = !moved_apart || ordered;
+    let later = later_move(o, a, b);
+    let kept = if later == Some(Ordering::Less) { b } else { a };
+    if later.is_none() {
+        clashes.push(("state".to_string(), b.state.clone()));
+    }
 
     let stamp = |h: &IssueHeading| h.properties.get(CLOSED).cloned();
-    let (kept, clash) = pick(&stamp(o), &stamp(a), &stamp(b));
-    let closed = if state_stands && a.state != b.state {
+    let (one, both) = pick(&stamp(o), &stamp(a), &stamp(b));
+    let closed = if later.is_some() && a.state != b.state {
         // Org stamps `CLOSED` with the state, so it comes from the side
         // whose state stands.
-        stamp(if state == a.state { a } else { b })
-    } else if !clash {
-        kept
-    } else if state_stands {
+        stamp(kept)
+    } else if !both {
+        one
+    } else if later.is_some() {
         // Closed on both sides: the later stamp.
         stamp(a).max(stamp(b))
     } else {
         clashes.push((format!("property {CLOSED}"), stamp(b).unwrap_or_default()));
-        kept
+        one
     };
 
     let claim = merge_claim(o, a, b, closed.as_ref(), clashes);
     Standing {
-        state,
+        state: kept.state.clone(),
         closed,
         claim,
     }
@@ -1423,6 +1480,49 @@ mod tests {
             let h = heading(&m.text, "acme-1a2b");
             assert_eq!(h.state, state, "ours is kept");
             assert_eq!(m.conflicts, 1, "{}", m.text);
+        }
+    }
+
+    /// Neither a move the base has nor an earlier one of the same side dates
+    /// a state that somebody typed since.
+    #[test]
+    fn an_older_move_to_a_state_does_not_date_it_when_it_is_typed() {
+        let done = "- State \"DONE\" from \"TODO\" [2026-09-20 Sun 10:00]";
+        let reopened = "- State \"TODO\" from \"DONE\" [2026-09-21 Mon 10:00]";
+        let again = "- State \"DONE\" from \"TODO\" [2026-09-22 Tue 10:00]";
+        let open = "- State \"TODO\" from \"DONE\" [2026-09-23 Wed 10:00]";
+        let started = "- State \"STARTED\" from \"TODO\" [2026-09-27 Sun 10:00]";
+        let base = file(&[issue("acme-1a2b", "TODO", &[reopened, done], "")]);
+        let logged = file(&[issue(
+            "acme-1a2b",
+            "STARTED",
+            &[started, reopened, done],
+            "",
+        )]);
+        for typed in [&[reopened, done][..], &[open, again, reopened, done]] {
+            let typed = file(&[issue("acme-1a2b", "DONE", typed, "")]);
+            for (ours, theirs, state) in [(&typed, &logged, "DONE"), (&logged, &typed, "STARTED")] {
+                let m = merge_tracker("acme", &base, ours, theirs).unwrap();
+                assert_eq!(m.conflicts, 1, "{}", m.text);
+                assert_eq!(heading(&m.text, "acme-1a2b").state, state, "ours is kept");
+            }
+        }
+    }
+
+    /// Two copies that share a move the base does not have, as after a squash
+    /// merge, both stand behind it. The side that went on from there moved.
+    #[test]
+    fn a_move_that_both_sides_logged_is_behind_both() {
+        let started = "- State \"STARTED\" from \"TODO\" [2026-09-20 Sun 10:00]";
+        let back = "- State \"TODO\" from \"STARTED\" [2026-09-21 Mon 10:00]";
+        let note = "- Note: \"seen\" [2026-09-22 Tue 10:00]";
+        let base = file(&[issue("acme-1a2b", "TODO", &[], "")]);
+        let stayed = file(&[issue("acme-1a2b", "STARTED", &[note, started], "")]);
+        let went_on = file(&[issue("acme-1a2b", "TODO", &[back, started], "")]);
+        for (ours, theirs) in [(&stayed, &went_on), (&went_on, &stayed)] {
+            let m = merge_tracker("acme", &base, ours, theirs).unwrap();
+            assert_eq!(m.conflicts, 0, "{}", m.text);
+            assert_eq!(heading(&m.text, "acme-1a2b").state, "TODO", "{}", m.text);
         }
     }
 
