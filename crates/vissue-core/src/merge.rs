@@ -366,14 +366,57 @@ fn clash_claims(ours: &Claim, theirs: &Claim, clashes: &mut Vec<Clash>) {
     }
 }
 
-/// Where the issue stands after both sides. The closing stamp and the claim
-/// go with the state, so one decision gives the three.
+/// The state of theirs for the record of a clash, with the closing stamp and
+/// the claim that went with it where the issue does not have them now.
+fn lost_state(theirs: &Side, closed: &Option<String>, holds: bool) -> String {
+    let stamp = closed_at(theirs.heading).filter(|stamp| closed.as_ref() != Some(stamp));
+    let claim = if theirs.claimed && !holds {
+        theirs.claim.clone()
+    } else {
+        NO_CLAIM
+    };
+    let lost = [CLOSED]
+        .into_iter()
+        .chain(CLAIM_KEYS)
+        .zip([stamp].into_iter().chain(claim));
+    let lines = lost.filter_map(|(key, value)| Some(format!("\n{key}: {}", value?)));
+    std::iter::once(theirs.heading.state.clone())
+        .chain(lines)
+        .collect()
+}
+
+/// The closing stamp of the side that set it, the later one where both did.
+fn later_close(o: &IssueHeading, a: &IssueHeading, b: &IssueHeading) -> Option<String> {
+    let (one, both) = pick(&closed_at(o), &closed_at(a), &closed_at(b));
+    if both {
+        closed_at(a).max(closed_at(b))
+    } else {
+        one
+    }
+}
+
+/// Where the issue stands after both sides.
+///
+/// The side whose state stands gives the closing stamp too, which Org writes
+/// with the state, and it keeps the claim it has if the other side moved the
+/// issue as well. Any other claim stands where it was taken since the base,
+/// unless the state that stands closes the issue. Where nothing says which
+/// state is the later one, the state of ours stands, and theirs goes on
+/// record with the stamp and the claim that went with it.
 fn merge_standing(
     o: &IssueHeading,
     a: &IssueHeading,
     b: &IssueHeading,
     clashes: &mut Vec<Clash>,
 ) -> Standing {
+    let apart = a.state != b.state;
+    if !apart && claim_of(a) == claim_of(b) {
+        return Standing {
+            state: a.state.clone(),
+            closed: later_close(o, a, b),
+            claim: claim_of(a),
+        };
+    }
     let common = common_state(o, a, b);
     let (ours, theirs) = (Side::new(a, o, b), Side::new(b, o, a));
     let later = later_move(common, &ours, &theirs);
@@ -381,35 +424,20 @@ fn merge_standing(
         Some(Ordering::Less) => (&theirs, &ours),
         _ => (&ours, &theirs),
     };
-    if later.is_none() {
-        clashes.push(("state".to_string(), b.state.clone()));
-    }
-
-    let apart = a.state != b.state;
-    let (one, both) = pick(&closed_at(o), &closed_at(a), &closed_at(b));
-    let closed = if later.is_some() && apart {
-        // Org stamps `CLOSED` with the state, so it comes from the side
-        // whose state stands.
+    let closed = if apart {
         closed_at(kept.heading)
-    } else if !both {
-        one
-    } else if later.is_some() {
-        // Closed on both sides: the later stamp.
-        closed_at(a).max(closed_at(b))
     } else {
-        clashes.push((
-            format!("property {CLOSED}"),
-            closed_at(b).unwrap_or_default(),
-        ));
-        one
+        later_close(o, a, b)
     };
-
-    // A claim stands where it was taken since the base, unless the other side
-    // closed the issue later. The side whose state stands over a move of the
-    // other keeps the claim it has, an older one too.
     let over = apart && left.moved_at(common).is_some();
     let kept_holds = kept.claimed || (over && kept.claim != NO_CLAIM);
     let left_holds = left.claimed && !(apart && kept.is_closed());
+    if later.is_none() {
+        clashes.push((
+            "state".to_string(),
+            lost_state(&theirs, &closed, left_holds),
+        ));
+    }
     let claim = match (kept_holds, left_holds) {
         _ if ours.claim == theirs.claim => ours.claim.clone(),
         (true, true) => {
@@ -1559,6 +1587,72 @@ mod tests {
             assert_eq!(m.conflicts, 0, "{}", m.text);
             assert_eq!(heading(&m.text, "acme-1a2b").state, "TODO", "{}", m.text);
         }
+    }
+
+    /// Theirs' value of `field` in the drawer of a clash on `h`.
+    fn on_record(h: &IssueHeading, field: &str) -> Option<String> {
+        h.extra_drawers
+            .iter()
+            .filter(|drawer| drawer_name_is(drawer, CONFLICT_DRAWER))
+            .flat_map(|drawer| conflict_entries(drawer))
+            .find_map(|(name, value)| (name == field).then_some(value))
+    }
+
+    /// One side claims the issue and the other closes it, and nothing says
+    /// which came first: the close was typed, or both have the same minute.
+    /// Ours keeps what goes with its state. The drawer has the rest.
+    #[test]
+    fn a_state_clash_keeps_ours_with_its_claim_and_its_stamp() {
+        let (at, later) = ("[2026-09-27 Sun 09:00]", "[2026-09-27 Sun 11:00]");
+        let base = new_issue();
+        let held = after(&base, &[&|h| claim(h, "axel", at)]);
+        let typed = after(
+            &base,
+            &[&|h| {
+                h.state = "DONE".to_string();
+                h.properties.insert(CLOSED.to_string(), later.to_string());
+            }],
+        );
+        let logged = after(&base, &[&|h| set_state(h, "DONE", at)]);
+        for (closed, stamp) in [(&typed, later), (&logged, at)] {
+            both_ways([&base, &held, closed], |h, clashes, text| {
+                assert_eq!(clashes, 1, "{text}");
+                let lost = on_record(h, "state").unwrap();
+                if h.state == "STARTED" {
+                    assert_eq!(h.claimed_by(), Some("axel"), "{text}");
+                    assert_eq!(h.claimed_at(), Some(at), "{text}");
+                    assert_eq!(h.properties.get(CLOSED), None, "{text}");
+                    assert_eq!(lost, format!("DONE\nCLOSED: {stamp}"));
+                } else {
+                    assert_eq!(h.state, "DONE", "{text}");
+                    assert_eq!(h.claimed_by(), None, "{text}");
+                    assert_eq!(h.properties[CLOSED], stamp, "{text}");
+                    assert_eq!(lost, format!("STARTED\nCLAIMED_BY: axel\nCLAIMED_AT: {at}"));
+                }
+            });
+        }
+    }
+
+    /// A clash over the state of an issue that was held before takes the
+    /// claim from neither: ours keeps it, though theirs gave it up.
+    #[test]
+    fn a_state_clash_keeps_an_older_claim_of_ours() {
+        let base = after(
+            &new_issue(),
+            &[&|h| claim(h, "axel", "[2026-09-27 Sun 09:00]")],
+        );
+        let typed = after(&base, &[&|h| h.state = "BLOCKED".to_string()]);
+        let closed = after(
+            &base,
+            &[&|h| set_state(h, "DONE", "[2026-09-27 Sun 11:00]")],
+        );
+        let [o, a, b] = [&base, &typed, &closed].map(board_of);
+        let m = merge_tracker("acme", &o, &a, &b).unwrap();
+        assert_eq!(m.conflicts, 1, "{}", m.text);
+        let h = heading(&m.text, "acme-1a2b");
+        assert_eq!(h.state, "BLOCKED", "{}", m.text);
+        assert_eq!(h.claimed_by(), Some("axel"), "{}", m.text);
+        assert_eq!(h.properties.get(CLOSED), None, "{}", m.text);
     }
 
     /// A close settles the claim that was taken before it. A claim taken

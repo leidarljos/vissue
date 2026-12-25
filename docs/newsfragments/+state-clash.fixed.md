@@ -1,0 +1,1 @@
+Where nothing tells a merge which of two states is the later one, the issue keeps our state with its claim and closing stamp, and the `:MERGE_CONFLICT:` drawer has theirs with the stamp and claim that went with it. An issue that stayed open lost its claim and got the `CLOSED` stamp of the other side.
