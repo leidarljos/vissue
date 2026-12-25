@@ -1410,6 +1410,8 @@ impl Palette {
         if !self.visible {
             return;
         }
+        // A message is about the key before this one.
+        self.message.clear();
         if self.focus == Focus::Help {
             match key {
                 PaletteKey::Esc | PaletteKey::Char('?') | PaletteKey::Char('q') => {
@@ -1752,10 +1754,7 @@ impl Palette {
             return;
         };
         match key {
-            PaletteKey::Esc => {
-                self.message.clear();
-                self.focus = Focus::List;
-            }
+            PaletteKey::Esc => self.focus = Focus::List,
             PaletteKey::Enter => {
                 if let Some(id) = self.painted_id().map(str::to_string) {
                     match self.backend.note(&id, &text) {
@@ -1795,10 +1794,7 @@ impl Palette {
             return;
         };
         match key {
-            PaletteKey::Esc => {
-                self.message.clear();
-                self.focus = Focus::List;
-            }
+            PaletteKey::Esc => self.focus = Focus::List,
             PaletteKey::Enter => {
                 if let Some(id) = self.painted_id().map(str::to_string) {
                     let accession = text.trim().to_string();

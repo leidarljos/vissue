@@ -346,6 +346,15 @@ fn a_adds_an_issue_and_escape_throws_the_draft_away() {
     );
 }
 
+#[test]
+fn a_message_goes_with_the_next_key() {
+    let (_dir, mut palette) = open();
+    press(&mut palette, "y");
+    assert!(palette.message().starts_with("copied "));
+    press(&mut palette, "j");
+    assert_eq!(palette.message(), "");
+}
+
 /// Its place in the list goes by priority, which can be far from the cursor.
 #[test]
 fn an_added_ticket_is_the_selected_one() {
