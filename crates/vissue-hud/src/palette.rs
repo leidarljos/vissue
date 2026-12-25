@@ -253,8 +253,9 @@ pub(crate) fn finished(state: &str) -> bool {
 }
 
 impl HudItem {
-    /// The muted line under the title: parent, suffix and date, as far as the
-    /// row has them.
+    /// The muted line under the title: the parent when it has no row here, and
+    /// the suffix. A mark says that a row is claimed, and Claims says by whom. A
+    /// search that hit the title has nothing to add to it.
     pub(crate) fn notes(&self) -> String {
         let mut notes: Vec<String> = Vec::new();
         if let Some(parent) = self.parent.as_deref()
@@ -262,10 +263,11 @@ impl HudItem {
         {
             notes.push(format!("under {parent}"));
         }
-        if !self.extra.is_empty() && self.claimed_by.is_none() {
+        let marked = self.claimed_by.is_some() && self.source != ItemSource::Claims;
+        let is_title = self.title.starts_with(self.extra.trim_end_matches("..."));
+        if !marked && !is_title {
             notes.push(self.extra.clone());
         }
-        notes.extend(self.due.clone());
         notes.join("  ·  ")
     }
 
@@ -3327,6 +3329,50 @@ mod tests {
         let mut palette = Palette::open_core(layout, agent.into()).unwrap();
         palette.enter_project("atlas");
         palette
+    }
+
+    #[test]
+    fn the_line_under_a_title_says_what_the_title_does_not() {
+        let text = |s: &str| s.to_string();
+        let claim = HudItem::from_claim(vissue_core::views::ClaimRow {
+            id: text("atlas-1"),
+            project: text("atlas"),
+            state: text("STARTED"),
+            priority: text("A"),
+            holder: Some(text("juno")),
+            claimed_at: None,
+            age_days: 2,
+            title: text("Oil the hinge"),
+        });
+        assert_eq!(claim.notes(), "juno  2d");
+
+        let due = HudItem::from_agenda(vissue_core::views::AgendaRow {
+            date: text("2026-05-04"),
+            kind: text("deadline"),
+            overdue_days: 1,
+            id: text("atlas-1"),
+            project: text("atlas"),
+            state: text("TODO"),
+            priority: text("A"),
+            title: text("Oil the hinge"),
+        });
+        assert_eq!(due.notes(), "deadline  2026-05-04  1d overdue");
+
+        let long = "Oil the hinge and the lock ".repeat(8);
+        let found = |title: &str, snippet: &str| {
+            HudItem::from_search(SearchHit {
+                id: text("atlas-1"),
+                project: text("atlas"),
+                state: text("TODO"),
+                priority: text("A"),
+                title: text(title),
+                snippet: text(snippet),
+            })
+            .notes()
+        };
+        assert_eq!(found("Oil the hinge", "Oil the hinge"), "");
+        assert_eq!(found(&long, &format!("{}...", &long[..160])), "");
+        assert_eq!(found("Oil the hinge", "It squeaks."), "It squeaks.");
     }
 
     #[test]
