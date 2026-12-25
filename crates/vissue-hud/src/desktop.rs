@@ -3,9 +3,11 @@
 //! issue coming unblocked, and a move into BLOCKED, FAILED or CANCELLED.
 //! `VISSUE_HUD_NOTIFY=0` turns them off.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use vissue_core::views::IssueRow;
+
+use crate::palette::finished;
 
 /// What one issue looked like the last time the board looked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,7 +16,8 @@ pub struct Snapshot {
     pub state: String,
     /// Identity holding it, when claimed.
     pub claimed_by: Option<String>,
-    /// Whether `:BLOCKED_BY:` names anything.
+    /// Whether it has to wait: its state is BLOCKED, or a ticket that
+    /// `:BLOCKED_BY:` names is still open.
     pub blocked: bool,
     /// Heading title, for the notice body.
     pub title: String,
@@ -32,9 +35,15 @@ pub struct Notice {
 /// States a move into is worth a notice.
 const STOPPED: &[&str] = &["BLOCKED", "FAILED", "CANCELLED"];
 
-/// Keyed by id.
+/// Keyed by id. `rows` is the whole tracker, so that a blocker in another
+/// project counts.
 #[must_use]
 pub fn snapshot(rows: &[IssueRow]) -> BTreeMap<String, Snapshot> {
+    let open: HashSet<&str> = rows
+        .iter()
+        .filter(|row| !finished(&row.state))
+        .map(|row| row.id.as_str())
+        .collect();
     rows.iter()
         .map(|row| {
             (
@@ -42,7 +51,8 @@ pub fn snapshot(rows: &[IssueRow]) -> BTreeMap<String, Snapshot> {
                 Snapshot {
                     state: row.state.clone(),
                     claimed_by: row.claimed_by.clone(),
-                    blocked: !row.blocked_by.is_empty(),
+                    blocked: row.state == "BLOCKED"
+                        || row.blocked_by.iter().any(|id| open.contains(id.as_str())),
                     title: row.title.clone(),
                 },
             )
@@ -70,7 +80,11 @@ pub fn transitions(
                 body: format!("{} by {who}", cur.title),
             });
         }
-        if old.blocked && !cur.blocked && !STOPPED.contains(&cur.state.as_str()) {
+        if old.blocked
+            && !cur.blocked
+            && !finished(&cur.state)
+            && !STOPPED.contains(&cur.state.as_str())
+        {
             out.push(Notice {
                 summary: format!("{id} unblocked"),
                 body: cur.title.clone(),
@@ -159,6 +173,51 @@ mod tests {
         // The first look, and the same look twice, post nothing.
         assert!(transitions(&BTreeMap::new(), &after).is_empty());
         assert!(transitions(&after, &after).is_empty());
+    }
+
+    /// The blocker stays named in the file when it is done, so the notice
+    /// goes by its state.
+    #[test]
+    fn finishing_the_last_open_blocker_is_the_unblock() {
+        let look = |parse: &str, print: &str| {
+            snapshot(&[
+                row("atlas-1", parse, None, &[]),
+                row("beacon-1", print, None, &[]),
+                row("atlas-2", "TODO", None, &["atlas-1", "beacon-1"]),
+                row("atlas-3", "DONE", None, &["atlas-1"]),
+            ])
+        };
+        let lines = |before, after| -> Vec<String> {
+            transitions(before, after)
+                .iter()
+                .map(|n| n.summary.clone())
+                .collect()
+        };
+        let both = look("TODO", "STARTED");
+        let one = look("DONE", "STARTED");
+        let none = look("DONE", "DONE");
+        assert!(lines(&both, &one).is_empty(), "one blocker is still open");
+        assert_eq!(lines(&one, &none), ["atlas-2 unblocked"]);
+        assert!(lines(&none, &none).is_empty());
+    }
+
+    /// `update --block` writes the state too, and `--unblock` sets it back
+    /// after the blocker is done.
+    #[test]
+    fn a_ticket_set_to_blocked_waits_until_its_state_moves_on() {
+        let look = |parse: &str, print: &str, on: &[&str]| {
+            snapshot(&[
+                row("atlas-1", parse, None, &[]),
+                row("atlas-2", print, None, on),
+            ])
+        };
+        let waiting = look("TODO", "BLOCKED", &["atlas-1"]);
+        let cleared = look("DONE", "BLOCKED", &["atlas-1"]);
+        let back = look("DONE", "TODO", &[]);
+        assert!(transitions(&waiting, &cleared).is_empty());
+        let notices = transitions(&cleared, &back);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].summary, "atlas-2 unblocked");
     }
 
     #[test]

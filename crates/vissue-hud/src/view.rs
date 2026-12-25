@@ -13,7 +13,9 @@ use icedtea::variant::Variant;
 use icedtea::widget;
 
 use crate::app::Message;
-use crate::palette::{BoardFilter, BoardRow, DetailTab, Focus, HudItem, Palette, TreeRow};
+use crate::palette::{
+    BoardFilter, BoardRow, DetailTab, Focus, HudItem, Palette, TreeRow, finished,
+};
 use crate::theme;
 
 /// Board face. Hidden state draws nothing so a closed overlay is empty.
@@ -543,11 +545,7 @@ pub(crate) fn extra_blocked_mark(state: &str, blocked: bool) -> bool {
 
 /// The title of a finished ticket steps back, done and cancelled alike.
 fn title_ink(state: &str, tea: Tokens) -> iced::Color {
-    if matches!(state, "DONE" | "CANCELLED") {
-        tea.muted
-    } else {
-        tea.text
-    }
+    if finished(state) { tea.muted } else { tea.text }
 }
 
 fn issue_marks(

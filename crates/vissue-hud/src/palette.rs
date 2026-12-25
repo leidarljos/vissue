@@ -246,6 +246,12 @@ impl icedtea::collection::ListModel for ProjectList {
     }
 }
 
+/// Whether a ticket in `state` is over: it takes no more work and holds no
+/// other ticket back.
+pub(crate) fn finished(state: &str) -> bool {
+    matches!(state, "DONE" | "CANCELLED")
+}
+
 impl HudItem {
     fn from_row(row: IssueRow) -> Self {
         Self {

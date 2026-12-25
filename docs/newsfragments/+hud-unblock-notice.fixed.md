@@ -1,0 +1,1 @@
+The desktop board posts its `unblocked` notice when the last open blocker of a ticket is done. It waited for the blocker to be taken out of `:BLOCKED_BY:`, which no command does when a ticket closes, so the notice did not come.
