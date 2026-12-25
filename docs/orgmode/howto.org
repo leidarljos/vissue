@@ -76,7 +76,7 @@ each writes a =[warn]= line naming the marker. The label is not a
 redaction: keep credentials out of issue bodies. =show --org= writes
 that line to stderr so the file it prints stays the heading.
 =vissue_org= puts the same line at the start of the tool result, ahead
-of the heading, because that result is the text the caller is shown.
+of the heading: that result is the text the caller is shown.
 =vissue://issue/{id}=, which =vissue_show= points at for the body, keeps
 the org bytes as the heading and adds a second content item with the
 same line.
@@ -96,7 +96,7 @@ $ vissue reject parser-1a2b --to parser-9k0m --reason "duplicate of the rewrite"
 $ vissue reject parser-1a2b --project parser "Rewrite the manifest parser" --reason "superseded"
 #+end_src
 
-A write that still believes the heading is open must name what it read:
+A write that counts on an open heading must name what it read:
 
 #+begin_src console
 $ vissue update parser-1a2b --state DONE --if-state STARTED
@@ -130,8 +130,8 @@ claims nothing is a link, not a missing edge.
 
 * What merges and what conflicts
 
-The file is not a CRDT. Fields that are sets can be unioned if two
-replicas are joined by hand. Fields that are a single value cannot.
+The file is not a CRDT. Two replicas joined by hand can keep the union of a
+field that is a set. A field with a single value has no union.
 
 | Field | On a merge |
 |-------+------------|
@@ -178,8 +178,8 @@ plan says the work needs. =related= is the verb for the other question.
 A claim says who is working and a note says what happened. Neither says what
 the work made, so the next unit had to reread a transcript to find out.
 
-[[https://leidarljos.github.io/deedar/][deedar]] records a product as a *deed*
-and freezes it. =deed= cites that accession on the heading, and the next
+The program =deedar= ([[https://leidarljos.github.io/deedar/][its site]]) records a product as a
+*deed* and freezes it. =deed= cites that accession on the heading, and the next
 issue's =recall= hands it on:
 
 #+begin_src console
@@ -213,7 +213,7 @@ deed-file-manifest FAILED: deed not found: deed-file-manifest
 #+end_src
 
 =deedar evidence -= reads one id per line, checks each, and exits non-zero if
-any failed, so a job can gate on it. Run it over a whole project by feeding it
+any failed, so a job can stop on it. Run it over a whole project by feeding it
 every citation in the corpus:
 
 #+begin_src console
@@ -241,7 +241,7 @@ reach, since a product has no project of its own and anything can stand on it.
 The corpus decides which namespace the argument is in. A known issue id is an
 issue whatever it looks like, so a project literally named =deed= keeps
 working. A token nobody minted reads as an accession, and nothing else does. An accession
-nobody cited answers empty rather than failing, because the product may be real
+nobody cited answers empty rather than failing: the product may be real
 and simply unused.
 
 Chained, that sweeps a corpus for work standing on a superseded product:
@@ -276,7 +276,7 @@ OPTION= child for it, once per option.
 * Follow the graph
 
 =tree= walks children and blockers below an id; =graph= emits the whole thing
-as Graphviz DOT; =backlinks= finds everything pointing at an id, or citing a
+as DOT text; =backlinks= finds everything pointing at an id, or citing a
 deed accession; =cycles= reports a blocker loop; =ancestors= and =impact= bound
 the walk by hop depth.
 
@@ -299,14 +299,14 @@ weight. The result names its evidence and writes nothing back.
 $ vissue related parser-k29f --depth 2 --limit 20 --format org
 #+end_src
 
-=--format org= gives pasteable =id:= links back to the headings.
+=--format org= gives =id:= links back to the headings, ready to paste.
 
 * Keep the corpus consistent
 
 =check= validates every parent and blocker edge, that parent chains terminate,
 that dates parse, and that ids are unique. An org-gcal =<event>/<calendar>=
 =:ID:= is an error; a nested-project vissue id (=Infra/terra-6cx2=) is not.
-It exits non-zero on an error, so CI can gate on it. =hygiene= adds the
+It exits non-zero on an error, so CI can stop on it. =hygiene= adds the
 claims that are not actually workable.
 
 #+begin_src console
@@ -350,11 +350,11 @@ stale: Software/atlas/issues-mirror.org
   moved: atlas 1111111111111111 -> 6cdab6af46e1c979
 #+end_src
 
-The check reads the projects from the stamp, so a caller need not repeat them.
+The check reads the projects from that header, so a caller need not repeat them.
 
 * See who is holding what
 
-Claiming stamps an identity and a timestamp onto the issue.
+Claiming writes an identity and the time onto the issue.
 
 #+begin_src console
 $ vissue whoami
@@ -366,16 +366,17 @@ The identity comes from =VISSUE_AGENT=, then =agent= in =vissue.toml=, then
 =user@host=.
 
 Moving to STARTED by any route takes the claim if no one holds it. BLOCKED
-keeps it, because the holder is still on the issue. Returning to TODO, or
+keeps it: the holder is still on the issue. Returning to TODO, or
 closing, gives it up and writes a logbook note naming who held it and since
 when, so the history outlives the properties.
 
-=hygiene= groups live claims by holder, with each holder's newest =CLAIMED_AT=
-stamp, and flags holders whose claim is older than =stale_claim_days=
+=hygiene= groups live claims by holder, with each holder's newest
+=CLAIMED_AT=, and flags holders whose claim is older than =stale_claim_days=
 (default 7). Logbook notes do not count: they do not name who wrote them.
 STARTED issues nobody has claimed are still listed one by one.
 
-To drop every claim stamp one identity still holds, including a stamp left on a closed heading, without changing state:
+To drop every claim one identity still holds, including one left on a closed
+heading, without changing state:
 
 #+begin_src console
 $ vissue release --holder user@old-laptop --dry-run
@@ -401,8 +402,8 @@ parser-k29f: noted
 Something without write access to the tracker appends plain =* TODO <title>=
 headings to an
 inbox Org file on whatever shared storage it can reach. =fold= turns each
-unstamped heading into a tracked issue, then flips the heading to DONE and
-stamps it with the assigned id in place, so the inbox doubles as its own
+new heading into a tracked issue, then flips the heading to DONE and
+writes the assigned id under it, so the inbox doubles as its own
 receipt and folding twice creates nothing.
 
 #+begin_src console
@@ -410,7 +411,7 @@ $ vissue fold inbox.org --project parser
 folded 2: parser-x1a2 parser-y3b4
 #+end_src
 
-A =fold= that fails partway still stamps the issues it created, so a rerun
+A =fold= that fails partway still marks the issues it created, so a rerun
 does not create them twice.
 
 * Project the boards a shared repository shows
@@ -441,8 +442,8 @@ commit and push: Software/ljos/inbox.org Software/ljos/issues-mirror.org Softwar
 
 A board whose source is not on the seat running the verb is reported and
 left as projected, so a delegate runs the same command and learns which
-boards it can move here. =--check= compares each reachable mirror's stamp
-against its source and exits 1 when one is stale, which is the pre-commit
+boards it can move here. =--check= compares the digest in each reachable mirror
+with its source and exits 1 when one is stale, which is the pre-commit
 check for the repository.
 
 #+begin_src console
@@ -463,7 +464,7 @@ read-only projection of ljos from vault; write discovered work to Software/ljos/
 #+end_src
 
 A claims line is =* TODO claim ID as AGENT=, =* TODO release ID as
-AGENT= or =* TODO done ID as AGENT=; the verb stamps each applied line to
+AGENT= or =* TODO done ID as AGENT=; the verb turns each applied line to
 DONE with its result, so the file is its own receipt and applying twice
 does nothing.
 
@@ -514,7 +515,7 @@ $ VISSUE_AGENT=review vissue ready --project keys
 * See what is due
 
 =agenda= lists open and blocked issues whose deadline or scheduled date falls
-inside a horizon, overdue first. A blocked issue still appears, because its
+inside a horizon, overdue first. A blocked issue still appears: its
 date does not stop mattering while it waits.
 
 #+begin_src console
@@ -549,7 +550,7 @@ untouched.
 
 * Attach to the optional serve cache
 
-=vissue serve -d= owns the control socket and keeps a parsed catalog in
+=vissue serve -d= listens on the control socket and keeps a parsed catalog in
 memory. Interactive clients attach for =issue/ready= and push
 notifications instead of polling =wait=. The files stay the store: stop
 serve, delete the socket directory, and every CLI verb still works.
@@ -561,7 +562,7 @@ live: true
 #+end_src
 
 =initialize= must send a non-empty =agent=. A claim over the socket
-stamps that agent, not the process =VISSUE_AGENT= that started serve.
+records that agent, not the process =VISSUE_AGENT= that started serve.
 The wire is on [[file:control.org][Control]].
 
 * Browse the terminal board
@@ -599,7 +600,7 @@ what the node stands on and what those inputs produced. Keys (also on =?=):
 | =?= | Help |
 | =q= / =Esc= | Quit / back |
 
-The status line reads =serve:live|offline|mismatch gen=N rev=M agent=...=.
+The status line reads =serve:live|offline|mismatch gen=N rev=M agent=NAME=.
 Body edits stay in the file.
 
 * Summon the desktop palette
@@ -607,7 +608,7 @@ Body edits stay in the file.
 =vissue hud= opens on the project list. Enter opens one project's ready
 forest; List / Claims / Agenda then stay inside that project.
 Filters, search, and add sit on one row. =/= focuses search.
-Esc returns to the list. Ready and List nest children under =PARENT=.
+=Esc= returns to the list. Ready and List nest children under =PARENT=.
 The selected row keeps the issue visible (properties above a wrapping
 body), with tree / related / notes / recall on the right. List titles wrap
 inside the pane. The tree tab expands or collapses the outline. The recall
@@ -615,14 +616,14 @@ tab is the working set: the plan above the issue, each declared input with
 what it produced, and the last thing said about it. A 360-pixel overlay
 has room for three tab labels, so recall sits past the edge of the strip;
 Enter cycles to it.
-Escape on the project list unmaps the overlay; =vissue hud --toggle=
-shows it again. Closing the mapped window quits.
+=Esc= on the project list puts the overlay away; =vissue hud --toggle=
+shows it again. Closing the window quits.
 =n= shows the logbook and writes a note; =d= opens the recall tab and cites a
 deed on the selected issue, refusing a value that is not an accession where you
 can see it. Keys are a catalog;
 =~/.config/vissue/keys.toml= remaps them; reserved =Esc=, =Enter=, =Tab= and =?=.
 =s= cycles TODO/STARTED/BLOCKED, =c= claims, =p= project, =D=/=X= close,
-=o= opens, =?= help, =a= adds. =Tab= or =1=--=4= switch panes.
+=o= opens, =?= help, =a= adds. =Tab= or =1= to =4= switch panes.
 
 =--rofi= is the seat dmenu picker. Return opens the heading in
 =$EDITOR=. Alt+c claims. Alt+n notes.
@@ -679,7 +680,7 @@ a project chosen for want of a name.
 * Know which tracker you are writing to
 
 =create=, =update=, =claim=, and =refile= all write, and claiming counts as a
-write because it stamps the holder onto the issue. When a wrapper or the
+write: it records the holder on the issue. When a wrapper or the
 environment sets =VISSUE_ROOT=, a bare =vissue= writes to that tracker from
 any directory. Pass =--root= explicitly for a scratch tracker, and =vissue
 identity= reports which binary and which root are in play before you commit
@@ -687,7 +688,7 @@ to a mutation.
 
 * Ask the binary what it accepts
 
-=vissue surface= walks the parser and prints every subcommand with its aliases and
+=vissue surface= walks the parser and prints every command with its aliases and
 long flags as JSON. Read it from a wrapper, a completion table of your own, or a check
 over this command line.
 
