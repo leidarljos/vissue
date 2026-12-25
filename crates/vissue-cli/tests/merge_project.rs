@@ -356,6 +356,62 @@ fn two_branches_that_note_and_vote_on_one_split_issue_merge_both() {
     assert!(check.status.success(), "{}", text(&check));
 }
 
+/// An older vissue wrote to the board of a split project on two branches, and
+/// `migrate-ledger` ran on both. git merges the headings that each run took
+/// in, and the next run neither repeats a change nor finds a clash.
+#[test]
+fn two_branches_that_each_caught_up_with_the_board_merge() {
+    let (dir, id) = ledger_repo();
+    let root = dir.path();
+    let project = root.join("Software/alpha");
+    let board = project.join("issues.org");
+    let taken = project.join("issues/.board.org");
+    let catch_up = |from: &str, to: &str| {
+        let before = fs::read_to_string(&board).unwrap();
+        assert!(before.contains(from), "{before}");
+        fs::write(&board, before.replacen(from, to, 1)).unwrap();
+        let run = vissue_in(root, &["migrate-ledger"]);
+        assert!(run.status.success(), "{}", text(&run));
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-q", "-m", "catch up with the board"]);
+    };
+    git(root, &["checkout", "-q", "-b", "side"]);
+    catch_up(":END:\n", ":END:\n\nSaid on the side.\n");
+    git(root, &["checkout", "-q", "main"]);
+    catch_up("] contested", "] contested by two");
+
+    let merge = Command::new("git")
+        .current_dir(root)
+        .args(["-c", "user.name=brio"])
+        .args(["-c", "user.email=brio@example.invalid"])
+        .args(["merge", "--no-commit", "side"])
+        .output()
+        .expect("run git merge");
+    // Each branch wrote the digest of its own board into the marker. Either
+    // one will do, as neither is the digest of the merged board.
+    let marker = "Software/alpha/issues/.ledger";
+    let unmerged = git(root, &["diff", "--name-only", "--diff-filter=U"]);
+    let unmerged = String::from_utf8_lossy(&unmerged.stdout);
+    assert_eq!(unmerged.trim(), marker, "{}", text(&merge));
+    git(root, &["checkout", "--ours", marker]);
+    let said = ["contested by two", "Said on the side."];
+    for file in [&board, &taken] {
+        let merged = fs::read_to_string(file).unwrap();
+        for part in said {
+            assert!(merged.contains(part), "{}: {merged}", file.display());
+        }
+        assert!(!merged.contains("<<<<<<<"), "{}: {merged}", file.display());
+    }
+
+    let run = vissue_in(root, &["migrate-ledger"]);
+    assert!(run.status.success(), "{}", text(&run));
+    assert!(text(&run).contains("no heading change"), "{}", text(&run));
+    let shown = text(&vissue_in(root, &["show", &id]));
+    for part in said {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+}
+
 #[test]
 fn a_split_issue_left_with_a_malformed_log_line_still_reads() {
     let (dir, id) = ledger_repo();

@@ -1,0 +1,1 @@
+`migrate-ledger`, run again, takes each change on the board in once. It compared the board with the issues as they were at the split, so a claim, a close, a tag or a ballot that had been undone since came back with the next run. `issues/.board.org` now has the headings it took in; commit it with the other files.

@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use crate::error::Result;
+use crate::ledger_board::TakenIn;
 use crate::ledger_cache::CachedLoaded;
 use crate::ledger_log::{self, Flaw, LEDGER_MARK, LOG_MARK, Piece, line_at, pieces, split_log};
 use crate::model::{IssueHeading, LogEntry, parse_log_line};
@@ -873,7 +874,8 @@ impl Migration {
     ) -> Result<String> {
         let board = IssueDoc::parse(project, path.to_path_buf(), content)?;
         let files = read_dir(path)?;
-        let plan = CatchUp::plan(path, &board, &files, &self.homes)?;
+        let taken = TakenIn::read(path, content)?;
+        let plan = CatchUp::plan(path, &board, &files, &self.homes, taken)?;
         if !self.dry_run {
             plan.apply(&board)?;
             if plan.clashes.is_empty() {
@@ -910,9 +912,11 @@ impl Migration {
     }
 }
 
-/// What a board gained since its split, and where it goes.
+/// What a board gained since the last run, and where it goes.
 #[derive(Default)]
 struct CatchUp<'a> {
+    /// The headings that the runs so far took in, and then this one's.
+    taken: TakenIn,
     /// Issues without a file.
     copies: Vec<&'a IssueHeading>,
     /// Files whose issue changed on the board, with the records that say so.
@@ -931,6 +935,7 @@ impl<'a> CatchUp<'a> {
         board: &'a IssueDoc,
         files: &'a [Loaded],
         homes: &BTreeMap<String, String>,
+        taken: TakenIn,
     ) -> Result<Self> {
         let by_id: BTreeMap<&str, &Loaded> = files
             .iter()
@@ -939,7 +944,17 @@ impl<'a> CatchUp<'a> {
         let sealed: BTreeSet<String> = crate::sealed::list_sealed_ids(issues_org)?
             .into_iter()
             .collect();
-        let mut plan = Self::default();
+        let mut plan = Self {
+            taken,
+            ..Self::default()
+        };
+        // An older vissue that seals an issue leaves this copy of it. An issue
+        // that only has sealed secrets keeps its file.
+        for id in &sealed {
+            if !by_id.contains_key(id.as_str()) {
+                plan.taken.forget(id);
+            }
+        }
         let mut on_board = BTreeSet::new();
         for heading in &board.headings {
             let id = heading.id.as_str();
@@ -953,6 +968,7 @@ impl<'a> CatchUp<'a> {
             } else if let Some(home) = homes.get(&file_name(id)) {
                 plan.elsewhere.push(format!("{id} has a file in {home}"));
             } else {
+                plan.taken.forget(id);
                 plan.copies.push(heading);
             }
         }
@@ -965,8 +981,9 @@ impl<'a> CatchUp<'a> {
 
     /// Queue what `heading`, as the board has it, adds to `existing`.
     ///
-    /// The board and the file are two branches of the heading that was copied,
-    /// so they merge as branches do in [`crate::merge`].
+    /// The board and the file are two branches of one heading, so they merge
+    /// as branches do in [`crate::merge`]. They part where the last run took
+    /// the board in, and at the split for an issue that no run has touched.
     fn update(
         &mut self,
         issues_org: &Path,
@@ -974,7 +991,8 @@ impl<'a> CatchUp<'a> {
         heading: &IssueHeading,
     ) -> Result<()> {
         let snapshot = snapshot_heading(issues_org, &existing.source)?;
-        if heading.render() == snapshot.render() {
+        let base = self.taken.heading(&heading.id).unwrap_or(&snapshot);
+        if heading.render() == base.render() {
             // The board keeps every issue it had at the split, a removed or
             // refiled one too.
             return Ok(());
@@ -986,7 +1004,7 @@ impl<'a> CatchUp<'a> {
             ));
             return Ok(());
         }
-        let (merged, clashes) = crate::merge::merge_one(&snapshot, &existing.heading, heading);
+        let (merged, clashes) = crate::merge::merge_one(base, &existing.heading, heading);
         if !clashes.is_empty() {
             self.clashes.push(format!(
                 "{}: {} changed on the board and in the ledger",
@@ -1000,9 +1018,13 @@ impl<'a> CatchUp<'a> {
         if !records.is_empty() {
             self.updates.push((existing, records));
         }
+        self.taken.take_in(heading, &snapshot);
         Ok(())
     }
 
+    /// Write the plan. The headings taken in come after the records: a run
+    /// that ends in between is made up for by the next one, which finds the
+    /// change on both sides.
     fn apply(&self, board: &IssueDoc) -> Result<()> {
         for heading in &self.copies {
             write_header(board, heading)?;
@@ -1010,7 +1032,7 @@ impl<'a> CatchUp<'a> {
         for (existing, records) in &self.updates {
             append(&existing.file, &existing.source, &board.preamble, records)?;
         }
-        Ok(())
+        self.taken.write(board)
     }
 
     fn report(&self, dry_run: bool) -> String {
@@ -2487,6 +2509,198 @@ Written by a program from before the split.
         assert_eq!(heading.claimed_by(), None);
         let again = migrate(&layout, false).unwrap();
         assert!(again.contains("skipped"), "{again}");
+    }
+
+    fn read_issue(layout: &Layout, id: &str) -> IssueHeading {
+        let (heading, _, _) = crate::store::find_by_id(layout, id).unwrap().unwrap();
+        heading
+    }
+
+    type Edit<'a> = &'a dyn Fn(&mut IssueHeading);
+
+    fn edited(mut doc: IssueDoc, id: &str, edit: Edit) -> IssueDoc {
+        edit(doc.headings.iter_mut().find(|h| h.id == id).unwrap());
+        doc
+    }
+
+    /// Change `id` on the board, as an older vissue does after the split.
+    fn on_board(board: &Path, id: &str, edit: Edit) {
+        let text = fs::read_to_string(board).unwrap();
+        let doc = IssueDoc::parse("sample", board.to_path_buf(), &text).unwrap();
+        fs::write(board, edited(doc, id, edit).render_string()).unwrap();
+    }
+
+    /// Change `id` in its own file, as this vissue does.
+    fn in_ledger(board: &Path, id: &str, edit: Edit) {
+        let doc = IssueDoc::parse_file("sample", board).unwrap();
+        edited(doc, id, edit).write().unwrap();
+    }
+
+    fn log_on_top(h: &mut IssueHeading, line: &str) {
+        h.logbook.insert(0, parse_log_line(line));
+    }
+
+    /// A run takes a change on the board in, and the ledger undoes it. A later
+    /// run, which another issue calls for, does not take it in again.
+    #[test]
+    fn a_board_change_that_the_ledger_undid_does_not_come_back() {
+        let cases: [(&str, Edit, Edit, fn(&IssueHeading) -> bool); 5] = [
+            (
+                "a close",
+                &|h| {
+                    log_on_top(h, "- State \"DONE\" from \"TODO\" [2026-10-05 Mon 09:00]");
+                    h.state = "DONE".to_string();
+                    let at = "[2026-10-05 Mon 09:00]".to_string();
+                    h.properties.insert("CLOSED".to_string(), at);
+                },
+                &|h| {
+                    log_on_top(h, "- State \"TODO\" from \"DONE\" [2026-10-05 Mon 10:00]");
+                    h.state = "TODO".to_string();
+                    h.properties.remove("CLOSED");
+                },
+                |h| h.state == "TODO" && !h.properties.contains_key("CLOSED"),
+            ),
+            (
+                "a tag",
+                &|h| h.org_tags.push("urgent".to_string()),
+                &|h| h.org_tags.clear(),
+                |h| h.org_tags.is_empty(),
+            ),
+            (
+                "a deed",
+                &|h| {
+                    let deed = "deed-board".to_string();
+                    h.properties.insert("DEEDS".to_string(), deed);
+                },
+                &|h| {
+                    h.properties.remove("DEEDS");
+                },
+                |h| !h.properties.contains_key("DEEDS"),
+            ),
+            (
+                "a ballot",
+                &|h| {
+                    let ballot = ":VOTES:\n[2026-10-05 Mon] elsewhere: accept\n:END:\n";
+                    h.extra_drawers.push(ballot.to_string());
+                },
+                &|h| h.extra_drawers.clear(),
+                |h| h.extra_drawers.is_empty(),
+            ),
+            (
+                "a title",
+                &|h| h.title = "Renamed on the board".to_string(),
+                &|h| h.title = "Renamed after that".to_string(),
+                |h| h.title == "Renamed after that",
+            ),
+        ];
+        for (what, change, undo, holds) in cases {
+            let (_dir, layout) = layout_with_fixture();
+            let board = layout.project_issues_path("sample");
+            migrate(&layout, false).unwrap();
+            on_board(&board, "sample-aaaa", change);
+            let caught = migrate(&layout, false).unwrap();
+            assert!(caught.contains("caught up 1 issue(s)"), "{what}: {caught}");
+            in_ledger(&board, "sample-aaaa", undo);
+
+            on_board(&board, "sample-bbbb", &|h| {
+                log_on_top(h, "- Note: \"later\" [2026-10-05 Mon 11:00]");
+            });
+            let caught = migrate(&layout, false).unwrap();
+            assert!(caught.contains("caught up 1 issue(s)"), "{what}: {caught}");
+            let heading = read_issue(&layout, "sample-aaaa");
+            assert!(holds(&heading), "{what} came back: {}", heading.render());
+
+            // The next change on the board to the same issue does arrive.
+            on_board(&board, "sample-aaaa", &|h| h.priority = 'A');
+            migrate(&layout, false).unwrap();
+            let heading = read_issue(&layout, "sample-aaaa");
+            assert!(holds(&heading), "{what} came back: {}", heading.render());
+            assert_eq!(heading.priority, 'A', "{what}");
+        }
+    }
+
+    /// While one issue clashes the board counts as not caught up, and the run
+    /// is made again and again. What the first one took in from the others
+    /// stays taken in.
+    #[test]
+    fn a_clash_does_not_take_the_other_issues_in_again() {
+        let (_dir, layout) = layout_with_fixture();
+        let board = layout.project_issues_path("sample");
+        migrate(&layout, false).unwrap();
+        ops::update(&layout, "sample-bbbb", Some("DONE"), None, None, None).unwrap();
+        on_board(&board, "sample-bbbb", &|h| {
+            h.state = "CANCELLED".to_string()
+        });
+        on_board(&board, "sample-aaaa", &|h| {
+            h.org_tags.push("urgent".to_string());
+        });
+        assert!(migrate(&layout, false).is_err());
+        assert_eq!(read_issue(&layout, "sample-aaaa").org_tags, ["urgent"]);
+
+        in_ledger(&board, "sample-aaaa", &|h| h.org_tags.clear());
+        let err = migrate(&layout, false).unwrap_err().to_string();
+        assert!(err.contains("sample-bbbb: state changed"), "{err}");
+        assert!(read_issue(&layout, "sample-aaaa").org_tags.is_empty());
+    }
+
+    /// The headings taken in are in a file of their own. It is no issue to any
+    /// reader, a dry run does not write it, and an issue that is on the board
+    /// as it was at the split is not in it.
+    #[test]
+    fn the_headings_taken_in_are_no_issues() {
+        let (_dir, layout) = layout_with_fixture();
+        let board = layout.project_issues_path("sample");
+        migrate(&layout, false).unwrap();
+        let taken = issues_dir(&board).join(".board.org");
+        let split = fs::read_to_string(&board).unwrap();
+        on_board(&board, "sample-aaaa", &|h| h.title = "Renamed".to_string());
+        migrate(&layout, true).unwrap();
+        assert!(!taken.exists());
+        migrate(&layout, false).unwrap();
+        let text = fs::read_to_string(&taken).unwrap();
+        assert!(text.contains("* TODO [#C] Renamed"), "{text}");
+        assert!(!text.contains("sample-bbbb"), "{text}");
+        assert!(!is_ledger_text(&text), "{text}");
+
+        assert_eq!(report::check(&layout).unwrap().errors, 0);
+        assert_eq!(issue_files(&board).unwrap().len(), 2);
+        assert_eq!(load("sample", &board).unwrap().headings.len(), 2);
+        assert_eq!(read_issue(&layout, "sample-aaaa").title, "Renamed");
+
+        fs::write(&board, &split).unwrap();
+        migrate(&layout, false).unwrap();
+        assert_eq!(read_issue(&layout, "sample-aaaa").title, "First");
+        let text = fs::read_to_string(&taken).unwrap();
+        assert!(!text.contains("sample-aaaa"), "{text}");
+    }
+
+    /// A merge in git can leave the file undecided. The run says so and names
+    /// the file. A line in an issue that only looks like a marker is no reason.
+    #[test]
+    fn a_conflict_in_the_headings_taken_in_is_named() {
+        let (_dir, layout) = layout_with_fixture();
+        let board = layout.project_issues_path("sample");
+        migrate(&layout, false).unwrap();
+        on_board(&board, "sample-aaaa", &|h| {
+            h.body = "It said:\n\n<<<<<<< HEAD\n\nand stopped.".to_string();
+        });
+        migrate(&layout, false).unwrap();
+        on_board(&board, "sample-aaaa", &|h| h.priority = 'A');
+        migrate(&layout, false).unwrap();
+
+        let taken = issues_dir(&board).join(".board.org");
+        let text = fs::read_to_string(&taken).unwrap();
+        on_board(&board, "sample-aaaa", &|h| h.priority = 'B');
+        for damage in [">>>>>>> side\n", text.split_once("\n* ").unwrap().1] {
+            let damage = damage.replace("TODO [#A]", "* TODO [#A]");
+            fs::write(&taken, format!("{text}{damage}")).unwrap();
+            let err = migrate(&layout, false).unwrap_err().to_string();
+            assert!(err.contains(".board.org: "), "{err}");
+            assert!(err.contains("delete the file"), "{err}");
+        }
+        fs::write(&taken, &text).unwrap();
+        migrate(&layout, false).unwrap();
+        assert_eq!(read_issue(&layout, "sample-aaaa").priority, 'B');
     }
 
     /// The board keeps an issue the ledger has moved to another project. A

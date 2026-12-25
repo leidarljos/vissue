@@ -1388,6 +1388,12 @@ places merges as two branches do: deeds, notes, ballots and tags of both stay,
 the later state stands with its =CLOSED= stamp, and a close settles a claim
 taken before it.
 
+=PROJECT/issues/.board.org= has the headings that such a run took in, as
+=issues.org= had them then. The next run takes in what =issues.org= changed
+after that, so a change that vissue has undone since stays undone. Commit the
+file with the others. It is no issue, and a project whose =issues.org= never
+changed after the split has none.
+
 * JSONL export schema
 
 Each line is an object with =id=, =project=, =title=, =state=, =priority=,

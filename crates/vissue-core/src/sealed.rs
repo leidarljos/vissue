@@ -2258,7 +2258,7 @@ fn append_missing_lines(path: &Path, lines: &[&str]) -> Result<()> {
 ///
 /// Writes a `TicketSnapshot` `.srec` chunk into `issues/<id>.sealed/` and
 /// removes the plaintext heading from disk (`issues/<id>.org` and, if present,
-/// `issues.org`).
+/// `issues.org` and `issues/.board.org`).
 ///
 /// # Errors
 ///
@@ -2305,6 +2305,7 @@ pub fn seal_issue(layout: &Layout, id: &str, scope: Option<&str>) -> Result<Stri
         // Remove plaintext copy from ledger file and/or board file.
         let mut removed_paths = Vec::new();
         if ledger::is_ledger(&path) {
+            removed_paths.extend(crate::ledger_board::strip(&path, &project, id)?);
             let org_file = ledger::ledger_file_path(&path, id);
             if org_file.exists() {
                 fs::remove_file(&org_file)
@@ -4071,6 +4072,60 @@ mod tests {
             failed.first()
         );
         assert!(reads.load(Ordering::Relaxed) > 0, "no read ran");
+    }
+
+    /// `migrate-ledger` keeps the heading of an issue that it took in from the
+    /// board. A seal removes that copy with the others.
+    #[test]
+    fn a_seal_leaves_no_copy_in_the_headings_taken_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let xdg = tmp.path().join("xdg");
+        let cfg_file = tmp.path().join("vissue-user-config.toml");
+        let repo = tmp.path().join("board-repo");
+        fs::create_dir_all(&xdg).unwrap();
+        fs::create_dir_all(&repo).unwrap();
+        let _g = EnvGuard::new(&[
+            ("XDG_CONFIG_HOME", Some(xdg.to_str().unwrap())),
+            ("VISSUE_CONFIG", Some(cfg_file.to_str().unwrap())),
+            ("VISSUE_AGE_IDENTITY", None),
+            ("LJOS_AGE_IDENTITY", None),
+            ("VISSUE_AGE_IDENTITIES", None),
+            ("VISSUE_NO_DEFAULT_KEYS", None),
+            ("VISSUE_AGENT", Some("unit-seat")),
+        ]);
+        let init = init_in_repo(InitInRepoOpts {
+            cwd: Some(&repo),
+            register: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let layout = Layout::new(&init.tracker_root, IN_REPO_PREFIX);
+        let board = layout.project_issues_path(&init.project);
+        let ids = ["open", "shut"].map(|tail| format!("{}-{tail}", init.project));
+        let write_board = |title: &str| {
+            let mut doc = IssueDoc::empty(&init.project, board.clone());
+            let heading = |id: &String| {
+                format!("* TODO [#B] {title} {id}\n:PROPERTIES:\n:ID:         {id}\n:END:\n")
+            };
+            doc.preamble = crate::store::default_preamble(&init.project);
+            let text = doc.render_string() + &ids.each_ref().map(heading).join("\n");
+            fs::write(&board, text).unwrap();
+        };
+        for title in ["As it was", "As it is"] {
+            write_board(title);
+            crate::ledger::migrate(&layout, false).unwrap();
+        }
+        let taken = ledger::issues_dir(&board).join(".board.org");
+        let [open, shut] = &ids;
+        assert!(fs::read_to_string(&taken).unwrap().contains(shut.as_str()));
+
+        let sealed = seal_issue(&layout, shut, None).unwrap();
+        assert!(sealed.contains("(3 file(s))"), "{sealed}");
+        for file in [&taken, &board] {
+            let text = fs::read_to_string(file).unwrap();
+            assert!(!text.contains(shut.as_str()), "{}: {text}", file.display());
+            assert!(text.contains(open.as_str()), "{}: {text}", file.display());
+        }
     }
 
     /// A seal or unseal of an id refiled out of the project it names waits
