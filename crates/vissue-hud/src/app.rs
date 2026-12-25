@@ -1,6 +1,9 @@
 //! iced chrome around [`crate::palette::Palette`].
 
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use iced::event::{self, Event};
@@ -10,15 +13,18 @@ use iced::{Element, Font, Pixels, Subscription, Task, time};
 
 use vissue_core::config::Layout;
 use vissue_core::process_env;
+use vissue_tui::BoardBackend;
 
 use crate::attach;
 use crate::keys::ActionId;
-use crate::palette::{BoardFilter, DetailTab, Palette, PaletteKey};
-use crate::summon;
+use crate::palette::{self, BoardFilter, DetailTab, Palette, PaletteKey};
+use crate::summon::{self, SummonRequest};
 use crate::theme;
 
 const HUD_W: f32 = 960.0;
 const HUD_H: f32 = 760.0;
+/// Time between two looks for work that no window event brings.
+const TICK: Duration = Duration::from_millis(50);
 /// Guest-activate attempts after a show. Attempt 0 often runs before
 /// iced has Wayland handles.
 const ACTIVATE_TRIES: u8 = 6;
@@ -43,8 +49,14 @@ pub struct BootOpts {
 pub enum Message {
     /// Board key after native mapping.
     Key(PaletteKey),
-    /// 50 ms poll: serve wait plus summon socket.
+    /// One more try at placing or activating the overlay.
     Tick,
+    /// The tracker changed on disk, or serve says so.
+    TrackerChanged,
+    /// A second process, or the tray, asks for the board.
+    Summoned(SummonRequest),
+    /// The tray's Quit.
+    Quit,
     /// Latest iced window id, once the shell reports one.
     WindowId(Option<window::Id>),
     /// Window close request: leave the process while mapped.
@@ -125,8 +137,8 @@ pub struct HudApp {
     popout_id: Option<window::Id>,
     /// Reserved id for an in-flight pop-out open.
     opening_popout: Option<window::Id>,
-    /// Set by the tray's Quit; read on the tick.
-    tray_quit: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Set by the tray's Quit; read by the timer.
+    tray_quit: Option<Arc<AtomicBool>>,
     /// Remaining Sway IPC attempts after a show. Zero when placed or
     /// Sway is absent.
     place_tries: u8,
@@ -181,31 +193,29 @@ impl HudApp {
                 Task::none()
             }
             Message::Tick => {
-                if self
-                    .tray_quit
-                    .as_ref()
-                    .is_some_and(|q| q.load(std::sync::atomic::Ordering::Relaxed))
-                {
-                    return iced::exit();
-                }
-                self.palette.poll_updates();
                 self.try_place();
-                if let Some(req) = summon::try_recv() {
-                    let was = self.palette.visible();
-                    self.palette.apply_summon(&req);
-                    if self.palette.pending_token().is_some() {
-                        self.activate_tries = ACTIVATE_TRIES;
-                    } else {
-                        self.activate_tries = 0;
-                    }
-                    if was != self.palette.visible() {
-                        let place = self.sync_window();
-                        return Task::batch([place, self.activate_if_ready()]);
-                    }
-                    return self.activate_if_ready();
-                }
                 self.activate_if_ready()
             }
+            Message::TrackerChanged => {
+                self.palette.tracker_changed();
+                Task::none()
+            }
+            Message::Summoned(req) => {
+                let was = self.palette.visible();
+                self.palette.apply_summon(&req);
+                self.activate_tries = if self.palette.pending_token().is_some() {
+                    ACTIVATE_TRIES
+                } else {
+                    0
+                };
+                let window = if was == self.palette.visible() {
+                    Task::none()
+                } else {
+                    self.sync_window()
+                };
+                Task::batch([window, self.activate_if_ready()])
+            }
+            Message::Quit => iced::exit(),
             Message::ActivationApplied(ok) => {
                 self.activating = false;
                 if ok {
@@ -523,6 +533,50 @@ impl HudApp {
     }
 }
 
+/// What the timer looks at. It wakes the board when there is something to do and
+/// not otherwise: the toolkit lays out and draws every window again for each
+/// message, also for one that changes nothing.
+#[derive(Clone)]
+struct Watch {
+    backend: Arc<dyn BoardBackend>,
+    tray_quit: Option<Arc<AtomicBool>>,
+    /// The overlay is being placed or activated, which takes several tries.
+    trying: bool,
+}
+
+/// The timer starts anew when one of these changes.
+impl Hash for Watch {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.backend).cast::<()>().hash(state);
+        self.trying.hash(state);
+    }
+}
+
+impl Watch {
+    fn of(app: &HudApp) -> Self {
+        let token = app.activate_tries > 0 && app.palette.pending_token().is_some();
+        Self {
+            backend: app.palette.shared_backend(),
+            tray_quit: app.tray_quit.clone(),
+            trying: app.mapped() && (app.place_tries > 0 || token),
+        }
+    }
+
+    fn work(&self) -> Option<Message> {
+        let quit = |flag: &Arc<AtomicBool>| flag.load(Ordering::Relaxed);
+        if self.tray_quit.as_ref().is_some_and(quit) {
+            return Some(Message::Quit);
+        }
+        if let Some(req) = summon::try_recv() {
+            return Some(Message::Summoned(req));
+        }
+        if palette::has_news(self.backend.as_ref()) {
+            return Some(Message::TrackerChanged);
+        }
+        self.trying.then_some(Message::Tick)
+    }
+}
+
 /// The app id of the pop-out, so a compositor rule on the overlay's id
 /// leaves it a normal window.
 pub const POPOUT_APP_ID: &str = "me.rgoswami.vissue-hud.window";
@@ -651,7 +705,7 @@ fn overlay_action(visible: bool, mapped: bool) -> OverlayAction {
     }
 }
 
-fn subscription(_app: &HudApp) -> Subscription<Message> {
+fn subscription(app: &HudApp) -> Subscription<Message> {
     Subscription::batch([
         event::listen_with(|event, status, id| match event {
             Event::Keyboard(event) => pressed(event, status),
@@ -659,7 +713,9 @@ fn subscription(_app: &HudApp) -> Subscription<Message> {
             Event::Window(window::Event::Closed) => Some(Message::Closed(id)),
             _ => None,
         }),
-        time::every(Duration::from_millis(50)).map(|_| Message::Tick),
+        time::every(TICK)
+            .with(Watch::of(app))
+            .filter_map(|(watch, _)| watch.work()),
         icedtea::layout::listen_sash()
             .map(|drive| Message::Sash(drive.into_event(icedtea::layout::Axis::Vertical))),
         iced::window::resize_events().map(|(_, size)| Message::WindowResized(size)),
@@ -728,6 +784,7 @@ mod tests {
     use super::*;
     use crate::screen::{Screen, press};
     use vissue_core::config::{DEFAULT_PREFIX, Layout};
+    use vissue_core::ops::{self, CreateOpts};
 
     fn empty_app() -> (tempfile::TempDir, HudApp) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -887,6 +944,31 @@ mod tests {
         assert!(app.close_exits());
         app.palette.hide();
         assert!(!app.close_exits());
+    }
+
+    /// A message has every window drawn again, so a board with nothing to do
+    /// gets none.
+    #[test]
+    fn the_timer_wakes_the_board_only_for_work() {
+        // The summons of all tests in this process come out of one queue.
+        let _guard = crate::env_lock();
+        let (dir, mut app) = empty_app();
+        assert!(Watch::of(&app).work().is_none());
+
+        let layout = Layout::new(dir.path(), DEFAULT_PREFIX);
+        ops::create(&layout, "atlas", "Clean the lens", CreateOpts::default()).expect("create");
+        let news = Watch::of(&app).work();
+        assert!(matches!(news, Some(Message::TrackerChanged)), "{news:?}");
+        assert!(Watch::of(&app).work().is_none(), "one change is told once");
+
+        app.window_id = Some(window::Id::unique());
+        app.place_tries = 1;
+        assert!(matches!(Watch::of(&app).work(), Some(Message::Tick)));
+        app.place_tries = 0;
+        assert!(Watch::of(&app).work().is_none());
+
+        app.tray_quit = Some(Arc::new(AtomicBool::new(true)));
+        assert!(matches!(Watch::of(&app).work(), Some(Message::Quit)));
     }
 
     #[test]

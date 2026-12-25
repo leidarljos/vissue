@@ -32,7 +32,7 @@ pub fn menu_labels() -> [&'static str; 2] {
 }
 
 /// Start the tray on its own thread. The flag it returns is set by Quit;
-/// the app reads it on its tick and exits. `None` when the tray is off.
+/// the app's timer reads it and the app exits. `None` when the tray is off.
 #[must_use]
 pub fn start() -> Option<Arc<AtomicBool>> {
     if !enabled() {

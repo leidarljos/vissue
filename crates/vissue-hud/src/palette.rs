@@ -1,6 +1,7 @@
 //! Overlay state: filter, excerpt, claim, note. No iced types.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use vissue_core::config::Layout;
 use vissue_core::views::{Excerpt, IssueDetail, IssueRow, ListQuery, SearchHit};
@@ -386,7 +387,7 @@ pub enum PaletteKey {
 
 /// Summonable palette. Talks only to [`BoardBackend`].
 pub struct Palette {
-    backend: Box<dyn BoardBackend>,
+    backend: Arc<dyn BoardBackend>,
     agent: String,
     status: ServeStatus,
     message: String,
@@ -527,7 +528,7 @@ impl Palette {
     ) -> anyhow::Result<Self> {
         let projects = backend.projects().unwrap_or_default();
         let mut palette = Self {
-            backend,
+            backend: backend.into(),
             agent,
             status,
             message: String::new(),
@@ -1169,6 +1170,11 @@ impl Palette {
         self.backend.as_ref()
     }
 
+    /// The same store, for a look at it from another thread.
+    pub(crate) fn shared_backend(&self) -> Arc<dyn BoardBackend> {
+        Arc::clone(&self.backend)
+    }
+
     /// Catalog generation from the current backend.
     pub fn generation(&self) -> u64 {
         self.backend.generation()
@@ -1248,7 +1254,7 @@ impl Palette {
         let agent = self.agent.clone();
         match attach::attach(&layout, socket, &agent, offline, hooks) {
             AttachOutcome::Switch { backend, status } => {
-                self.backend = backend;
+                self.backend = backend.into();
                 self.status = status;
                 self.agent = self.backend.identity().to_string();
                 self.message.clear();
@@ -2373,23 +2379,15 @@ impl Palette {
     }
 
     /// Reload when serve revision or core generation advances.
-    ///
-    /// Peek only: a positive wait would sleep on the frame thread.
     pub fn poll_updates(&mut self) {
-        let last = match self.backend.live() {
-            vissue_tui::BackendKind::Control => self.backend.revision(),
-            vissue_tui::BackendKind::Core => self.backend.generation(),
-        };
-        if let Ok(next) = self.backend.wait(last, 0)
-            && next > last
-        {
+        if has_news(self.backend()) {
             self.tracker_changed();
         }
     }
 
     /// Post the notices of a change and load the rows. The notices go out
     /// whether or not the board is in view; that is what they are for.
-    fn tracker_changed(&mut self) {
+    pub(crate) fn tracker_changed(&mut self) {
         self.observe_transitions();
         if self.visible {
             let _ = self.reload();
@@ -3063,6 +3061,16 @@ fn set_issue_tree_expanded(node: &mut IssueTreeNode, expanded: bool) {
 
 fn tree_all_expanded(node: &IssueTreeNode) -> bool {
     (node.children.is_empty() || node.expanded) && node.children.iter().all(tree_all_expanded)
+}
+
+/// Whether the tracker changed since `backend` read it, which it then has done
+/// again. A look and no more: a positive wait would sleep on the calling thread.
+pub(crate) fn has_news(backend: &dyn BoardBackend) -> bool {
+    let last = match backend.live() {
+        vissue_tui::BackendKind::Control => backend.revision(),
+        vissue_tui::BackendKind::Core => backend.generation(),
+    };
+    backend.wait(last, 0).is_ok_and(|next| next > last)
 }
 
 fn apply_forest(items: Vec<HudItem>) -> Vec<HudItem> {
