@@ -974,7 +974,8 @@ fn move_stamps(
 /// The line to keep when `holder` still has `key` and the other side moved it.
 ///
 /// `Some` is the recast when it is later than the move or the same day, and
-/// absent when the move is later. `None` means this key is not that move.
+/// absent when the move is later. `None` means this key is not that move, or
+/// `holder` has the line of the base, which is no recast.
 fn recast_against_move<'a>(
     key: &str,
     holder: &'a BTreeMap<String, Cast>,
@@ -984,7 +985,7 @@ fn recast_against_move<'a>(
 ) -> Option<Option<&'a str>> {
     let cast = holder.get(key)?;
     let stamp = moves.get(&cast.agent)?;
-    if other.contains_key(key) || !base.contains_key(key) {
+    if other.contains_key(key) || base.get(key)?.line == cast.line {
         return None;
     }
     if cast.stamp.as_str() >= stamp.as_str() {
@@ -2313,6 +2314,27 @@ mod tests {
         assert!(!reverse_ledger.text.contains("<<<<<<<"));
         assert!(!forward_ledger.text.contains(":END::MERGE_CONFLICT:"));
         assert!(!reverse_ledger.text.contains(":END::MERGE_CONFLICT:"));
+    }
+
+    /// A voter moves a ballot to another revision on the day it was cast. The
+    /// other side leaves it alone, or has a ballot of somebody else to add.
+    #[test]
+    fn a_ballot_moved_on_the_day_it_was_cast_counts_once() {
+        let cast = "[rev=r1] [2026-09-27 Sun] alice: ship";
+        let moved = "[rev=r2] [2026-09-27 Sun] alice: ship";
+        let bobs = "[2026-09-27 Sun] bob: hold";
+        let cases: [(&[&str], &[&str]); 2] = [(&[cast], &[moved]), (&[cast, bobs], &[bobs, moved])];
+        for (other, expected) in cases {
+            for (ours, theirs) in [(&[moved][..], other), (other, &[moved][..])] {
+                let m = merge_tracker("acme", &board(&[cast]), &board(ours), &board(theirs));
+                let m = m.unwrap();
+                assert_eq!(m.conflicts, 0, "{}", m.text);
+                let kept = board_votes(&m.text);
+                let mut lines: Vec<&str> = kept.lines().filter(|l| !l.starts_with(':')).collect();
+                lines.sort_unstable();
+                assert_eq!(lines, expected, "{}", m.text);
+            }
+        }
     }
 
     /// Base has no revision. One side adds `--rev r1`, the other recasts the
