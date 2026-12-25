@@ -8,12 +8,14 @@ use chrono::{Local, NaiveDate};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
-use crate::catalog::{CatalogService, ExcerptLimits, load_recs, load_recs_for_project};
+use crate::catalog::{
+    CatalogService, ExcerptLimits, load_recs, load_recs_for_project, shared_recs,
+};
 use crate::config::Layout;
 use crate::graph::DependencyGraph;
 use crate::model::{IssueHeading, READY_STATES};
-pub use crate::related::related;
-use crate::store::{IssueDoc, find_by_id, find_org_ids, list_projects, load_all, project_selected};
+pub use crate::related::{related, related_in};
+use crate::store::{IssueDoc, find_by_id, find_org_ids, list_projects, project_selected};
 use crate::views::{IssueRec, IssueRow, ListQuery};
 
 struct GraphIndex<'a> {
@@ -23,16 +25,16 @@ struct GraphIndex<'a> {
 }
 
 impl<'a> GraphIndex<'a> {
-    fn new(all: &'a [(String, IssueHeading)]) -> Self {
+    fn new(recs: &'a [IssueRec]) -> Self {
         let mut index = Self {
-            by_id: HashMap::with_capacity(all.len()),
+            by_id: HashMap::with_capacity(recs.len()),
             children: HashMap::new(),
             blockers: HashMap::new(),
         };
-        for (_, h) in all {
+        for h in recs.iter().map(|rec| &rec.heading) {
             index.by_id.insert(h.id.as_str(), h);
         }
-        for (_, h) in all {
+        for h in recs.iter().map(|rec| &rec.heading) {
             if let Some(parent) = h.parent() {
                 index
                     .children
@@ -984,18 +986,21 @@ pub fn search_in(
 ///
 /// Returns an error if the corpus cannot be read.
 pub fn children(layout: &Layout, parent_id: &str) -> Result<String> {
-    let mut rows: Vec<(String, IssueHeading)> = load_all(layout)?
-        .into_iter()
-        .filter(|(_, h)| h.parent() == Some(parent_id))
+    let recs = load_recs(layout)?;
+    let mut rows: Vec<&IssueRec> = recs
+        .iter()
+        .filter(|rec| rec.heading.parent() == Some(parent_id))
         .collect();
     rows.sort_by(|a, b| {
-        a.1.priority
-            .cmp(&b.1.priority)
-            .then_with(|| a.1.state.cmp(&b.1.state))
-            .then_with(|| a.1.id.cmp(&b.1.id))
+        let (a, b) = (&a.heading, &b.heading);
+        a.priority
+            .cmp(&b.priority)
+            .then_with(|| a.state.cmp(&b.state))
+            .then_with(|| a.id.cmp(&b.id))
     });
     let mut out = String::new();
-    for (project, h) in rows {
+    for rec in rows {
+        let (project, h) = (&rec.project, &rec.heading);
         let _ = writeln!(
             out,
             "{:<22} {:<9} [#{}]  {}  ({})",
@@ -1014,8 +1019,10 @@ pub fn children(layout: &Layout, parent_id: &str) -> Result<String> {
 pub fn stale(layout: &Layout, days: i64, project_filter: Option<&str>) -> Result<String> {
     let today = Local::now().date_naive();
     let cutoff = today - chrono::Duration::days(days);
-    let mut rows: Vec<(String, IssueHeading, NaiveDate)> = Vec::new();
-    for (project, h) in crate::catalog::shared_all(layout)?.iter() {
+    let recs = shared_recs(layout)?;
+    let mut rows: Vec<(&str, &IssueHeading, NaiveDate)> = Vec::new();
+    for rec in recs.iter() {
+        let (project, h) = (rec.project.as_str(), &rec.heading);
         if !project_selected(project, project_filter) {
             continue;
         }
@@ -1029,7 +1036,7 @@ pub fn stale(layout: &Layout, days: i64, project_filter: Option<&str>) -> Result
             continue;
         };
         if parsed <= cutoff {
-            rows.push((project.clone(), h.clone(), parsed));
+            rows.push((project, h, parsed));
         }
     }
     rows.sort_by_key(|r| r.2);
@@ -1059,7 +1066,7 @@ pub fn claims(
     project_filter: Option<&str>,
     json: bool,
 ) -> Result<String> {
-    let recs = crate::catalog::shared_recs(layout)?;
+    let recs = shared_recs(layout)?;
     let rows = CatalogService::from_recs(&recs).claims(holder_filter, project_filter)?;
 
     if json {
@@ -1218,15 +1225,24 @@ pub fn count_in(
 ///
 /// Returns an error if the corpus cannot be read.
 pub fn export(layout: &Layout, project_filter: Option<&str>) -> Result<String> {
+    export_in(&shared_recs(layout)?, project_filter)
+}
+
+/// [`export`] over a corpus the caller already holds; see [`list_in`].
+///
+/// # Errors
+///
+/// Does not fail for a parsed corpus.
+pub fn export_in(recs: &[IssueRec], project_filter: Option<&str>) -> Result<String> {
     let mut out = String::new();
-    for rec in crate::catalog::shared_recs(layout)?.iter() {
+    for rec in recs {
         if !project_selected(&rec.project, project_filter) {
             continue;
         }
         let _ = writeln!(
             out,
             "{}",
-            export_row(&rec.project, rec.heading.clone(), &rec.tag_settings)
+            export_row(&rec.project, &rec.heading, &rec.tag_settings)
         );
     }
     Ok(out)
@@ -1241,7 +1257,7 @@ pub fn export(layout: &Layout, project_filter: Option<&str>) -> Result<String> {
 pub fn export_by_project(layout: &Layout) -> Result<BTreeMap<String, String>> {
     let mut out: BTreeMap<String, String> = BTreeMap::new();
     for rec in load_recs(layout)? {
-        let row = export_row(&rec.project, rec.heading, &rec.tag_settings);
+        let row = export_row(&rec.project, &rec.heading, &rec.tag_settings);
         let _ = writeln!(out.entry(rec.project).or_default(), "{row}");
     }
     Ok(out)
@@ -1249,7 +1265,7 @@ pub fn export_by_project(layout: &Layout) -> Result<BTreeMap<String, String>> {
 
 fn export_row(
     project: &str,
-    h: IssueHeading,
+    h: &IssueHeading,
     settings: &crate::org::TagSettings,
 ) -> serde_json::Value {
     let logbook: Vec<serde_json::Value> = h
@@ -1294,8 +1310,17 @@ fn export_row(
 /// Returns an error if the corpus cannot be read, `root_id` is not in it, or
 /// `format` is not `ascii`, `text`, or `dot`.
 pub fn tree(layout: &Layout, root_id: &str, format: &str) -> Result<String> {
-    let all = load_all(layout)?;
-    let graph = GraphIndex::new(&all);
+    tree_in(&load_recs(layout)?, root_id, format)
+}
+
+/// [`tree`] over a corpus the caller already holds; see [`list_in`].
+///
+/// # Errors
+///
+/// Returns an error if `root_id` is not in `recs`, or `format` is not `ascii`,
+/// `text`, or `dot`.
+pub fn tree_in(recs: &[IssueRec], root_id: &str, format: &str) -> Result<String> {
+    let graph = GraphIndex::new(recs);
     let Some(root_heading) = graph.by_id.get(root_id) else {
         return Err(Error::IssueNotFound {
             id: root_id.to_string(),
@@ -1412,8 +1437,16 @@ fn tree_dot<'a>(graph: &GraphIndex<'a>, root_id: &str, out: &mut String) {
 ///
 /// Returns an error if the corpus cannot be read.
 pub fn cycles(layout: &Layout) -> Result<String> {
-    let all = load_all(layout)?;
-    let graph = GraphIndex::new(&all);
+    cycles_in(&load_recs(layout)?)
+}
+
+/// [`cycles`] over a corpus the caller already holds; see [`list_in`].
+///
+/// # Errors
+///
+/// Does not fail for a parsed corpus.
+pub fn cycles_in(recs: &[IssueRec]) -> Result<String> {
+    let graph = GraphIndex::new(recs);
 
     // Colored depth-first search over BLOCKED_BY edges. Grey marks the
     // current stack, black a finished node, so a shared blocker reached
@@ -1466,7 +1499,7 @@ pub fn cycles(layout: &Layout) -> Result<String> {
         color.insert(id, BLACK);
     }
 
-    for (_, start) in &all {
+    for start in recs.iter().map(|rec| &rec.heading) {
         if color.get(start.id.as_str()).copied().unwrap_or(WHITE) == WHITE {
             let mut path = Vec::new();
             dfs(start.id.as_str(), &graph, &mut color, &mut path, &mut found);
@@ -1491,7 +1524,16 @@ pub fn cycles(layout: &Layout) -> Result<String> {
 /// Returns an error if the corpus cannot be read, the blocker graph cannot be
 /// built, or `id` is not in it.
 pub fn ancestors(layout: &Layout, id: &str, depth: usize) -> Result<String> {
-    let graph = DependencyGraph::from_issues(&load_all(layout)?)?;
+    ancestors_in(&load_recs(layout)?, id, depth)
+}
+
+/// [`ancestors`] over a corpus the caller already holds; see [`list_in`].
+///
+/// # Errors
+///
+/// Returns an error if the blocker graph cannot be built, or `id` is not in it.
+pub fn ancestors_in(recs: &[IssueRec], id: &str, depth: usize) -> Result<String> {
+    let graph = DependencyGraph::from_headings(recs.iter().map(|rec| &rec.heading))?;
     let mut out = String::new();
     for (distance, ancestor) in graph.ancestors(id, depth)? {
         writeln!(out, "{distance} {ancestor}")?;
@@ -1506,7 +1548,16 @@ pub fn ancestors(layout: &Layout, id: &str, depth: usize) -> Result<String> {
 /// Returns an error if the corpus cannot be read, the blocker graph cannot be
 /// built, or `id` is not in it.
 pub fn impact(layout: &Layout, id: &str, depth: usize) -> Result<String> {
-    let graph = DependencyGraph::from_issues(&load_all(layout)?)?;
+    impact_in(&load_recs(layout)?, id, depth)
+}
+
+/// [`impact`] over a corpus the caller already holds; see [`list_in`].
+///
+/// # Errors
+///
+/// Returns an error if the blocker graph cannot be built, or `id` is not in it.
+pub fn impact_in(recs: &[IssueRec], id: &str, depth: usize) -> Result<String> {
+    let graph = DependencyGraph::from_headings(recs.iter().map(|rec| &rec.heading))?;
     let mut out = String::new();
     for (distance, descendant) in graph.descendants(id, depth)? {
         writeln!(out, "{distance} {descendant}")?;
@@ -1539,9 +1590,18 @@ pub const GRAPH_FOOTER: &str = "}\n";
 ///
 /// Returns an error if the corpus cannot be read.
 pub fn graph(layout: &Layout, project_filter: Option<&str>) -> Result<String> {
+    graph_in(&shared_recs(layout)?, project_filter)
+}
+
+/// [`graph`] over a corpus the caller already holds; see [`list_in`].
+///
+/// # Errors
+///
+/// Does not fail for a parsed corpus.
+pub fn graph_in(recs: &[IssueRec], project_filter: Option<&str>) -> Result<String> {
     Ok(format!(
         "{GRAPH_HEADER}{}{GRAPH_FOOTER}",
-        graph_body(layout, project_filter)?
+        graph_body_in(recs, project_filter)?
     ))
 }
 
@@ -1551,14 +1611,17 @@ pub fn graph(layout: &Layout, project_filter: Option<&str>) -> Result<String> {
 ///
 /// Returns an error if the corpus cannot be read.
 pub fn graph_body(layout: &Layout, project_filter: Option<&str>) -> Result<String> {
-    let shared = crate::catalog::shared_all(layout)?;
-    let all: &[(String, IssueHeading)] = &shared;
-    let graph = GraphIndex::new(all);
+    graph_body_in(&shared_recs(layout)?, project_filter)
+}
+
+fn graph_body_in(recs: &[IssueRec], project_filter: Option<&str>) -> Result<String> {
+    let headings: Vec<&IssueHeading> = recs
+        .iter()
+        .filter(|rec| project_selected(&rec.project, project_filter))
+        .map(|rec| &rec.heading)
+        .collect();
     let mut out = String::new();
-    for (project, h) in all {
-        if !project_selected(project, project_filter) {
-            continue;
-        }
+    for h in &headings {
         let fill = match h.state.as_str() {
             "DONE" => "#A5D6A7",
             "CANCELLED" => "#CFD8DC",
@@ -1576,19 +1639,14 @@ pub fn graph_body(layout: &Layout, project_filter: Option<&str>) -> Result<Strin
             fill
         );
     }
-    for (project, h) in all {
-        if !project_selected(project, project_filter) {
-            continue;
-        }
-        if let Some(blockers) = graph.blockers.get(h.id.as_str()) {
-            for b in blockers {
-                writeln!(
-                    out,
-                    "  \"{}\" -> \"{}\" [color=\"#FF7043\"];",
-                    dot_quoted(b),
-                    dot_quoted(&h.id)
-                )?;
-            }
+    for h in &headings {
+        for b in blocker_ids(h) {
+            writeln!(
+                out,
+                "  \"{}\" -> \"{}\" [color=\"#FF7043\"];",
+                dot_quoted(b),
+                dot_quoted(&h.id)
+            )?;
         }
         if let Some(parent) = h.parent() {
             writeln!(
@@ -1623,9 +1681,18 @@ pub const ROADMAP_HEADER: &str = concat!(
 ///
 /// Returns an error if the corpus cannot be read.
 pub fn roadmap(layout: &Layout, project_filter: Option<&str>) -> Result<String> {
+    roadmap_in(&shared_recs(layout)?, project_filter)
+}
+
+/// [`roadmap`] over a corpus the caller already holds; see [`list_in`].
+///
+/// # Errors
+///
+/// Does not fail for a parsed corpus.
+pub fn roadmap_in(recs: &[IssueRec], project_filter: Option<&str>) -> Result<String> {
     Ok(format!(
         "{ROADMAP_HEADER}{}",
-        roadmap_body(layout, project_filter)?
+        roadmap_body_in(recs, project_filter)?
     ))
 }
 
@@ -1635,14 +1702,18 @@ pub fn roadmap(layout: &Layout, project_filter: Option<&str>) -> Result<String> 
 ///
 /// Returns an error if the corpus cannot be read.
 pub fn roadmap_body(layout: &Layout, project_filter: Option<&str>) -> Result<String> {
-    let shared = crate::catalog::shared_all(layout)?;
-    let all: &[(String, IssueHeading)] = &shared;
-    let mut by_project: BTreeMap<String, Vec<&IssueHeading>> = BTreeMap::new();
-    for (project, h) in all {
-        if !project_selected(project, project_filter) {
-            continue;
+    roadmap_body_in(&shared_recs(layout)?, project_filter)
+}
+
+fn roadmap_body_in(recs: &[IssueRec], project_filter: Option<&str>) -> Result<String> {
+    let mut by_project: BTreeMap<&str, Vec<&IssueHeading>> = BTreeMap::new();
+    for rec in recs {
+        if project_selected(&rec.project, project_filter) {
+            by_project
+                .entry(&rec.project)
+                .or_default()
+                .push(&rec.heading);
         }
-        by_project.entry(project.clone()).or_default().push(h);
     }
     let mut out = String::new();
     for (project, mut headings) in by_project {
@@ -1827,13 +1898,9 @@ fn ceil_char_boundary(s: &str, mut i: usize) -> usize {
 /// the tracker already holds, and warning that it lacks a DISCOVERED_FROM asks
 /// for an edge nobody can honestly supply: the answer is either a wrong edge or
 /// a warning that gets ignored.
-fn edge_connects(all: &[(String, IssueHeading)], a: &str, b: &str) -> bool {
-    all.iter().any(|(_, h)| {
-        let far = if h.id == a {
-            b
-        } else if h.id == b {
-            a
-        } else {
+fn edge_connects(by_id: &HashMap<&str, &IssueRec>, a: &str, b: &str) -> bool {
+    [(a, b), (b, a)].into_iter().any(|(near, far)| {
+        let Some(rec) = by_id.get(near) else {
             return false;
         };
         [
@@ -1845,7 +1912,7 @@ fn edge_connects(all: &[(String, IssueHeading)], a: &str, b: &str) -> bool {
         ]
         .iter()
         .any(|key| {
-            crate::props::get(&h.properties, key).is_some_and(|value| {
+            crate::props::get(&rec.heading.properties, key).is_some_and(|value| {
                 value.split(&[',', ' '][..]).any(|part| {
                     let (id, _) = crate::org::split_edge_token(part);
                     id == far
@@ -1900,16 +1967,24 @@ impl Findings {
 ///
 /// Returns an error if the corpus cannot be read.
 pub fn check(layout: &Layout) -> Result<CheckReport> {
-    let all = load_all(layout)?;
+    check_in(layout, &load_recs(layout)?)
+}
 
+/// [`check`] over a corpus the caller already holds; see [`list_in`]. The files
+/// themselves are still read, for the findings about their text.
+///
+/// # Errors
+///
+/// Returns an error if a project file cannot be read.
+pub fn check_in(layout: &Layout, recs: &[IssueRec]) -> Result<CheckReport> {
     // A parent is usually another issue, and those ids are already in hand.
     // Only the ones that are not send us looking through the rest of the
     // tree, which on a tracker sharing a root with a notes vault is most of
     // the bytes on disk.
-    let issue_ids: HashSet<&str> = all.iter().map(|(_, h)| h.id.as_str()).collect();
-    let unresolved: HashSet<String> = all
+    let issue_ids: HashSet<&str> = recs.iter().map(|rec| rec.heading.id.as_str()).collect();
+    let unresolved: HashSet<String> = recs
         .iter()
-        .filter_map(|(_, h)| h.parent())
+        .filter_map(|rec| rec.heading.parent())
         .filter(|p| !issue_ids.contains(p))
         .map(str::to_string)
         .collect();
@@ -1918,14 +1993,14 @@ pub fn check(layout: &Layout) -> Result<CheckReport> {
 
     let mut f = Findings::default();
 
-    let mut by_id: HashMap<String, (String, &IssueHeading)> = HashMap::new();
-    for (project, h) in &all {
-        if let Some(prev) = by_id.insert(h.id.clone(), (project.clone(), h)) {
+    let mut by_id: HashMap<&str, &IssueRec> = HashMap::with_capacity(recs.len());
+    for rec in recs {
+        if let Some(prev) = by_id.insert(&rec.heading.id, rec) {
             // An error, not a note: an id that names two issues makes every
             // blocker and parent edge pointing at it ambiguous.
             f.err(format_args!(
                 "duplicate id: {} appears in {} and {}",
-                h.id, prev.0, project
+                rec.heading.id, prev.project, rec.project
             ));
         }
     }
@@ -1934,13 +2009,12 @@ pub fn check(layout: &Layout) -> Result<CheckReport> {
         check_project(&project, layout, &issue_ids, &mut f)?;
     }
 
-    for (project, h) in &all {
-        check_issue(project, h, &resolves, &by_id, &mut f);
+    for rec in recs {
+        check_issue(rec, &resolves, &issue_ids, &mut f);
     }
 
-    let known: HashSet<&str> = all.iter().map(|(_, h)| h.id.as_str()).collect();
-    for (project, h) in &all {
-        check_provenance_links(&all, project, h, &known, &mut f);
+    for rec in recs {
+        check_provenance_links(rec, &by_id, &issue_ids, &mut f);
     }
 
     // A :PARENT: loop passes every edge check, because each id resolves, yet
@@ -1948,12 +2022,12 @@ pub fn check(layout: &Layout) -> Result<CheckReport> {
     // "(cycle, stopping)". Naming it here is what keeps a corpus that holds
     // one from reading as clean.
     let mut settled: HashSet<&str> = HashSet::new();
-    for (_, h) in &all {
-        check_parent_cycle(h, &by_id, &mut settled, &mut f);
+    for rec in recs {
+        check_parent_cycle(&rec.heading, &by_id, &mut settled, &mut f);
     }
 
     if f.errors == 0
-        && let Err(err) = DependencyGraph::from_issues(&all)
+        && let Err(err) = DependencyGraph::from_headings(recs.iter().map(|rec| &rec.heading))
     {
         f.err(format_args!("blocker graph: {err}"));
     }
@@ -1963,7 +2037,7 @@ pub fn check(layout: &Layout) -> Result<CheckReport> {
     let _ = writeln!(
         f.text,
         "checked {} issue(s) across {projects} project(s): {} error(s), {} warning(s)",
-        all.len(),
+        recs.len(),
         f.errors,
         f.warnings
     );
@@ -2257,13 +2331,13 @@ fn check_headings(project: &str, doc: &IssueDoc, f: &mut Findings) {
 
 /// Validate one issue on its own: its edges resolve, its dates parse, and its state
 /// agrees with what the drawer and the body say.
-fn check_issue<'a>(
-    project: &str,
-    h: &'a IssueHeading,
+fn check_issue(
+    rec: &IssueRec,
     resolves: &impl Fn(&str) -> bool,
-    by_id: &HashMap<String, (String, &'a IssueHeading)>,
+    issue_ids: &HashSet<&str>,
     f: &mut Findings,
 ) {
+    let (project, h) = (rec.project.as_str(), &rec.heading);
     if crate::sealed::is_locked_placeholder(h) {
         return;
     }
@@ -2276,7 +2350,7 @@ fn check_issue<'a>(
         ));
     }
     for blk in blocker_ids(h) {
-        if !by_id.contains_key(blk) {
+        if !issue_ids.contains(blk) {
             f.err(format_args!(
                 "{} (in {}) :BLOCKED_BY: {} -> not found",
                 h.id, project, blk
@@ -2334,15 +2408,15 @@ fn check_issue<'a>(
 }
 
 /// Report a body claiming one issue came out of another with no edge either way.
-fn check_provenance_links<'a>(
-    all: &[(String, IssueHeading)],
-    project: &str,
-    h: &'a IssueHeading,
-    known: &HashSet<&'a str>,
+fn check_provenance_links(
+    rec: &IssueRec,
+    by_id: &HashMap<&str, &IssueRec>,
+    known: &HashSet<&str>,
     f: &mut Findings,
 ) {
+    let h = &rec.heading;
     for linked in crate::related::org_link_targets(&h.body, known) {
-        if edge_connects(all, &h.id, &linked) {
+        if edge_connects(by_id, &h.id, &linked) {
             continue;
         }
         if !claims_discovery_or_pivot(&h.body, &linked) {
@@ -2350,7 +2424,7 @@ fn check_provenance_links<'a>(
         }
         f.warn(format_args!(
             "{} (in {}) mentions [[id:{}]] as discovered or pivoted with no edge either way",
-            h.id, project, linked
+            h.id, rec.project, linked
         ));
     }
 }
@@ -2362,7 +2436,7 @@ fn check_provenance_links<'a>(
 /// reported.
 fn check_parent_cycle<'a>(
     start: &'a IssueHeading,
-    by_id: &HashMap<String, (String, &'a IssueHeading)>,
+    by_id: &HashMap<&str, &'a IssueRec>,
     settled: &mut HashSet<&'a str>,
     f: &mut Findings,
 ) {
@@ -2384,7 +2458,7 @@ fn check_parent_cycle<'a>(
             break;
         }
         path.push(cursor);
-        match by_id.get(cursor).and_then(|(_, owner)| owner.parent()) {
+        match by_id.get(cursor).and_then(|rec| rec.heading.parent()) {
             Some(parent) if by_id.contains_key(parent) => cursor = parent,
             _ => break,
         }
@@ -2400,7 +2474,15 @@ fn check_parent_cycle<'a>(
 ///
 /// Returns an error if the corpus cannot be read.
 pub fn backlinks(layout: &Layout, target_id: &str) -> Result<String> {
-    let all = load_all(layout)?;
+    backlinks_in(&load_recs(layout)?, target_id)
+}
+
+/// [`backlinks`] over a corpus the caller already holds; see [`list_in`].
+///
+/// # Errors
+///
+/// Does not fail for a parsed corpus.
+pub fn backlinks_in(recs: &[IssueRec], target_id: &str) -> Result<String> {
     let mut out = String::new();
 
     // A deed accession is a different namespace from an issue id, and asking
@@ -2408,9 +2490,10 @@ pub fn backlinks(layout: &Layout, target_id: &str) -> Result<String> {
     // out to be wrong. The corpus decides which namespace this is: a known id
     // is an issue, whatever it looks like, so a project actually named `deed`
     // keeps working. Only a token nobody minted is read as an accession.
-    let known = all.iter().any(|(_, h)| h.id == target_id);
+    let known = recs.iter().any(|rec| rec.heading.id == target_id);
     if !known && crate::ops::is_deed_accession(target_id) {
-        for (project, h) in &all {
+        for rec in recs {
+            let (project, h) = (&rec.project, &rec.heading);
             let relation = if h.deeds().iter().any(|cited| cited == target_id) {
                 "cites"
             } else if h.body.contains(target_id) {
@@ -2423,7 +2506,8 @@ pub fn backlinks(layout: &Layout, target_id: &str) -> Result<String> {
         return Ok(out);
     }
 
-    for (project, h) in &all {
+    for rec in recs {
+        let (project, h) = (&rec.project, &rec.heading);
         if h.id == target_id {
             continue;
         }
