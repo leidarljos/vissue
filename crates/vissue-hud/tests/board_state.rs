@@ -315,6 +315,47 @@ fn a_note_set_directly_is_recorded_against_the_selection() {
     assert!(file.contains("wired directly"), "{file}");
 }
 
+/// Ready lists a ticket whose blockers are done, so no mark may say that it is
+/// blocked. The names stay in the file.
+#[test]
+fn only_an_open_blocker_marks_a_ticket_as_blocked() {
+    let (_dir, layout) = tracker();
+    let new = |project: &str, title: &str| {
+        let opts = CreateOpts {
+            quiet: true,
+            ..CreateOpts::default()
+        };
+        let id = ops::create(&layout, project, title, opts).expect("create");
+        id.trim().to_string()
+    };
+    let held = new("atlas", "Print the summary");
+    let here = new("atlas", "Read the summary");
+    let there = new("beacon", "Send the summary");
+    for blocker in [&here, &there] {
+        ops::update(&layout, &held, None, None, Some(blocker), None).expect("block");
+    }
+    // `--block` writes the state too; a ticket can wait without it.
+    ops::update(&layout, &held, Some("TODO"), None, None, None).expect("todo");
+
+    let blockers = || {
+        let mut palette = Palette::open_core(layout.clone(), "state-test".into()).expect("open");
+        palette.show();
+        palette.enter_project("atlas");
+        palette.set_filter(BoardFilter::List);
+        palette.select_id(&held);
+        assert_eq!(palette.selected_id(), Some(held.as_str()));
+        let row = palette.item_by_id(&held).expect("a row").blocked_by.clone();
+        let header = palette.header_issue().expect("a header").blocked;
+        assert_eq!(header, !row.is_empty(), "the header and the row disagree");
+        row
+    };
+    assert_eq!(blockers(), [here.clone(), there.clone()]);
+    ops::update(&layout, &here, Some("DONE"), None, None, None).expect("done");
+    assert_eq!(blockers(), [there.clone()], "the one in the other project");
+    ops::update(&layout, &there, Some("DONE"), None, None, None).expect("done");
+    assert!(blockers().is_empty(), "both are done");
+}
+
 #[test]
 fn focus_helpers_move_between_the_fields() {
     let (_dir, mut palette) = in_atlas();

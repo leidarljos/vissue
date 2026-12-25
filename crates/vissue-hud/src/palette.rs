@@ -169,7 +169,7 @@ pub struct HudItem {
     pub claimed_by: Option<String>,
     /// Agenda date, when the row came from Agenda.
     pub due: Option<String>,
-    /// Ids listed in `:BLOCKED_BY:`.
+    /// Open tickets that hold this one back.
     pub blocked_by: Vec<String>,
     /// Pane-specific suffix: holder, agenda date, or search snippet.
     pub extra: String,
@@ -378,6 +378,8 @@ pub struct Palette {
     selected: usize,
     excerpt: Option<Excerpt>,
     detail: Option<IssueDetail>,
+    /// Whether an open ticket holds the one in the detail pane back.
+    detail_blocked: bool,
     note_draft: Option<String>,
     deed_draft: Option<String>,
     add_draft: String,
@@ -515,6 +517,7 @@ impl Palette {
             selected: 0,
             excerpt: None,
             detail: None,
+            detail_blocked: false,
             note_draft: None,
             deed_draft: None,
             add_draft: String::new(),
@@ -719,7 +722,7 @@ impl Palette {
             state: detail.state.as_str(),
             title: detail.title.as_str(),
             project: detail.project.as_str(),
-            blocked: !detail.blocked_by.is_empty(),
+            blocked: self.detail_blocked,
             claimed: detail.claimed_by.is_some(),
         })
     }
@@ -2089,6 +2092,10 @@ impl Palette {
                 self.detail = self.backend.get(id).ok();
             }
         }
+        self.detail_blocked = self
+            .detail
+            .as_ref()
+            .is_some_and(|d| !self.open_blockers(&d.state, &d.blocked_by).is_empty());
         match self.detail_tab {
             DetailTab::Tree => {
                 let keep = !self.tree_stale && self.tree_ids.iter().any(|row| row == id);
@@ -2113,11 +2120,12 @@ impl Palette {
                     Ok(hits) => {
                         for hit in &hits {
                             if let Ok(detail) = self.backend.get(&hit.id) {
+                                let held = self.open_blockers(&detail.state, &detail.blocked_by);
                                 self.related_marks.insert(
                                     hit.id.clone(),
                                     (
                                         detail.priority,
-                                        !detail.blocked_by.is_empty(),
+                                        !held.is_empty(),
                                         detail.claimed_by.is_some(),
                                     ),
                                 );
@@ -2429,6 +2437,7 @@ impl Palette {
             BoardFilter::Ready | BoardFilter::List | BoardFilter::Search
         ) {
             self.items = apply_forest(std::mem::take(&mut self.items));
+            self.drop_finished_blockers();
         }
         if !self.query.is_empty() && self.filter != BoardFilter::Search {
             self.filtered = rank_indices(&self.query, &self.items);
@@ -2454,6 +2463,41 @@ impl Palette {
         self.refresh_detail();
         self.refresh_task_list();
         Ok(())
+    }
+
+    /// A row names every blocker in the file. Keep the open ones: a finished
+    /// ticket holds nothing back.
+    fn drop_finished_blockers(&mut self) {
+        let open: Vec<Vec<String>> = self
+            .items
+            .iter()
+            .map(|item| match self.filter {
+                // Nothing holds a ready ticket back.
+                BoardFilter::Ready => Vec::new(),
+                _ => self.open_blockers(&item.state, &item.blocked_by),
+            })
+            .collect();
+        for (item, open) in self.items.iter_mut().zip(open) {
+            item.blocked_by = open;
+        }
+    }
+
+    /// The tickets in `ids` that hold a ticket in `state` back. One without a
+    /// row here, in another project perhaps, is looked up.
+    fn open_blockers(&self, state: &str, ids: &[String]) -> Vec<String> {
+        if finished(state) {
+            return Vec::new();
+        }
+        ids.iter()
+            .filter(|id| match self.item_by_id(id) {
+                Some(item) => !finished(&item.state),
+                None => self
+                    .backend
+                    .get(id)
+                    .is_ok_and(|detail| !finished(&detail.state)),
+            })
+            .cloned()
+            .collect()
     }
 
     fn reload_browser(&mut self) {
@@ -2807,7 +2851,7 @@ pub struct HeaderIssue<'a> {
     pub title: &'a str,
     /// Project the heading lives in.
     pub project: &'a str,
-    /// Whether `:BLOCKED_BY:` is set.
+    /// Whether an open ticket holds it back.
     pub blocked: bool,
     /// Whether a holder is set.
     pub claimed: bool,
