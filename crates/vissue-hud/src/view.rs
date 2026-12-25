@@ -46,7 +46,7 @@ pub fn view(palette: &Palette) -> Element<'_, Message> {
         if sections.is_empty() {
             pane = pane.push(icedtea::pattern::status_page(
                 empty_copy(palette),
-                "a to add, / to search",
+                empty_hint(palette),
                 None,
                 tea,
                 A11y::new("empty", Role::Status),
@@ -1317,6 +1317,16 @@ fn meta<'a>(s: impl Into<String>, tea: Tokens, a11y: A11y) -> Element<'a, Messag
     widget::label(s, widget::LabelFace::Meta, tea, a11y)
 }
 
+/// Keys that do something on a pane without rows. In a field the letters are text.
+fn empty_hint(palette: &Palette) -> &'static str {
+    match palette.typing_in() {
+        Some(Focus::Add) => "enter adds the ticket, esc closes the field",
+        Some(Focus::Search) if palette.query().is_empty() => "esc leaves the field",
+        Some(Focus::Search) => "esc empties the field",
+        _ => "a to add, / to search",
+    }
+}
+
 fn empty_copy(palette: &Palette) -> &'static str {
     if palette.filter() == BoardFilter::Search && palette.query().is_empty() {
         return "Type to search id, title, and tags.";
@@ -1635,6 +1645,30 @@ mod tests {
             end.iter().any(|(title, _)| title == last),
             "the cursor is on {last}, which is not in {end:?}"
         );
+    }
+
+    #[test]
+    fn a_pane_without_rows_names_keys_that_work() {
+        let hints = |keys: [(&str, &str); 2]| {
+            let mut screen = crate::screen::Screen::new();
+            for (key, hint) in keys {
+                screen.key(key);
+                let texts = screen.texts();
+                assert!(
+                    texts.iter().any(|(text, _)| text == hint),
+                    "after {key} no {hint:?} in {texts:?}"
+                );
+            }
+        };
+        // Nobody holds a ticket, so Claims has no rows.
+        hints([
+            ("3", "a to add, / to search"),
+            ("a", "enter adds the ticket, esc closes the field"),
+        ]);
+        hints([
+            ("/", "esc leaves the field"),
+            ("#", "esc empties the field"),
+        ]);
     }
 
     #[test]
