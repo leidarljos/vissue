@@ -1877,6 +1877,10 @@ impl Palette {
             return;
         }
         self.filter = filter;
+        if self.browsing() {
+            // The project list shows every project, whatever was searched for.
+            self.query.clear();
+        }
         self.excerpt = None;
         self.focus = if filter == BoardFilter::Search {
             Focus::Search

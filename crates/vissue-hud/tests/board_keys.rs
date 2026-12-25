@@ -291,6 +291,19 @@ fn escape_in_search_clears_the_query_before_it_leaves() {
 }
 
 #[test]
+fn leaving_a_search_over_every_project_empties_the_field() {
+    let (_dir, mut palette) = board();
+    press(&mut palette, "/policy");
+    palette.handle_key(PaletteKey::Enter);
+    assert_eq!(palette.query(), "policy", "the hits are still those hits");
+
+    palette.handle_key(PaletteKey::Esc);
+    assert!(palette.browsing(), "back on the project list");
+    assert_eq!(palette.query(), "", "text that searches nothing");
+    assert_eq!(palette.project_cards().len(), 2);
+}
+
+#[test]
 fn enter_in_search_returns_to_the_list_keeping_the_query() {
     let (_dir, mut palette) = open();
     press(&mut palette, "/head");
