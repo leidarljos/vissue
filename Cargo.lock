@@ -6788,6 +6788,7 @@ name = "vissue-mcp"
 version = "0.28.5"
 dependencies = [
  "anyhow",
+ "libc",
  "rmcp",
  "schemars",
  "serde",

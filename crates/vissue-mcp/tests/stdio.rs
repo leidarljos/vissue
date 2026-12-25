@@ -29,7 +29,12 @@ struct Server {
 
 impl Server {
     fn start(root: &Path) -> Self {
+        Self::start_with(root, &[])
+    }
+
+    fn start_with(root: &Path, env: &[(&str, &str)]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_vissue-mcp"))
+            .envs(env.iter().copied())
             .env("VISSUE_ROOT", root)
             .env("VISSUE_PREFIX", "Software")
             .env("VISSUE_AGENT", "mcp-stdio-test")
@@ -65,24 +70,30 @@ impl Server {
         self.child.wait().expect("wait")
     }
 
+    /// Send a request and return its id.
+    fn send(&mut self, method: &str, params: Value) -> i64 {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.write(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        id
+    }
+
+    /// The next message on the pipe.
+    fn read(&mut self) -> Value {
+        let mut line = String::new();
+        let read = self.stdout.read_line(&mut line).expect("read");
+        assert!(read > 0, "the server closed the pipe");
+        serde_json::from_str(&line).unwrap_or_else(|err| panic!("not JSON: {err}: {line:?}"))
+    }
+
     /// Send a request and read until the reply carrying its id.
     ///
     /// Anything else on the pipe is a notification the server chose to send,
     /// which is not what this call is waiting for.
     fn request(&mut self, method: &str, params: Value) -> Value {
-        self.next_id += 1;
-        let id = self.next_id;
-        let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        self.write(&msg);
-
+        let id = self.send(method, params);
         loop {
-            let mut line = String::new();
-            let read = self.stdout.read_line(&mut line).expect("read");
-            assert!(read > 0, "{method}: the server closed the pipe");
-            let value: Value = match serde_json::from_str(&line) {
-                Ok(v) => v,
-                Err(err) => panic!("{method}: not JSON: {err}: {line:?}"),
-            };
+            let value = self.read();
             if value.get("id").and_then(Value::as_i64) == Some(id) {
                 return value;
             }
@@ -118,6 +129,81 @@ impl Server {
             .to_string();
         Ok(text)
     }
+}
+
+/// The memory the server allocated, in KiB, swapped out or not.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn held_kib(server: &Server) -> usize {
+    let status = std::fs::read_to_string(format!("/proc/{}/status", server.child.id())).unwrap();
+    ["RssAnon:", "VmSwap:"]
+        .iter()
+        .filter_map(|key| status.lines().find_map(|line| line.strip_prefix(key)))
+        .filter_map(|value| value.split_whitespace().next()?.parse::<usize>().ok())
+        .sum()
+}
+
+/// Once no call has come for the quiet window, the memory a burst of calls
+/// took is gone from the process. A server told to keep it still has it, so
+/// the release is the server's doing and not the allocator's.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn a_quiet_server_gives_back_what_a_burst_took() {
+    const ISSUES: usize = 3_000;
+    const BODY_KIB: usize = 10;
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("Software/bulk");
+    std::fs::create_dir_all(&project).unwrap();
+    let body =
+        "Sixty-three characters of prose about a piece of work, a line.\n".repeat(16 * BODY_KIB);
+    let mut board = String::from("#+TITLE: bulk issues\n#+VISSUE: 1\n#+CATEGORY: bulk\n");
+    for n in 0..ISSUES {
+        board.push_str(&format!(
+            "\n* TODO [#C] Issue {n}\n:PROPERTIES:\n:ID:         bulk-{n:04}\n:CREATED:    [2026-10-04 Sun]\n:END:\n\n{body}"
+        ));
+    }
+    std::fs::write(project.join("issues.org"), board).unwrap();
+
+    let [mut quick, mut keeping] = ["1", "0"].map(|window| {
+        let mut server = Server::start_with(dir.path(), &[("VISSUE_MCP_IDLE_DROP", window)]);
+        server.handshake();
+        server
+    });
+    let started = held_kib(&quick);
+    for server in [&mut quick, &mut keeping] {
+        let mut waiting: Vec<i64> = [
+            "vissue_graph",
+            "vissue_roadmap",
+            "vissue_cycles",
+            "vissue_check",
+            "vissue_hygiene",
+            "vissue_claims",
+            "vissue_ready",
+            "vissue_count",
+        ]
+        .map(|tool| server.send("tools/call", json!({"name": tool, "arguments": {}})))
+        .into();
+        while !waiting.is_empty() {
+            let reply = server.read();
+            assert!(reply.get("error").is_none(), "{reply}");
+            waiting.retain(|id| reply["id"].as_i64() != Some(*id));
+        }
+    }
+
+    let text = ISSUES * BODY_KIB;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while held_kib(&quick) > started + text / 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{started} KiB at the start and {} KiB after the quiet window",
+            held_kib(&quick)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    assert!(
+        held_kib(&keeping) > started + text / 2,
+        "{} KiB in the server that keeps its memory",
+        held_kib(&keeping)
+    );
 }
 
 impl Drop for Server {
