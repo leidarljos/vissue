@@ -6,6 +6,27 @@ All notable changes to vissue are recorded here. The format follows
 
 <!-- towncrier release notes start -->
 
+## [0.29.0](https://github.com/leidarljos/vissue/releases/tag/v0.29.0) - 2026-12-25
+
+### Added
+
+- The manual links to its public dashboard, usage figures and citations and lets readers display one sentence per line.
+
+### Changed
+
+- The cache of folded per-issue files moved from `ledger-v1` to `ledger-v2` under the cache directory, because a stored fold of a damaged file would have kept its old reading. A file of the old format goes away once nothing has written it for a day.
+
+### Fixed
+
+- A per-issue file that another program started with the heading alone now reads whole: its state, claims, votes and notes were taken for body text. The next write puts the missing lines in, `vissue check` names such a file, and `vissue normalize` repairs a whole project. A file that lost its last line break no longer loses the next record. The reference describes the format.
+- A record in a per-issue file whose count is wrong, after an edit by hand for example, no longer hides the records after it. A read takes the text up to the next record and names the line. `vissue check` reports the file, the line and both counts and exits non-zero, and `vissue normalize` writes the right count.
+- `vissue create`, `vissue q` and `vissue reject --project` find the ids that are taken by the names of the per-issue files, the sealed directories and the headings of the boards. They read every org file under the tracker before, documents included, and in a tracker with 31,000 of them one create took seconds of processor time. An id chosen with `--id` is still looked for in every org file.
+  A write to a split project opens the file of the issue it changes and no other.
+- `vissue hygiene` parsed the whole tracker up to five times and now parses it once. `vissue graph` over every project and `vissue check` no longer go through every issue again for each project or each link.
+- `vissue migrate-ledger` on a project that is split already copies the issues an older vissue has written to `issues.org` since, and no longer stops at the first issue filed after the split. An issue that changed on both sides is named and left, and the others are still caught up. `--project` limits the run to one project, `--dry-run` says what it would do, and `vissue check` reports issues that stand in `issues.org` alone, which no command finds.
+- `vissue-mcp` kept the memory of its largest burst of calls until its client closed: eight reads of a large tracker at once left 760 MiB. Every report now reads one parsed tracker that the calls share, four calls work at a time, and after two minutes without a call the server drops the tracker and returns the free pages. `VISSUE_MCP_IDLE_DROP` sets that time in seconds, and `0` keeps everything.
+
+
 ## [0.28.5](https://github.com/leidarljos/vissue/releases/tag/v0.28.5) - 2026-12-22
 
 ### Fixed

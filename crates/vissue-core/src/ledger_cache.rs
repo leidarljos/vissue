@@ -12,7 +12,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use rayon::prelude::*;
 use xxhash_rust::xxh3::xxh3_64;
@@ -20,7 +20,15 @@ use xxhash_rust::xxh3::xxh3_64;
 use crate::error::Result;
 use crate::model::{IssueHeading, LogEntry};
 
-const MAGIC: [u8; 8] = *b"VISLGC01";
+const MAGIC: [u8; 8] = *b"VISLGC02";
+/// The directory of this format. A fold that a vissue with other reading rules
+/// stored never answers here, and the two do not write over each other.
+const FORMAT_DIR: &str = "ledger-v2";
+/// The directory of the format before this one.
+const FORMER_DIR: &str = "ledger-v1";
+/// How long a former file stays after its last write, for a process of an
+/// older vissue that still runs.
+const FORMER_KEPT: Duration = Duration::from_secs(24 * 60 * 60);
 const NO_PREAMBLE: u32 = u32::MAX;
 const HEADER_LEN: usize = 8 + 8 + 8; // magic + checksum + built_sec
 
@@ -252,18 +260,18 @@ fn cache_root_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("VISSUE_CACHE_DIR")
         && !dir.is_empty()
     {
-        return Some(PathBuf::from(dir).join("ledger-v1"));
+        return Some(PathBuf::from(dir).join(FORMAT_DIR));
     }
     if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME")
         && !xdg.is_empty()
     {
-        return Some(PathBuf::from(xdg).join("vissue").join("ledger-v1"));
+        return Some(PathBuf::from(xdg).join("vissue").join(FORMAT_DIR));
     }
     std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| {
         PathBuf::from(h)
             .join(".cache")
             .join("vissue")
-            .join("ledger-v1")
+            .join(FORMAT_DIR)
     })
 }
 
@@ -310,6 +318,24 @@ fn write_cache_file(path: &Path, loaded: &[CachedLoaded], to_store: &[(String, F
     drop(file);
     if fs::rename(&tmp, path).is_err() {
         let _ = fs::remove_file(&tmp);
+        return;
+    }
+    drop_former(path);
+}
+
+/// Remove the file the former format kept for the project of `path`, once
+/// nothing has written it for [`FORMER_KEPT`].
+fn drop_former(path: &Path) {
+    let Some((dir, name)) = path.parent().zip(path.file_name()) else {
+        return;
+    };
+    let former = dir.with_file_name(FORMER_DIR).join(name);
+    let idle = fs::metadata(&former)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|written| written.elapsed().ok());
+    if idle.is_some_and(|idle| idle > FORMER_KEPT) {
+        let _ = fs::remove_file(&former);
     }
 }
 
@@ -586,6 +612,29 @@ impl<'a> Reader<'a> {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    /// The first write in this format takes away what the former one kept for
+    /// the same project, unless an older vissue wrote it within a day.
+    #[test]
+    fn a_write_drops_an_idle_file_of_the_former_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let former = |name: &str, age: Duration| {
+            let path = dir.path().join(FORMER_DIR).join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let file = fs::File::create(&path).unwrap();
+            file.set_modified(SystemTime::now() - age).unwrap();
+            path
+        };
+        let idle = former("idle.bin", FORMER_KEPT * 2);
+        let used = former("used.bin", Duration::from_secs(60));
+        for name in ["idle.bin", "used.bin"] {
+            let path = dir.path().join(FORMAT_DIR).join(name);
+            write_cache_file(&path, &[], &[]);
+            assert!(path.exists(), "{name} was not written");
+        }
+        assert!(!idle.exists(), "an idle file of the former format stayed");
+        assert!(used.exists(), "a file in use was removed");
+    }
 
     #[test]
     fn binary_codec_round_trips_every_field_and_rejects_corruption() {

@@ -384,12 +384,13 @@ Usage: =vissue consensus [OPTIONS] <ID>=
 
 Split each =issues.org= into one append-only file per issue.
 
-After this, a note or a field change appends to =PROJECT/issues/ID.org= and =issues.org= is not written. =--dry-run= reports the split and writes nothing. =--freeze-shows= holds every project lock, writes both show dumps, and then performs the split.
+After this, a note or a field change appends to =PROJECT/issues/ID.org= and =issues.org= is not written. Run it again when an older vissue has written to =issues.org= since: it copies what is new there, and names an issue that changed on both sides. =--dry-run= reports the split and writes nothing. =--freeze-shows= holds every project lock, writes both show dumps, and then performs the split.
 
 Usage: =vissue migrate-ledger [OPTIONS]=
 
 | Flag | Meaning |
 |------+---------|
+| =-p=, =--project= =<PROJECT>= | Only this project; every project when omitted |
 | =--dry-run= | Report the split and do not write |
 | =--freeze-shows= =<DIR>= | Directory for =before.txt= and =after.txt=. Holds every project lock for the dry-run, the split, and both shows |
 
@@ -724,7 +725,9 @@ No flags of its own.
 
 ** =normalize=
 
-Rewrite files onto the Org / ELPA / vissue property split
+Rewrite files onto the Org / ELPA / vissue property split.
+
+In a project split by =migrate-ledger= it also writes a missing ledger head, a count that does not give the length of its record, and a missing line break at the end of a file.
 
 Usage: =vissue normalize [OPTIONS]=
 
@@ -1260,7 +1263,9 @@ file (and its local =#+SETUPFILE:=) has no such line, it uses
 * Properties
 
 =:ID:= is required. =create= mints one unless =--id= keeps a free
-={project}-= suffix of =0-9a-z=. =project= may contain =/= when the
+={project}-= suffix of =0-9a-z=. No issue in any project has the minted
+one, and =--id= also refuses an id that a document has.
+=project= may contain =/= when the
 tracker lives in a nested directory (=Infra/terra-6cx2=). An org-gcal
 =<event>/<calendar>= value is not an issue id; that heading stays Org
 around the issues.
@@ -1317,6 +1322,66 @@ Both shapes are read, so a tracker written before this and one edited in Emacs
 parse the same; the next rewrite settles on the Org shape. =:TAGS:=,
 =:DEADLINE:=, and =:SCHEDULED:= in a drawer are names Org reserves, which
 =org-lint= reports, so they are migrated rather than kept.
+
+* Per-issue files
+
+=migrate-ledger= splits a project. Each issue gets a file of its own,
+=PROJECT/issues/ID.org=, and =issues.org= stays as it was. The file
+=PROJECT/issues/.ledger= marks a split project. A write appends to the
+file of its issue and changes no byte above that.
+
+#+begin_example
+,#+TITLE: sample issues
+,#+TODO: TODO STARTED BLOCKED | DONE CANCELLED
+
+,#+VISSUE_LEDGER:
+,#+VISSUE_LINES: 6 12
+,* TODO [#B] Read the header twice
+:PROPERTIES:
+:ID:         sample-1a2b
+:CREATED:    [2026-10-04 Sun]
+:END:
+
+The body.
+,#+VISSUE_LEDGER_LOG:
+%% state 7
+STARTED
+%% log 52
+- State "STARTED" from "TODO" [2026-10-04 Sun 02:00]
+#+end_example
+
+- The text above =#+VISSUE_LEDGER:= is the preamble of the project.
+- =#+VISSUE_LINES:= holds the lines the heading had where it was copied from.
+- The heading is the issue as it was when the file was made.
+- Below =#+VISSUE_LEDGER_LOG:= stand the records. A record is =%% OP COUNT=,
+  a line break, COUNT bytes and a line break. A read applies them in order,
+  so a repeated field keeps its last value.
+
+| Op                                          | Text of the record                                    |
+|---------------------------------------------+-------------------------------------------------------|
+| =state=, =priority=, =title=, =statistics=  | The new value                                         |
+| =org-tags=                                  | The heading's tags, one on a line                     |
+| =prop=                                      | A property on one line, its value on the next         |
+| =prop-del=                                  | The property that goes                                |
+| =body=                                      | The whole body                                        |
+| =drawers=                                   | Every drawer besides =PROPERTIES= and =LOGBOOK=       |
+| =log=                                       | One logbook line, added at the top                    |
+| =log-set=                                   | The whole logbook                                     |
+| =replace=                                   | The whole heading                                     |
+| =tombstone=                                 | Nothing; the issue was removed or refiled             |
+
+Another program may start a file with the heading alone. The next write of
+vissue puts the lines around it. A record with an op this vissue does not
+know stays as written and is not applied.
+
+After an edit by hand a count can be wrong. A read then takes the text up to
+the next record. =check= names the line with both counts, a file without its
+head, a line that is no record, and an issue that stands in =issues.org=
+alone. It exits 1 where a reader, or an older vissue, misses something. It
+warns where all is read: at a conflict marker between whole records, and at a
+count that takes in the line break below its text. =normalize= writes the
+head and the counts, and =migrate-ledger= run again copies what an older
+vissue added to =issues.org= since the split.
 
 * JSONL export schema
 
@@ -1423,6 +1488,7 @@ socket.
 | =VISSUE_AGENT=   | Identity a claim or a ballot records, ahead of the config file |
 | =VISSUE_ID_SEED= | Pins the id seed, making a minting sequence reproducible     |
 | =VISSUE_EVENTS=          | =0= suppresses the change stream entirely                          |
+| =VISSUE_MCP_IDLE_DROP=   | Seconds without a call after which =vissue-mcp= drops the parsed tracker and returns its free memory; default 120, and =0= keeps both |
 | =VISSUE_EXCERPT_CHARS=   | Character cap for =body-excerpt= and =recall --excerpts=. =--chars= wins and counts Unicode scalar values. An integer from 1 to 1000000; unset means 4000 |
 | =VISSUE_EXCERPT_LINES=   | Line cap for =body-excerpt= and =recall --excerpts=. =--lines= wins. An integer from 1 to 10000; unset means 40 |
 | =VISSUE_CONTROL_SOCKET=  | Unix control socket path                                           |

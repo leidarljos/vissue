@@ -6,19 +6,19 @@
 //! keeps the last value.
 
 use anyhow::{Context, anyhow};
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use crate::error::Result;
+use crate::ledger_cache::CachedLoaded;
+use crate::ledger_log::{self, Flaw, LEDGER_MARK, LOG_MARK, Piece, line_at, pieces, split_log};
 use crate::model::{IssueHeading, LogEntry, parse_log_line};
 use crate::store::IssueDoc;
-
-const LEDGER_MARK: &str = "#+VISSUE_LEDGER:";
-const LINES_MARK: &str = "#+VISSUE_LINES:";
-const LOG_MARK: &str = "#+VISSUE_LEDGER_LOG:";
 
 /// Whether `issues.org` at `path` has been split into per-issue files.
 #[must_use]
@@ -45,16 +45,22 @@ pub fn init_project_ledger(issues_org: &Path) -> Result<()> {
     write_marker(issues_org, &digest)
 }
 
-pub(crate) fn refresh_marker_digest(issues_org: &Path) -> Result<()> {
-    if !is_ledger(issues_org) {
-        return Ok(());
+/// Replace the board of a split project, `old` with `new`, and keep the
+/// stored digest in step.
+///
+/// A board that had already moved since the split keeps the digest it had, so
+/// a later `migrate-ledger` still finds what it has not copied.
+///
+/// # Errors
+///
+/// Returns an error if the board or the marker cannot be written.
+pub(crate) fn replace_board(issues_org: &Path, old: &str, new: &str) -> Result<()> {
+    let in_step = marker_digest(issues_org)?.as_deref() == Some(&*board_digest(old.as_bytes()));
+    crate::store::replace_file_atomically(issues_org, new)?;
+    if in_step {
+        write_marker(issues_org, &board_digest(new.as_bytes()))?;
     }
-    let bytes = if issues_org.exists() {
-        fs::read(issues_org).with_context(|| format!("read {}", issues_org.display()))?
-    } else {
-        Vec::new()
-    };
-    write_marker(issues_org, &board_digest(&bytes))
+    Ok(())
 }
 
 pub(crate) fn ledger_file_path(issues_org: &Path, id: &str) -> PathBuf {
@@ -111,13 +117,10 @@ pub(crate) fn load_one(
 /// lists them, whose `#+VISSUE_LEDGER:` line comes before its first heading
 /// and has text before it.
 ///
-/// For files vissue writes, which carry that line ahead of the heading, this
-/// is the preamble a fold of the project takes. There are two exceptions. A
-/// file with a heading above its mark is passed over here, while the fold
-/// takes that file's text up to the mark when no earlier file has a copied
-/// preamble. A file the fold cannot parse fails the fold, while this read
-/// skips it when it cannot read that far, so a sibling whose body does not
-/// parse does not fail a show.
+/// This is the preamble a fold of the project takes, with one exception. A
+/// file the fold cannot parse fails the fold, while this read skips it when
+/// it cannot read that far, so a sibling whose body does not parse does not
+/// fail a show.
 ///
 /// [`load`] reads and parses every file to find it. This reads each file line
 /// by line and stops at its `#+VISSUE_LEDGER:` line or its first heading,
@@ -125,15 +128,10 @@ pub(crate) fn load_one(
 /// rejoined with `\n`, so on a CR LF file the text differs from the raw slice
 /// the fold takes.
 pub(crate) fn folded_preamble(issues_org: &Path) -> Option<String> {
-    fs::read_dir(issues_dir(issues_org))
+    issue_files(issues_org)
         .ok()?
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| !name.starts_with('.') && name.ends_with(".org"))
-        })
-        .find_map(|file| preamble_head(&file))
+        .iter()
+        .find_map(|file| preamble_head(file))
 }
 
 /// The preamble copied into `file`, or `None` when a heading sits above its
@@ -167,14 +165,12 @@ fn preamble_head_from(reader: impl std::io::BufRead) -> Option<String> {
 }
 
 pub(crate) fn write_heading_file(doc: &IssueDoc, heading: &IssueHeading) -> Result<()> {
-    let rendered = heading.render();
-    let (start, end) = rendered_span(&doc.preamble, &rendered);
-    let bytes = header_bytes(&doc.preamble, start, end, &rendered);
+    let text = ledger_log::file_text(&doc.preamble, &heading.render());
     let file = ledger_file_path(&doc.path, &heading.id);
     if file.exists() {
-        crate::store::replace_file_atomically(&file, &bytes)
+        crate::store::replace_file_atomically(&file, &text)
     } else {
-        write_new(&file, bytes.as_bytes())
+        write_new(&file, text.as_bytes())
     }
 }
 
@@ -184,35 +180,56 @@ pub(crate) fn write_heading_file(doc: &IssueDoc, heading: &IssueHeading) -> Resu
 /// skipped. A board that changed after the copy is folded into the
 /// per-issue files: a log line, field, or new heading that exists only on
 /// the board is appended, and a field the ledger already moved is left
-/// alone. The same field changed on both sides is an error. `issues.org`
-/// is read and not written. `--dry-run` (`dry_run`) reports the split and
-/// creates nothing.
+/// alone. An issue that only the ledger has was filed after the copy and
+/// stays as it is. The same field changed on both sides is an error, which
+/// names the issue; every other issue is caught up all the same.
+/// `issues.org` is read and not written. `--dry-run` (`dry_run`) reports the
+/// split and creates nothing.
 ///
 /// # Errors
 ///
 /// Returns an error if a project file cannot be read, a heading has no usable
-/// line range, or a ledger file cannot be created.
+/// line range, a ledger file cannot be created, or an issue changed on the
+/// board and in the ledger.
 pub fn migrate(layout: &crate::config::Layout, dry_run: bool) -> Result<String> {
-    if dry_run {
-        let mut report = String::new();
-        for project in crate::store::list_projects(layout)? {
-            let path = layout.project_issues_path(&project);
-            report.push_str(&describe(&project, &path)?);
+    migrate_projects(layout, None, dry_run)
+}
+
+/// [`migrate`] for the project `only` names, or for every project.
+///
+/// # Errors
+///
+/// As [`migrate`].
+pub fn migrate_projects(
+    layout: &crate::config::Layout,
+    only: Option<&str>,
+    dry_run: bool,
+) -> Result<String> {
+    let run = |projects: &[String]| -> Result<String> {
+        let boards: Vec<(String, PathBuf)> = projects
+            .iter()
+            .map(|project| (project.clone(), layout.project_issues_path(project)))
+            .collect();
+        let mut migration = Migration::new(&boards, dry_run)?;
+        for (project, path) in &boards {
+            if crate::store::project_selected(project, only) {
+                migration.project(project, path)?;
+            }
         }
-        report.push_str("dry-run: wrote nothing\n");
-        return Ok(report);
+        match only {
+            Some(name) if migration.report.is_empty() => {
+                Err(anyhow!("no project {name} to split").into())
+            }
+            _ => migration.finish(),
+        }
+    };
+    if dry_run {
+        return run(&crate::store::list_projects(layout)?);
     }
     // Every project stays locked until the last one is split, so a write of
     // one id waits for the split of the file it lives in whichever project
     // the id names.
-    crate::store::with_all_issues_locks(layout, |projects| {
-        let mut report = String::new();
-        for project in projects {
-            let path = layout.project_issues_path(project);
-            report.push_str(&migrate_locked(project, &path)?);
-        }
-        Ok(report)
-    })
+    crate::store::with_all_issues_locks(layout, run)
 }
 
 /// Copy every project in `layouts` while holding their locks.
@@ -255,21 +272,16 @@ pub fn migrate_frozen(layouts: &[&crate::config::Layout], dir: &Path) -> Result<
             before.push_str(&crate::report::show_all(layout)?);
         }
         write_proof(dir, "before.txt", &before)?;
-        let mut dry = String::new();
-        for (project, path) in &projects {
-            dry.push_str(&describe(project, path)?);
-        }
-        dry.push_str("dry-run: wrote nothing\n");
-        write_proof(dir, "dry-run.txt", &dry)?;
-        let mut migrated = String::new();
-        for (project, path) in &projects {
-            migrated.push_str(&migrate_locked(project, path)?);
-        }
-        write_proof(dir, "migrate.txt", &migrated)?;
-        let mut catchup = String::new();
-        for (project, path) in &projects {
-            catchup.push_str(&migrate_locked(project, path)?);
-        }
+        let run = |dry_run| {
+            let mut migration = Migration::new(&projects, dry_run)?;
+            for (project, path) in &projects {
+                migration.project(project, path)?;
+            }
+            migration.finish()
+        };
+        write_proof(dir, "dry-run.txt", &run(true)?)?;
+        write_proof(dir, "migrate.txt", &run(false)?)?;
+        let catchup = run(false)?;
         if catchup
             .lines()
             .any(|line| !line.is_empty() && !line.contains("skipped"))
@@ -306,12 +318,7 @@ fn write_proof(dir: &Path, name: &str, text: &str) -> Result<()> {
 ///
 /// Returns an error if a ledger file cannot be read or a record does not parse.
 pub fn load(project: &str, path: &Path) -> Result<IssueDoc> {
-    let dir = issues_dir(path);
-    let loaded = if dir.is_dir() {
-        crate::ledger_cache::read_dir_cached(&dir, |file| read_file_for_cache(path, file))?
-    } else {
-        Vec::new()
-    };
+    let loaded = fold_all(path)?;
     let preamble = loaded
         .iter()
         .find_map(|item| item.preamble.clone())
@@ -570,54 +577,53 @@ pub(crate) fn commit_sealed_tickets(
 
 /// Append the difference between the on-disk ledger and `doc`.
 ///
-/// Creates a header file for an id the ledger does not have. Does not open
-/// `issues.org` for writing.
+/// Creates a header file for an id the ledger does not have. Opens no file
+/// of an issue that `doc` leaves as it is, and does not open `issues.org`
+/// for writing.
 ///
 /// # Errors
 ///
 /// Returns an error if the ledger cannot be read or a record cannot be appended.
 pub fn commit(doc: &IssueDoc) -> Result<()> {
-    let disk = read_dir(&doc.path)?;
-    let mut by_id: BTreeMap<String, Loaded> = BTreeMap::new();
+    let mut by_id: BTreeMap<String, CachedLoaded> = BTreeMap::new();
     let mut plaintext_ids: BTreeSet<String> = BTreeSet::new();
-    for item in disk {
+    for item in fold_all(&doc.path)? {
         let id = item.heading.id.clone();
         plaintext_ids.insert(id.clone());
         if by_id.insert(id.clone(), item).is_some() {
             return Err(anyhow!("duplicate ledger file for {id}").into());
         }
     }
+    let mut kept: BTreeSet<&str> = BTreeSet::new();
     for heading in &doc.headings {
+        kept.insert(&heading.id);
         if doc.sealed_ids.contains(&heading.id) {
             continue;
         }
         plaintext_ids.insert(heading.id.clone());
-        match by_id.get(&heading.id) {
-            None => write_header(doc, heading)?,
-            Some(existing) if existing.tombstoned => {
-                let mut buf = Vec::new();
-                push_op(&mut buf, "replace", &heading.render());
-                append_record(&existing.file, &buf)?;
-            }
-            Some(existing) => {
-                let mut buf = Vec::new();
-                push_diff(&mut buf, &existing.heading, heading);
-                if !buf.is_empty() {
-                    append_record(&existing.file, &buf)?;
-                }
-            }
+        let mut records = Vec::new();
+        let Some(existing) = by_id.get(&heading.id) else {
+            write_header(doc, heading)?;
+            continue;
+        };
+        if existing.tombstoned {
+            push_op(&mut records, "replace", &heading.render());
+        } else {
+            push_diff(&mut records, &existing.heading, heading);
+        }
+        if !records.is_empty() {
+            let source = read_source(&existing.file)?;
+            append(&existing.file, &source, &doc.preamble, &records)?;
         }
     }
     for (id, existing) in &by_id {
-        if existing.tombstoned {
+        if existing.tombstoned || kept.contains(id.as_str()) {
             continue;
         }
-        if doc.headings.iter().any(|heading| heading.id == *id) {
-            continue;
-        }
-        let mut buf = Vec::new();
-        push_op(&mut buf, "tombstone", "");
-        append_record(&existing.file, &buf)?;
+        let mut records = Vec::new();
+        push_op(&mut records, "tombstone", "");
+        let source = read_source(&existing.file)?;
+        append(&existing.file, &source, &doc.preamble, &records)?;
     }
     commit_sealed_tickets(doc, &plaintext_ids)?;
     Ok(())
@@ -629,7 +635,8 @@ pub fn commit(doc: &IssueDoc) -> Result<()> {
 /// as a board does (see [`crate::merge`]). The result is ours as written plus
 /// the records that turn ours into the merged heading, then each record of
 /// theirs with an op this vissue does not know and ours lacks, as written.
-/// The file stays append-only and ours is a prefix of it.
+/// The file stays append-only and ours is a prefix of it, unless ours has no
+/// ledger head: then the result has one.
 ///
 /// # Errors
 ///
@@ -646,7 +653,7 @@ pub fn merge_file(base: &str, ours: &str, theirs: &str) -> Result<crate::merge::
             .into_iter()
             .next()
             .ok_or_else(|| anyhow!("merge: the {label} side has no heading"))?;
-        let log_line = log_start_line(text, log);
+        let log_line = line_at(text, text.len() - log.len());
         let (removed, opaque) = apply_records(&mut heading, log, &doc.preamble, label, log_line)
             .map_err(|e| anyhow!("merge: the {label} side does not fold: {e}"))?;
         if removed {
@@ -669,12 +676,8 @@ pub fn merge_file(base: &str, ours: &str, theirs: &str) -> Result<crate::merge::
         return Err(anyhow!("merge: the three sides name different issues").into());
     }
     let (merged, conflicts) = crate::merge::merge_one(&o, &a, &b);
-    let mut text = ours.to_string();
+    let mut text = ledger_log::headed(ours, "").unwrap_or_else(|| ours.to_string());
     if !text.ends_with('\n') {
-        text.push('\n');
-    }
-    if !text.contains(&format!("\n{LOG_MARK}\n")) {
-        text.push_str(LOG_MARK);
         text.push('\n');
     }
     let mut buf = Vec::new();
@@ -702,9 +705,12 @@ pub fn merge_file(base: &str, ours: &str, theirs: &str) -> Result<crate::merge::
 }
 
 /// Whether `text` is a per-issue ledger file rather than a project board.
+///
+/// A ledger file that lacks its head still counts as one when it starts with
+/// its heading and has records.
 #[must_use]
 pub fn is_ledger_text(text: &str) -> bool {
-    text.lines().any(|line| line.trim_end() == LEDGER_MARK)
+    ledger_log::is_ledger_text(text)
 }
 
 struct Loaded {
@@ -714,123 +720,268 @@ struct Loaded {
     tombstoned: bool,
 }
 
-fn describe(project: &str, path: &Path) -> Result<String> {
-    if is_ledger(path) {
+/// Add `records` to `file`, whose text is `source`.
+///
+/// The file grows and keeps what it has. A file without a ledger head was
+/// started by a person or another program: it is written again with the head
+/// in place, so that every reader finds the log.
+fn append(file: &Path, source: &str, preamble: &str, records: &[u8]) -> Result<()> {
+    let Some(mut text) = ledger_log::headed(source, preamble) else {
+        // A last line without its line break would swallow the first record.
+        return if source.ends_with('\n') {
+            append_record(file, records)
+        } else {
+            append_record(file, &[b"\n".as_slice(), records].concat())
+        };
+    };
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(std::str::from_utf8(records).map_err(|err| anyhow!("ledger record: {err}"))?);
+    crate::store::replace_file_atomically(file, &text)
+}
+
+/// One run of `migrate-ledger` over the boards it was given.
+struct Migration {
+    dry_run: bool,
+    /// The project that holds each per-issue file, by the name of the file.
+    homes: BTreeMap<String, String>,
+    report: String,
+    /// Issues left as they were, each with the reason.
+    clashes: Vec<String>,
+}
+
+impl Migration {
+    fn new(boards: &[(String, PathBuf)], dry_run: bool) -> Result<Self> {
+        let mut homes = BTreeMap::new();
+        for (project, path) in boards {
+            for file in issue_files(path)? {
+                if let Some(name) = file.file_name().and_then(|name| name.to_str()) {
+                    homes.insert(name.to_string(), project.clone());
+                }
+            }
+        }
+        Ok(Self {
+            dry_run,
+            homes,
+            report: String::new(),
+            clashes: Vec::new(),
+        })
+    }
+
+    /// Split the board at `path`, or fold in what it gained since its split.
+    fn project(&mut self, project: &str, path: &Path) -> Result<()> {
         let content =
             fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
         let digest = board_digest(content.as_bytes());
-        if marker_digest(path)?.as_deref() == Some(digest.as_str()) {
-            return Ok(format!("{project}: already a ledger\n"));
-        }
-        return Ok(format!("{project}: board moved since the copy\n"));
+        let done = if !is_ledger(path) {
+            self.split(project, path, &content, &digest)?
+        } else if marker_digest(path)?.as_deref() == Some(&*digest) {
+            "already a ledger, skipped".to_string()
+        } else {
+            self.catch_up(project, path, &content, &digest)?
+        };
+        self.report.push_str(&format!("{project}: {done}\n"));
+        Ok(())
     }
-    let content = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-    let doc = IssueDoc::parse(project, path.to_path_buf(), &content)?;
-    Ok(format!("{project}: {} issue(s)\n", doc.headings.len()))
-}
 
-fn migrate_locked(project: &str, path: &Path) -> Result<String> {
-    let content = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-    let digest = board_digest(content.as_bytes());
-    if is_ledger(path) {
-        return catch_up_locked(project, path, &content, &digest);
-    }
-    let doc = IssueDoc::parse(project, path.to_path_buf(), &content)?;
-    let dir = issues_dir(path);
-    fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-    for heading in &doc.headings {
-        let slice = heading_bytes(&content, heading)?;
-        if slice.contains(LOG_MARK) {
-            return Err(anyhow!("{} heading contains the ledger sentinel", heading.id).into());
+    fn split(&mut self, project: &str, path: &Path, content: &str, digest: &str) -> Result<String> {
+        let doc = IssueDoc::parse(project, path.to_path_buf(), content)?;
+        if self.dry_run {
+            return Ok(format!("{} issue(s)", doc.headings.len()));
         }
-        let file = dir.join(file_name(&heading.id));
-        if file.exists() {
-            let existing =
-                fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
-            if existing.contains(LOG_MARK) {
-                continue;
+        let dir = issues_dir(path);
+        fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
+        for heading in &doc.headings {
+            let slice = heading_bytes(content, heading)?;
+            if slice.contains(LOG_MARK) {
+                return Err(anyhow!("{} heading contains the ledger sentinel", heading.id).into());
             }
-            return Err(anyhow!("partial ledger file {}", file.display()).into());
+            let name = file_name(&heading.id);
+            let file = dir.join(&name);
+            if file.exists() {
+                if read_source(&file)?.contains(LOG_MARK) {
+                    continue;
+                }
+                return Err(anyhow!("partial ledger file {}", file.display()).into());
+            }
+            let text = ledger_log::file_text_at(
+                &doc.preamble,
+                heading.line_start,
+                heading.line_end,
+                &slice,
+            );
+            write_new(&file, text.as_bytes())?;
+            self.homes.insert(name, project.to_string());
         }
-        let bytes = header_bytes(&doc.preamble, heading.line_start, heading.line_end, &slice);
-        write_new(&file, bytes.as_bytes())?;
+        write_marker(path, digest)?;
+        Ok(format!(
+            "{} issue(s) -> {}",
+            doc.headings.len(),
+            dir.display()
+        ))
     }
-    write_marker(path, &digest)?;
-    Ok(format!(
-        "{project}: {} issue(s) -> {}\n",
-        doc.headings.len(),
-        dir.display()
-    ))
+
+    /// Fold board writes that landed after the copy. The stored digest is the
+    /// bytes the split read under the lock, so a note that landed before the
+    /// copy is already in the ledger and a later note is the only mismatch.
+    fn catch_up(
+        &mut self,
+        project: &str,
+        path: &Path,
+        content: &str,
+        digest: &str,
+    ) -> Result<String> {
+        let board = IssueDoc::parse(project, path.to_path_buf(), content)?;
+        let files = read_dir(path)?;
+        let plan = CatchUp::plan(path, &board, &files, &self.homes)?;
+        if !self.dry_run {
+            plan.apply(&board)?;
+            if plan.clashes.is_empty() {
+                write_marker(path, digest)?;
+            }
+        }
+        for heading in &plan.copies {
+            self.homes
+                .insert(file_name(&heading.id), project.to_string());
+        }
+        let done = plan.report(self.dry_run);
+        self.clashes.extend(plan.clashes);
+        Ok(done)
+    }
+
+    fn finish(mut self) -> Result<String> {
+        if self.dry_run {
+            self.report.push_str("dry-run: wrote nothing\n");
+        }
+        if self.clashes.is_empty() {
+            return Ok(self.report);
+        }
+        let left = format!(
+            "{}{} issue(s) stay as they are; make the board and the ledger agree and run migrate-ledger again:\n  {}",
+            self.report,
+            self.clashes.len(),
+            self.clashes.join("\n  ")
+        );
+        if self.dry_run {
+            Ok(left + "\n")
+        } else {
+            Err(anyhow!(left).into())
+        }
+    }
 }
 
-/// Fold board writes that landed after the copy. The stored digest is the
-/// bytes `migrate` read under the lock, so a note that landed before the
-/// copy is already in the ledger and a later note is the only mismatch.
-fn catch_up_locked(project: &str, path: &Path, content: &str, digest: &str) -> Result<String> {
-    if marker_digest(path)?.as_deref() == Some(digest) {
-        return Ok(format!("{project}: already a ledger, skipped\n"));
-    }
-    let board = IssueDoc::parse(project, path.to_path_buf(), content)?;
-    let loaded = read_dir(path)?;
-    let mut changed = 0usize;
-    for heading in &board.headings {
-        if catch_up_one(path, &board, &loaded, heading)? {
-            changed += 1;
-        }
-    }
-    for item in &loaded {
-        if item.tombstoned {
-            continue;
-        }
-        if board
-            .headings
+/// What a board gained since its split, and where it goes.
+#[derive(Default)]
+struct CatchUp<'a> {
+    /// Issues without a file.
+    copies: Vec<&'a IssueHeading>,
+    /// Files whose issue changed on the board, with the records that say so.
+    updates: Vec<(&'a Loaded, Vec<u8>)>,
+    /// How many issues only the ledger has, filed after the split.
+    ledger_only: usize,
+    /// Issues another project holds, each with the project.
+    elsewhere: Vec<String>,
+    /// Issues that changed on both sides, each with what did.
+    clashes: Vec<String>,
+}
+
+impl<'a> CatchUp<'a> {
+    fn plan(
+        issues_org: &Path,
+        board: &'a IssueDoc,
+        files: &'a [Loaded],
+        homes: &BTreeMap<String, String>,
+    ) -> Result<Self> {
+        let by_id: BTreeMap<&str, &Loaded> = files
             .iter()
-            .any(|heading| heading.id == item.heading.id)
-        {
-            continue;
+            .map(|item| (item.heading.id.as_str(), item))
+            .collect();
+        let sealed: BTreeSet<String> = crate::sealed::list_sealed_ids(issues_org)?
+            .into_iter()
+            .collect();
+        let mut plan = Self::default();
+        let mut on_board = BTreeSet::new();
+        for heading in &board.headings {
+            let id = heading.id.as_str();
+            if !on_board.insert(id) {
+                plan.clashes.push(format!("{id}: twice on the board"));
+            } else if let Some(existing) = by_id.get(id) {
+                plan.update(issues_org, existing, heading)?;
+            } else if sealed.contains(id) {
+                // The sealed chunks hold the issue. A plaintext copy would
+                // undo the seal.
+            } else if let Some(home) = homes.get(&file_name(id)) {
+                plan.elsewhere.push(format!("{id} has a file in {home}"));
+            } else {
+                plan.copies.push(heading);
+            }
         }
-        return Err(anyhow!(
-            "{project}: {} is in the ledger and absent from the board",
-            item.heading.id
-        )
-        .into());
+        plan.ledger_only = files
+            .iter()
+            .filter(|item| !item.tombstoned && !on_board.contains(item.heading.id.as_str()))
+            .count();
+        Ok(plan)
     }
-    write_marker(path, digest)?;
-    if changed == 0 {
-        return Ok(format!(
-            "{project}: board digest recorded, no heading change\n"
-        ));
-    }
-    Ok(format!(
-        "{project}: caught up {changed} issue(s) from the board\n"
-    ))
-}
 
-fn catch_up_one(
-    issues_org: &Path,
-    board: &IssueDoc,
-    loaded: &[Loaded],
-    heading: &IssueHeading,
-) -> Result<bool> {
-    let Some(existing) = loaded.iter().find(|item| item.heading.id == heading.id) else {
-        write_header(board, heading)?;
-        return Ok(true);
-    };
-    if existing.tombstoned {
-        return Err(anyhow!(
-            "{} is tombstoned in the ledger and still on the board",
-            heading.id
-        )
-        .into());
+    /// Queue what `heading`, as the board has it, adds to `existing`.
+    fn update(
+        &mut self,
+        issues_org: &Path,
+        existing: &'a Loaded,
+        heading: &IssueHeading,
+    ) -> Result<()> {
+        let snapshot = snapshot_heading(issues_org, &existing.source)?;
+        if existing.tombstoned {
+            // The board keeps every issue it had at the split, a removed or
+            // refiled one too.
+            if heading.render() != snapshot.render() {
+                self.clashes.push(format!(
+                    "{}: tombstoned in the ledger and changed on the board",
+                    heading.id
+                ));
+            }
+            return Ok(());
+        }
+        let mut records = Vec::new();
+        match queue_merge(&mut records, &snapshot, &existing.heading, heading) {
+            Ok(()) if records.is_empty() => {}
+            Ok(()) => self.updates.push((existing, records)),
+            Err(clash) => self.clashes.push(clash.to_string()),
+        }
+        Ok(())
     }
-    let snapshot = snapshot_heading(issues_org, &existing.source)?;
-    let mut buf = Vec::new();
-    queue_merge(&mut buf, &snapshot, &existing.heading, heading)?;
-    if buf.is_empty() {
-        return Ok(false);
+
+    fn apply(&self, board: &IssueDoc) -> Result<()> {
+        for heading in &self.copies {
+            write_header(board, heading)?;
+        }
+        for (existing, records) in &self.updates {
+            append(&existing.file, &existing.source, &board.preamble, records)?;
+        }
+        Ok(())
     }
-    append_record(&existing.file, &buf)?;
-    Ok(true)
+
+    fn report(&self, dry_run: bool) -> String {
+        let (copies, updates) = (self.copies.len(), self.updates.len());
+        let mut text = match (copies + updates, dry_run) {
+            (0, true) => "no heading to catch up".to_string(),
+            (0, false) => "board digest recorded, no heading change".to_string(),
+            (changed, true) => format!(
+                "would catch up {changed} issue(s) from the board, {copies} new and {updates} changed"
+            ),
+            (changed, false) => format!(
+                "caught up {changed} issue(s) from the board, {copies} new and {updates} changed"
+            ),
+        };
+        if self.ledger_only > 0 {
+            text.push_str(&format!("; {} only in the ledger", self.ledger_only));
+        }
+        for home in &self.elsewhere {
+            text.push_str(&format!("\n  {home}, not copied"));
+        }
+        text
+    }
 }
 
 fn snapshot_heading(issues_org: &Path, source: &str) -> Result<IssueHeading> {
@@ -1040,42 +1191,9 @@ fn write_marker(issues_org: &Path, digest: &str) -> Result<()> {
     write_new(&path, body.as_bytes())
 }
 
-fn header_bytes(preamble: &str, line_start: usize, line_end: usize, slice: &str) -> String {
-    let mut out = String::new();
-    let preamble = preamble.trim_end();
-    if !preamble.is_empty() {
-        out.push_str(preamble);
-        out.push_str("\n\n");
-    }
-    out.push_str(LEDGER_MARK);
-    out.push('\n');
-    out.push_str(&format!("{LINES_MARK} {line_start} {line_end}\n"));
-    out.push_str(slice);
-    if !slice.ends_with('\n') {
-        out.push('\n');
-    }
-    out.push_str(LOG_MARK);
-    out.push('\n');
-    out
-}
-
 fn write_header(doc: &IssueDoc, heading: &IssueHeading) -> Result<()> {
-    let rendered = heading.render();
-    let (start, end) = rendered_span(&doc.preamble, &rendered);
-    let bytes = header_bytes(&doc.preamble, start, end, &rendered);
-    let file = issues_dir(&doc.path).join(file_name(&heading.id));
-    write_new(&file, bytes.as_bytes())
-}
-
-fn rendered_span(preamble: &str, rendered: &str) -> (usize, usize) {
-    let mut prefix_lines = 0usize;
-    if !preamble.trim().is_empty() {
-        prefix_lines += preamble.trim_end().lines().count() + 1;
-    }
-    // `#+VISSUE_LEDGER:` and `#+VISSUE_LINES:` sit above the heading.
-    let start = prefix_lines + 3;
-    let count = rendered.lines().count().max(1);
-    (start, start + count - 1)
+    let text = ledger_log::file_text(&doc.preamble, &heading.render());
+    write_new(&ledger_file_path(&doc.path, &heading.id), text.as_bytes())
 }
 
 fn heading_bytes(content: &str, heading: &IssueHeading) -> Result<String> {
@@ -1106,27 +1224,48 @@ fn heading_bytes(content: &str, heading: &IssueHeading) -> Result<String> {
     Ok(out)
 }
 
-fn read_dir(issues_org: &Path) -> Result<Vec<Loaded>> {
-    use rayon::prelude::*;
-
+/// The per-issue files of the project whose board is `issues_org`.
+fn issue_files(issues_org: &Path) -> Result<Vec<PathBuf>> {
     let dir = issues_dir(issues_org);
     if !dir.is_dir() {
         return Ok(Vec::new());
     }
-    let mut paths = Vec::new();
+    let mut files = Vec::new();
     for entry in fs::read_dir(&dir).with_context(|| format!("read {}", dir.display()))? {
-        let entry = entry?;
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if name.starts_with('.') || !name.ends_with(".org") {
-            continue;
+        let path = entry?.path();
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| !name.starts_with('.') && name.ends_with(".org"))
+        {
+            files.push(path);
         }
-        paths.push(path);
     }
+    Ok(files)
+}
+
+/// The ids that the per-issue files of a project are named after.
+pub(crate) fn file_ids(issues_org: &Path) -> Result<Vec<String>> {
+    Ok(issue_files(issues_org)?
+        .iter()
+        .filter_map(|file| decoded(file.file_stem()?.to_str()?))
+        .collect())
+}
+
+/// Every per-issue file of a project, folded. A file that has not changed
+/// since it was last folded is not opened.
+fn fold_all(issues_org: &Path) -> Result<Vec<CachedLoaded>> {
+    let dir = issues_dir(issues_org);
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    crate::ledger_cache::read_dir_cached(&dir, |file| read_file_for_cache(issues_org, file))
+}
+
+fn read_dir(issues_org: &Path) -> Result<Vec<Loaded>> {
+    let files = issue_files(issues_org)?;
     let setup_files = crate::org::current_or_new_setup_file_cache();
-    paths
+    files
         .into_par_iter()
         .map(|path| {
             crate::org::with_setup_file_cache(&setup_files, || read_file(issues_org, &path))
@@ -1134,87 +1273,159 @@ fn read_dir(issues_org: &Path) -> Result<Vec<Loaded>> {
         .collect()
 }
 
-fn read_file_for_cache(
-    issues_org: &Path,
-    file: &Path,
-) -> Result<crate::ledger_cache::ParsedForCache> {
-    let source = fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
-    let (left, log) = split_log(&source);
-    let doc = IssueDoc::parse("ledger", issues_org.to_path_buf(), left)
+fn read_source(file: &Path) -> Result<String> {
+    Ok(fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?)
+}
+
+/// Something in a per-issue file that does not fit, and where.
+#[derive(Debug, Clone)]
+pub(crate) struct Finding {
+    pub(crate) file: PathBuf,
+    line: usize,
+    pub(crate) flaw: Flaw,
+}
+
+impl fmt::Display for Finding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}: {}", self.file.display(), self.line, self.flaw)
+    }
+}
+
+/// What does not fit in the per-issue files of the project whose board is
+/// `issues_org`, by file and line.
+pub(crate) fn audit(issues_org: &Path) -> Result<Vec<Finding>> {
+    let mut found = issue_files(issues_org)?
+        .into_par_iter()
+        .map(|file| {
+            let finding = |(line, flaw)| Finding {
+                file: file.clone(),
+                line,
+                flaw,
+            };
+            let source = read_source(&file)?;
+            Ok(ledger_log::flaws(&source)
+                .into_iter()
+                .map(finding)
+                .collect())
+        })
+        .collect::<Result<Vec<Vec<Finding>>>>()?
+        .concat();
+    found.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
+    Ok(found)
+}
+
+/// Write the per-issue files of a project without the flaws [`audit`] finds
+/// and a program can mend, and return those flaws. A file without its head
+/// gets `preamble`. `dry_run` writes nothing.
+pub(crate) fn mend(issues_org: &Path, preamble: &str, dry_run: bool) -> Result<Vec<Finding>> {
+    let mut found = audit(issues_org)?;
+    found.retain(|finding| finding.flaw.is_mendable());
+    if !dry_run {
+        for finding in found.chunk_by(|a, b| a.file == b.file).map(|of| &of[0]) {
+            let source = read_source(&finding.file)?;
+            if let Some(text) = ledger_log::mended(&source, preamble) {
+                crate::store::replace_file_atomically(&finding.file, &text)?;
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The issues that `board`, the text of `issues_org`, has and no per-issue
+/// file does.
+///
+/// A program from before the split wrote them there. Until `migrate-ledger`
+/// copies them no command finds them.
+pub(crate) fn board_only(project: &str, issues_org: &Path, board: &str) -> Result<Vec<String>> {
+    if marker_digest(issues_org)?.as_deref() == Some(&*board_digest(board.as_bytes())) {
+        return Ok(Vec::new());
+    }
+    let doc = IssueDoc::parse(project, issues_org.to_path_buf(), board)?;
+    Ok(doc
+        .headings
+        .into_iter()
+        .map(|heading| heading.id)
+        .filter(|id| !ledger_file_path(issues_org, id).exists())
+        .collect())
+}
+
+/// One per-issue file, folded.
+struct Folded {
+    heading: IssueHeading,
+    tombstoned: bool,
+    /// Whether the fold took everything in the file, so that no later read
+    /// has anything to say about it.
+    whole: bool,
+}
+
+fn fold_file(issues_org: &Path, file: &Path, source: &str) -> Result<Folded> {
+    let (above, log) = split_log(source);
+    let doc = IssueDoc::parse("ledger", issues_org.to_path_buf(), above)
         .with_context(|| format!("parse {}", file.display()))?;
+    // `#+VISSUE_LINES:` records the old board span. The heading's own
+    // line numbers are where it sits in this file, which is what `show`
+    // prints next to the path.
     let mut heading = doc
         .headings
         .into_iter()
         .next()
         .ok_or_else(|| anyhow!("no heading in {}", file.display()))?;
-    let log_line = log_start_line(&source, log);
+    let log_line = line_at(source, source.len() - log.len());
     let origin = file.display().to_string();
-    let (tombstoned, opaque, had_skipped) =
+    let (tombstoned, opaque, flawed) =
         apply_records_tracked(&mut heading, log, &doc.preamble, &origin, log_line)?;
     for kept in &opaque {
         warn_opaque(kept.op, file);
     }
+    Ok(Folded {
+        heading,
+        tombstoned,
+        whole: opaque.is_empty() && !flawed,
+    })
+}
+
+fn read_file_for_cache(
+    issues_org: &Path,
+    file: &Path,
+) -> Result<crate::ledger_cache::ParsedForCache> {
+    let source = read_source(file)?;
+    let folded = fold_file(issues_org, file, &source)?;
     let preamble = copied_preamble(&source);
     let has_setupfile = preamble
         .as_deref()
         .is_some_and(|p| p.contains("SETUPFILE") || p.contains("setupfile"));
-    let cacheable = opaque.is_empty() && !had_skipped && !has_setupfile;
     Ok(crate::ledger_cache::ParsedForCache {
         entry: crate::ledger_cache::CachedLoaded {
             file: file.to_path_buf(),
             preamble,
-            heading,
-            tombstoned,
+            heading: folded.heading,
+            tombstoned: folded.tombstoned,
         },
-        cacheable,
+        cacheable: folded.whole && !has_setupfile,
     })
 }
 
 fn read_file(issues_org: &Path, file: &Path) -> Result<Loaded> {
-    let source = fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
-    parse_loaded(issues_org, file, source)
+    parse_loaded(issues_org, file, read_source(file)?)
 }
 
 fn parse_loaded(issues_org: &Path, file: &Path, source: String) -> Result<Loaded> {
-    let (left, log) = split_log(&source);
-    let doc = IssueDoc::parse("ledger", issues_org.to_path_buf(), left)
-        .with_context(|| format!("parse {}", file.display()))?;
-    let mut heading = doc
-        .headings
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow!("no heading in {}", file.display()))?;
-    // `#+VISSUE_LINES:` records the old board span. The heading's own
-    // line numbers are where it sits in this file, which is what `show`
-    // prints next to the path.
-    let log_line = log_start_line(&source, log);
-    let origin = file.display().to_string();
-    let (tombstoned, opaque) = apply_records(&mut heading, log, &doc.preamble, &origin, log_line)?;
-    for kept in &opaque {
-        warn_opaque(kept.op, file);
-    }
+    let folded = fold_file(issues_org, file, &source)?;
     Ok(Loaded {
         file: file.to_path_buf(),
         source,
-        heading,
-        tombstoned,
+        heading: folded.heading,
+        tombstoned: folded.tombstoned,
     })
 }
 
-/// Name a skipped ledger line once per process.
-/// A command folds the same file more than once, and one line is enough to say where it is.
-fn warn_skipped(origin: &str, line_no: usize, conflict: bool) {
+/// Name a flaw once per process. A command folds the same file more than once,
+/// and one line is enough to say where it is.
+fn warn_flaw(origin: &str, line: usize, flaw: &Flaw) {
     static WARNED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     let mut warned = WARNED.lock().unwrap_or_else(PoisonError::into_inner);
-    if warned.insert(format!("{origin}:{line_no}")) {
-        eprintln!(
-            "[warn] {origin}:{line_no}: skipped a ledger log line that is not a record{}",
-            if conflict {
-                " (a git conflict marker; install the merge driver with `vissue merge-driver --install` and redo the merge)"
-            } else {
-                ""
-            }
-        );
+    if warned.insert(format!("{origin}:{line}")) {
+        eprintln!("[warn] {origin}:{line}: {flaw}{}", flaw.remedy());
     }
 }
 
@@ -1231,67 +1442,32 @@ fn warn_opaque(op: &str, file: &Path) {
     }
 }
 
-fn split_log(source: &str) -> (&str, &str) {
-    let marker = format!("\n{LOG_MARK}\n");
-    match source.split_once(&marker) {
-        Some((left, log)) => (left, log),
-        None => (source, ""),
-    }
-}
-
+/// The preamble copied into a file: what stands above its `#+VISSUE_LEDGER:`
+/// line, when no heading does.
 fn copied_preamble(source: &str) -> Option<String> {
-    let index = source.find(LEDGER_MARK)?;
-    let text = source[..index].trim_end();
-    if text.is_empty() {
+    let text = source[..source.find(LEDGER_MARK)?].trim_end();
+    if text.is_empty() || text.lines().any(crate::org::is_headline) {
         None
     } else {
         Some(text.to_string())
     }
 }
 
-/// A closed `:LOGBOOK:` drawer written into the log before records existed.
-///
-/// The opening line may be indented.
-/// An opening that never meets `:END:` is not a drawer: the caller skips that one line and keeps reading, so a stray `:LOGBOOK:` does not swallow the records after it.
-fn legacy_logbook(heading: &mut IssueHeading, log: &str, start: usize) -> Option<usize> {
-    let mut lines = log[start..].split_inclusive('\n');
-    let opening = lines.next()?;
-    if !opening.trim().eq_ignore_ascii_case(":LOGBOOK:") {
-        return None;
-    }
-
-    let mut consumed = opening.len();
-    let mut entries = Vec::new();
-    let mut closed = false;
-    for line in lines {
-        let trimmed = line.trim();
-        if trimmed.eq_ignore_ascii_case(":END:") {
-            consumed += line.len();
-            closed = true;
-            break;
-        }
-        consumed += line.len();
-        let bare = line.trim_end_matches(['\r', '\n']);
-        if !bare.trim().is_empty() {
-            entries.push(parse_log_line(bare));
-        }
-    }
-    if !closed {
-        return None;
-    }
-
+/// Add the entries of a `:LOGBOOK:` drawer that stands in the log, written
+/// there before records existed, to the logbook of `heading`.
+fn fold_logbook(heading: &mut IssueHeading, drawer: &str) {
+    let entries: Vec<LogEntry> = drawer
+        .lines()
+        .skip(1)
+        .take_while(|line| !line.trim().eq_ignore_ascii_case(":END:"))
+        .filter(|line| !line.trim().is_empty())
+        .map(parse_log_line)
+        .collect();
     for entry in entries.into_iter().rev() {
         if !heading.logbook.contains(&entry) {
             heading.logbook.insert(0, entry);
         }
     }
-    Some(start + consumed)
-}
-
-/// Line number of the first byte of `suffix` when `suffix` is the tail of `text`.
-fn log_start_line(text: &str, suffix: &str) -> usize {
-    let at = text.len().saturating_sub(suffix.len());
-    text[..at].bytes().filter(|byte| *byte == b'\n').count() + 1
 }
 
 /// A record whose op this vissue does not know, as written. A later vissue
@@ -1315,6 +1491,7 @@ pub(crate) fn apply_records<'a>(
     Ok((tombstoned, opaque))
 }
 
+/// [`apply_records`], and whether anything in `log` did not fit.
 fn apply_records_tracked<'a>(
     heading: &mut IssueHeading,
     log: &'a str,
@@ -1322,80 +1499,42 @@ fn apply_records_tracked<'a>(
     origin: &str,
     log_line: usize,
 ) -> Result<(bool, Vec<Opaque<'a>>, bool)> {
-    let bytes = log.as_bytes();
-    let mut index = 0usize;
     let mut tombstoned = false;
     let mut opaque = Vec::new();
-    let mut had_skipped = false;
-    while index < bytes.len() {
-        while index < bytes.len() && (bytes[index] == b'\n' || bytes[index] == b'\r') {
-            index += 1;
+    let mut flawed = false;
+    for (at, piece) in pieces(log) {
+        // A flaw does not stop the read: search, list and show would stop on
+        // the whole project, and every later record would be lost.
+        if let Some(flaw) = piece.flaw() {
+            flawed = true;
+            warn_flaw(origin, log_line + line_at(log, at) - 1, &flaw);
         }
-        if index >= bytes.len() {
-            break;
-        }
-        if !bytes[index..].starts_with(b"%% ") {
-            if let Some(next) = legacy_logbook(heading, log, index) {
-                index = next;
-                continue;
+        match piece {
+            Piece::Record(record) => {
+                match apply_one(
+                    heading,
+                    record.op,
+                    record.payload,
+                    preamble,
+                    &mut tombstoned,
+                ) {
+                    Ok(true) => {}
+                    Ok(false) => opaque.push(Opaque {
+                        op: record.op,
+                        record: record.text,
+                    }),
+                    // The count says this text was changed outside vissue.
+                    // Where nothing can be read from it, the other records
+                    // still count.
+                    Err(_) if !record.fits() => {}
+                    Err(err) => return Err(err),
+                }
             }
-            // One bad line used to fail the read, so search, list and show stopped on the whole project and every later record was lost.
-            // Skip the line, name it, and keep folding.
-            had_skipped = true;
-            index = skip_non_record(log, index, origin, log_line);
-            continue;
-        }
-        let Some(relative_end) = bytes[index..].iter().position(|byte| *byte == b'\n') else {
-            break;
-        };
-        let record_start = index;
-        let header_end = index + relative_end;
-        let header = std::str::from_utf8(&bytes[index..header_end])
-            .map_err(|err| anyhow!("ledger record header: {err}"))?;
-        let mut parts = header[3..].split_whitespace();
-        let Some(op) = parts.next() else {
-            break;
-        };
-        let Some(len) = parts.next().and_then(|raw| raw.parse::<usize>().ok()) else {
-            break;
-        };
-        let payload_start = header_end + 1;
-        let payload_end = payload_start.saturating_add(len);
-        if payload_end > bytes.len() {
-            break;
-        }
-        let payload = std::str::from_utf8(&bytes[payload_start..payload_end])
-            .map_err(|err| anyhow!("ledger record: {err}"))?;
-        index = payload_end;
-        if index < bytes.len() && bytes[index] == b'\n' {
-            index += 1;
-        }
-        if !apply_one(heading, op, payload, preamble, &mut tombstoned)? {
-            opaque.push(Opaque {
-                op,
-                record: &log[record_start..index],
-            });
+            Piece::Drawer(drawer) => fold_logbook(heading, drawer),
+            Piece::Cut(_) | Piece::Stray(_) => {}
         }
     }
-    Ok((tombstoned, opaque, had_skipped))
-}
-
-/// Skip one line that is not a record.
-/// A blank line is only whitespace the record scanner already stepped over when it was a bare newline; a line with text is named so a seat can find it.
-fn skip_non_record(log: &str, index: usize, origin: &str, log_line: usize) -> usize {
-    let bytes = log.as_bytes();
-    let line = log[index..].lines().next().unwrap_or_default();
-    if !line.trim().is_empty() {
-        let line_no = log_line + log[..index].bytes().filter(|byte| *byte == b'\n').count();
-        let conflict = line.starts_with("<<<<<<<")
-            || line.starts_with("=======")
-            || line.starts_with(">>>>>>>");
-        warn_skipped(origin, line_no, conflict);
-    }
-    match bytes[index..].iter().position(|byte| *byte == b'\n') {
-        Some(relative) => index + relative + 1,
-        None => bytes.len(),
-    }
+    Ok((tombstoned, opaque, flawed))
 }
 
 /// Apply one record. `false` when this vissue does not know `op`.
@@ -1573,8 +1712,7 @@ fn push_log_diff(buf: &mut Vec<u8>, old: &[LogEntry], new: &[LogEntry]) {
 }
 
 pub(crate) fn push_op(buf: &mut Vec<u8>, op: &str, payload: &str) {
-    let header = format!("%% {op} {}\n", payload.len());
-    buf.extend_from_slice(header.as_bytes());
+    buf.extend_from_slice(ledger_log::record_header(op, payload).as_bytes());
     buf.extend_from_slice(payload.as_bytes());
     buf.push(b'\n');
 }
@@ -1628,6 +1766,12 @@ fn short_ledger_file(issues_org: &Path, id: &str) -> Option<PathBuf> {
 }
 
 fn file_name(id: &str) -> String {
+    encoded(id) + ".org"
+}
+
+/// `id` as part of a file name: a byte that is no letter, digit, `-`, `_` or
+/// `.` is written `%XX`.
+pub(crate) fn encoded(id: &str) -> String {
     let mut name = String::new();
     for byte in id.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.') {
@@ -1636,8 +1780,30 @@ fn file_name(id: &str) -> String {
             name.push_str(&format!("%{byte:02X}"));
         }
     }
-    name.push_str(".org");
     name
+}
+
+/// The id that [`encoded`] wrote as `name`.
+pub(crate) fn decoded(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return None;
+    }
+    let bytes = name.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            if let Ok(val) = u8::from_str_radix(hex, 16) {
+                out.push(val);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).ok()
 }
 
 #[cfg(test)]
@@ -2235,6 +2401,336 @@ Body two.
         assert_eq!(fs::read_to_string(&board).unwrap(), text);
         let shown = report::show(&layout, "sample-bbbb").unwrap();
         assert!(shown.contains("State:    DONE"), "{shown}");
+    }
+
+    /// A heading an older vissue adds to the board after the split.
+    const LATE: &str = "\
+* TODO [#B] Added on the board
+:PROPERTIES:
+:ID:         sample-cccc
+:CREATED:    [2026-10-05 Mon]
+:END:
+
+Written by a program from before the split.
+";
+
+    fn append_to(board: &Path, text: &str) {
+        let grown = fs::read_to_string(board).unwrap() + "\n" + text;
+        fs::write(board, grown).unwrap();
+    }
+
+    fn has_issue(layout: &Layout, id: &str) -> bool {
+        crate::store::find_by_id(layout, id).unwrap().is_some()
+    }
+
+    /// One issue on each side: the board gained one through an older vissue,
+    /// and the ledger one through this one. The run copies the first and
+    /// leaves the second, and `check` names the first until then.
+    #[test]
+    fn a_catch_up_copies_the_boards_issue_and_leaves_the_ledgers() {
+        let (_dir, layout) = layout_with_fixture();
+        let board = layout.project_issues_path("sample");
+        migrate(&layout, false).unwrap();
+        let quiet = ops::CreateOpts {
+            quiet: true,
+            ..Default::default()
+        };
+        let filed = ops::create(&layout, "sample", "Filed after the split", quiet).unwrap();
+        let filed = filed.trim();
+        assert_eq!(report::check(&layout).unwrap().errors, 0);
+        append_to(&board, LATE);
+        assert!(!has_issue(&layout, "sample-cccc"));
+        let checked = report::check(&layout).unwrap();
+        assert_eq!(checked.errors, 1, "{}", checked.text);
+        assert!(
+            checked.text.contains("1 issue(s) stand in")
+                && checked.text.contains("sample-cccc first")
+                && checked.text.contains("migrate-ledger --project sample"),
+            "{}",
+            checked.text
+        );
+
+        let before = snapshot(&issues_dir(&board));
+        let planned = migrate(&layout, true).unwrap();
+        assert!(planned.contains("would catch up 1 issue(s)"), "{planned}");
+        assert_eq!(snapshot(&issues_dir(&board)), before);
+
+        let caught = migrate(&layout, false).unwrap();
+        assert!(caught.contains("caught up 1 issue(s)"), "{caught}");
+        assert!(caught.contains("1 only in the ledger"), "{caught}");
+        let shown = report::show(&layout, "sample-cccc").unwrap();
+        assert!(shown.contains("from before the split"), "{shown}");
+        assert!(has_issue(&layout, filed));
+        assert_eq!(report::check(&layout).unwrap().errors, 0);
+        let again = migrate(&layout, false).unwrap();
+        assert!(again.contains("skipped"), "{again}");
+    }
+
+    /// `--project` reads and writes one project and needs one that exists.
+    #[test]
+    fn a_catch_up_of_one_project_leaves_the_others() {
+        let (_dir, layout) = layout_with_fixture();
+        let other = layout.project_issues_path("other");
+        fs::create_dir_all(other.parent().unwrap()).unwrap();
+        fs::write(&other, OTHER).unwrap();
+        migrate(&layout, false).unwrap();
+        append_to(&layout.project_issues_path("sample"), LATE);
+        append_to(&other, &LATE.replace("sample-cccc", "other-cccc"));
+
+        let caught = migrate_projects(&layout, Some("Sample"), false).unwrap();
+        assert!(caught.contains("sample: caught up 1"), "{caught}");
+        assert!(!caught.contains("other"), "{caught}");
+        assert!(has_issue(&layout, "sample-cccc"));
+        assert!(!has_issue(&layout, "other-cccc"));
+        let err = migrate_projects(&layout, Some("nowhere"), false).unwrap_err();
+        assert!(err.to_string().contains("no project nowhere"), "{err}");
+    }
+
+    /// An issue that changed on both sides is named and left. The others are
+    /// caught up, and the run after the two agree finds nothing to do.
+    #[test]
+    fn a_clash_leaves_its_own_issue_and_no_other() {
+        let (_dir, layout) = layout_with_fixture();
+        let board = layout.project_issues_path("sample");
+        migrate(&layout, false).unwrap();
+        ops::update(&layout, "sample-bbbb", Some("DONE"), None, None, None).unwrap();
+        append_to(&board, LATE);
+        let text = fs::read_to_string(&board).unwrap();
+        let moved = text.replace("* STARTED [#A] Second", "* CANCELLED [#A] Second");
+        fs::write(&board, &moved).unwrap();
+
+        let planned = migrate(&layout, true).unwrap();
+        assert!(planned.contains("sample-bbbb: state changed"), "{planned}");
+        let err = migrate(&layout, false).unwrap_err().to_string();
+        assert!(err.contains("caught up 1 issue(s)"), "{err}");
+        assert!(err.contains("sample-bbbb: state changed"), "{err}");
+        assert!(has_issue(&layout, "sample-cccc"));
+        assert!(migrate(&layout, false).is_err(), "the clash was sealed");
+
+        fs::write(&board, &text).unwrap();
+        migrate(&layout, false).unwrap();
+        let shown = report::show(&layout, "sample-bbbb").unwrap();
+        assert!(shown.contains("State:    DONE"), "{shown}");
+        let again = migrate(&layout, false).unwrap();
+        assert!(again.contains("skipped"), "{again}");
+    }
+
+    /// The board keeps an issue the ledger has moved to another project. A
+    /// catch-up does not bring it back, and does not copy an issue that has a
+    /// file in another project.
+    #[test]
+    fn a_catch_up_does_not_make_a_second_copy() {
+        let (_dir, layout) = layout_with_fixture();
+        let other = layout.project_issues_path("other");
+        fs::create_dir_all(other.parent().unwrap()).unwrap();
+        fs::write(&other, OTHER).unwrap();
+        migrate(&layout, false).unwrap();
+        ops::refile(&layout, "sample-aaaa", "other").unwrap();
+        append_to(&layout.project_issues_path("sample"), LATE);
+        append_to(&other, &LATE.replace("sample-cccc", "sample-bbbb"));
+
+        let caught = migrate(&layout, false).unwrap();
+        assert!(caught.contains("sample: caught up 1"), "{caught}");
+        assert!(
+            caught.contains("sample-bbbb has a file in sample, not copied"),
+            "{caught}"
+        );
+        assert_eq!(report::check(&layout).unwrap().errors, 0);
+        let (_, _, home) = crate::store::find_by_id(&layout, "sample-aaaa")
+            .unwrap()
+            .unwrap();
+        assert_eq!(home, "other");
+    }
+
+    /// Replacing a board that matches the stored digest moves the digest
+    /// along. Replacing one that had moved before keeps what the next run has
+    /// to find.
+    #[test]
+    fn a_replaced_board_does_not_hide_what_was_not_copied() {
+        let (_dir, layout) = layout_with_fixture();
+        let board = layout.project_issues_path("sample");
+        migrate(&layout, false).unwrap();
+        let first = fs::read_to_string(&board).unwrap();
+        let second = first.replace("Body one.", "Body.");
+        replace_board(&board, &first, &second).unwrap();
+        assert_eq!(fs::read_to_string(&board).unwrap(), second);
+        assert_eq!(
+            marker_digest(&board).unwrap(),
+            Some(board_digest(second.as_bytes()))
+        );
+
+        append_to(&board, LATE);
+        let moved = fs::read_to_string(&board).unwrap();
+        let third = moved.replace("Body.", "Body one.");
+        replace_board(&board, &moved, &third).unwrap();
+        assert_eq!(
+            board_only("sample", &board, &third).unwrap(),
+            ["sample-cccc"]
+        );
+        migrate(&layout, false).unwrap();
+        assert!(has_issue(&layout, "sample-cccc"));
+    }
+
+    /// Take the ledger head out of the file at `store`, as a program that
+    /// writes only the heading leaves it.
+    fn without_head(store: &Path) -> String {
+        let text = fs::read_to_string(store).unwrap();
+        let heading = text.find("* ").unwrap();
+        let bare = text[heading..].replace(&format!("{LOG_MARK}\n"), "");
+        assert!(!bare.contains("#+VISSUE"), "{bare}");
+        bare
+    }
+
+    /// A file that another program started with the heading alone reads like
+    /// any other, records and all. The next write gives it the head of its
+    /// project.
+    #[test]
+    fn a_file_without_its_head_reads_whole_and_gets_one_with_the_next_write() {
+        let (_dir, layout) = layout_with_fixture();
+        let board = layout.project_issues_path("sample");
+        migrate(&layout, false).unwrap();
+        ops::note(&layout, "sample-aaaa", "from the log").unwrap();
+        ops::update(&layout, "sample-aaaa", Some("STARTED"), None, None, None).unwrap();
+        let store = issues_dir(&board).join(file_name("sample-aaaa"));
+        let whole = report::show(&layout, "sample-aaaa").unwrap();
+        fs::write(&store, without_head(&store)).unwrap();
+
+        let without_place = |text: &str| -> String {
+            without_file(text)
+                .lines()
+                .filter(|line| !line.starts_with("Tags:"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let shown = report::show(&layout, "sample-aaaa").unwrap();
+        assert_eq!(without_place(&shown), without_place(&whole));
+        assert!(!shown.contains("%% "), "{shown}");
+        let checked = report::check(&layout).unwrap();
+        assert_eq!(checked.errors, 1, "{}", checked.text);
+        assert!(
+            checked.text.contains("sample-aaaa.org:")
+                && checked
+                    .text
+                    .contains("records without a #+VISSUE_LEDGER_LOG: line")
+                && checked.text.contains("`vissue normalize` repairs it"),
+            "{}",
+            checked.text
+        );
+
+        ops::note(&layout, "sample-aaaa", "after the head").unwrap();
+        let text = fs::read_to_string(&store).unwrap();
+        assert!(ledger_log::flaws(&text).is_empty(), "{text}");
+        assert!(text.starts_with("#+TITLE: sample issues\n"), "{text}");
+        let shown = report::show(&layout, "sample-aaaa").unwrap();
+        for part in [
+            "State:    STARTED",
+            "from the log",
+            "after the head",
+            "Body one.",
+        ] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+        assert_eq!(report::check(&layout).unwrap().errors, 0);
+    }
+
+    /// The first record of a file that lost its last line break goes on a
+    /// line of its own.
+    #[test]
+    fn a_record_does_not_glue_onto_a_line_without_its_break() {
+        let (_dir, layout) = layout_with_fixture();
+        let board = layout.project_issues_path("sample");
+        migrate(&layout, false).unwrap();
+        let store = issues_dir(&board).join(file_name("sample-aaaa"));
+        for note in ["behind the mark", "behind a record"] {
+            let text = fs::read_to_string(&store).unwrap();
+            fs::write(&store, text.trim_end()).unwrap();
+            ops::note(&layout, "sample-aaaa", note).unwrap();
+            let shown = report::show(&layout, "sample-aaaa").unwrap();
+            assert!(shown.contains(note), "{shown}");
+            let text = fs::read_to_string(&store).unwrap();
+            assert!(ledger_log::flaws(&text).is_empty(), "{text}");
+            assert!(text.contains(&format!("\n{LOG_MARK}\n%% ")), "{text}");
+        }
+    }
+
+    /// Text shortened by hand keeps its old count. Nothing after it is lost,
+    /// `check` names it with both counts, and `normalize` writes the count
+    /// and changes nothing a reader sees.
+    #[test]
+    fn a_count_that_does_not_fit_is_named_and_normalized() {
+        let (_dir, layout) = layout_with_fixture();
+        let board = layout.project_issues_path("sample");
+        migrate(&layout, false).unwrap();
+        ops::note(&layout, "sample-aaaa", "a note with a long tail").unwrap();
+        ops::update(&layout, "sample-aaaa", Some("DONE"), None, None, None).unwrap();
+        let store = issues_dir(&board).join(file_name("sample-aaaa"));
+        let long = fs::read_to_string(&store).unwrap();
+        fs::write(&store, long.replace(" with a long tail", "")).unwrap();
+
+        let shown = report::show(&layout, "sample-aaaa").unwrap();
+        assert!(shown.contains("State:    DONE"), "{shown}");
+        assert!(shown.contains("Note: \"a note\""), "{shown}");
+        let checked = report::check(&layout).unwrap();
+        assert_eq!(checked.errors, 1, "{}", checked.text);
+        let note = "- Note: \"a note\" [2026-10-04 Sun 01:00]".len();
+        let said = format!("the log record says {} bytes and has {note}", note + 17);
+        assert!(checked.text.contains(&said), "{}", checked.text);
+
+        let damaged = fs::read(&store).unwrap();
+        let planned = ops::normalize(&layout, Some("sample"), true).unwrap();
+        assert!(planned.contains("would mend"), "{planned}");
+        assert!(planned.contains(&said), "{planned}");
+        assert_eq!(fs::read(&store).unwrap(), damaged);
+        let done = ops::normalize(&layout, Some("sample"), false).unwrap();
+        assert!(done.contains("mended"), "{done}");
+        assert_eq!(report::check(&layout).unwrap().errors, 0);
+        assert_eq!(report::show(&layout, "sample-aaaa").unwrap(), shown);
+        let again = ops::normalize(&layout, Some("sample"), false).unwrap();
+        assert!(again.contains(": 0/2 file(s) changed"), "{again}");
+    }
+
+    /// Both sides of a merge may lack the head. The merged file has one and
+    /// folds to the merged issue.
+    #[test]
+    fn a_merge_of_files_without_a_head_writes_one() {
+        let (_dir, layout) = layout_with_fixture();
+        let board = layout.project_issues_path("sample");
+        migrate(&layout, false).unwrap();
+        ops::note(&layout, "sample-aaaa", "on both sides").unwrap();
+        let store = issues_dir(&board).join(file_name("sample-aaaa"));
+        let base = without_head(&store);
+        let with = |op: &str, payload: &str| {
+            let mut records = base.clone().into_bytes();
+            push_op(&mut records, op, payload);
+            String::from_utf8(records).unwrap()
+        };
+        assert!(is_ledger_text(&base));
+        let merged = merge_file(&base, &with("priority", "A"), &with("state", "DONE")).unwrap();
+        assert_eq!(merged.conflicts, 0);
+        assert!(
+            ledger_log::flaws(&merged.text).is_empty(),
+            "{}",
+            merged.text
+        );
+        fs::write(&store, &merged.text).unwrap();
+        let shown = report::show(&layout, "sample-aaaa").unwrap();
+        assert!(shown.contains("State:    DONE"), "{shown}");
+        assert!(shown.contains("[#A]"), "{shown}");
+        assert!(shown.contains("on both sides"), "{shown}");
+    }
+
+    /// What a damaged record holds is not worth the project: a `replace`
+    /// whose text is no heading is passed over when its count does not fit.
+    #[test]
+    fn a_damaged_record_that_does_not_parse_does_not_stop_the_read() {
+        let (_dir, layout) = layout_with_fixture();
+        let board = layout.project_issues_path("sample");
+        migrate(&layout, false).unwrap();
+        let store = issues_dir(&board).join(file_name("sample-aaaa"));
+        append_record(&store, b"%% replace 900\nno heading\n%% state 4\nDONE\n").unwrap();
+        let doc = IssueDoc::parse_file("sample", &board).unwrap();
+        let states: Vec<&str> = doc.headings.iter().map(|h| h.state.as_str()).collect();
+        assert_eq!(states, ["DONE", "STARTED"]);
     }
 
     #[test]
