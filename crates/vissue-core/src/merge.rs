@@ -119,16 +119,7 @@ pub fn merge_tracker(project: &str, base: &str, ours: &str, theirs: &str) -> Res
                 Some((merged.heading, merged.after))
             }
             (None, Some(ours), Some(theirs)) => {
-                // One new id on both sides is one issue that reached both,
-                // one copy older than the other. The older stands in for the
-                // base, so the newer side's fields win and both logbooks and
-                // ballots are kept; a tie keeps ours.
-                let base = if newest(&theirs.0) > newest(&ours.0) {
-                    ours
-                } else {
-                    theirs
-                };
-                let merged = merge_heading(base, ours, theirs);
+                let merged = merge_heading(&stand_in(ours, theirs), ours, theirs);
                 conflicts += merged.clashes.len();
                 Some((merged.heading, merged.after))
             }
@@ -184,12 +175,68 @@ pub(crate) fn merge_one(
 }
 
 /// The newest logbook stamp on a heading; org stamps sort as text.
-fn newest(h: &IssueHeading) -> String {
-    h.logbook
-        .iter()
-        .map(|e| e.timestamp.clone())
-        .max()
-        .unwrap_or_default()
+fn newest(h: &IssueHeading) -> &str {
+    let stamps = h.logbook.iter().map(|e| e.timestamp.as_str());
+    stamps.max().unwrap_or_default()
+}
+
+/// The base for an issue that both sides have and the base does not: one
+/// issue that reached both, with no common ancestor in the file.
+///
+/// It has only what the two copies share, as anything else in it would read
+/// as removed by the copy that lacks it. So the logbook, the lists, the
+/// drawers, the claim and the closing stamp are empty here, a text is the
+/// beginning both have, and the state is the one the first move came from. A
+/// field that holds one value has that of the older copy, so that the newer
+/// one stands. Of two copies of one age neither is older, and a field that
+/// differs is a clash.
+fn stand_in(
+    ours: &(IssueHeading, String),
+    theirs: &(IssueHeading, String),
+) -> (IssueHeading, String) {
+    let (a, b) = (&ours.0, &theirs.0);
+    let older = match newest(a).cmp(newest(b)) {
+        Ordering::Less => Some(a),
+        Ordering::Greater => Some(b),
+        Ordering::Equal => None,
+    };
+    let first_move = |h: &IssueHeading| {
+        let moves = h.logbook.iter().rev().filter(|e| e.to_state.is_some());
+        let first = moves.min_by(|x, y| x.timestamp.cmp(&y.timestamp))?;
+        Some((first.timestamp.clone(), first.from_state.clone()))
+    };
+    let state = match [a, b].into_iter().filter_map(first_move).min() {
+        Some((_, from)) => from,
+        None => older.map(|h| h.state.clone()),
+    };
+    let one_value = |key: &str| {
+        let both = a.properties.contains_key(key) && b.properties.contains_key(key);
+        both && !is_set(key) && !goes_with_state(key)
+    };
+    let mut properties = older.map(|h| h.properties.clone()).unwrap_or_default();
+    properties.retain(|key, _| one_value(key));
+    let statistics = older.filter(|_| a.statistics.is_some() && b.statistics.is_some());
+    let shared = |x: &str, y: &str| {
+        let (short, long) = if x.len() < y.len() { (x, y) } else { (y, x) };
+        let begins = long.starts_with(short);
+        begins.then(|| short.to_string()).unwrap_or_default()
+    };
+    let heading = IssueHeading {
+        id: a.id.clone(),
+        title: older.map(|h| h.title.clone()).unwrap_or_default(),
+        state: state.unwrap_or_default(),
+        priority: older.map_or(' ', |h| h.priority),
+        properties,
+        org_tags: Vec::new(),
+        statistics: statistics.and_then(|h| h.statistics.clone()),
+        property_order: Vec::new(),
+        extra_drawers: Vec::new(),
+        body: shared(&a.body, &b.body),
+        logbook: Vec::new(),
+        line_start: 0,
+        line_end: 0,
+    };
+    (heading, shared(&ours.1, &theirs.1))
 }
 
 fn conflict_note(h: &mut IssueHeading, what: &str) {
@@ -232,6 +279,11 @@ type Claim = [Option<String>; 2];
 const CLAIM_KEYS: [&str; 2] = [CLAIMED_BY, CLAIMED_AT];
 
 const NO_CLAIM: Claim = [None, None];
+
+/// Whether [`merge_standing`] decides the property `key`.
+fn goes_with_state(key: &str) -> bool {
+    key == CLOSED || CLAIM_KEYS.contains(&key)
+}
 
 fn claim_of(h: &IssueHeading) -> Claim {
     CLAIM_KEYS.map(|key| h.properties.get(key).cloned())
@@ -467,7 +519,7 @@ fn merge_properties(
     let keys: BTreeSet<&String> = o.keys().chain(a.keys()).chain(b.keys()).collect();
     let mut props = BTreeMap::new();
     for k in keys {
-        if k == CLOSED || CLAIM_KEYS.contains(&k.as_str()) {
+        if goes_with_state(k) {
             continue;
         }
         let (was, mine, other) = (o.get(k), a.get(k), b.get(k));
@@ -636,6 +688,11 @@ fn record_clashes(h: &mut IssueHeading, clashes: &[Clash]) {
 /// `BLOCKED_BY` is a set too, but each of its edges has a weight, so it goes
 /// through [`merge_blockers`].
 const LIST_PROPERTIES: &[&str] = &[crate::props::DEEDS, crate::props::FILES, crate::props::TAGS];
+
+/// Whether the property `key` holds a set, blockers included.
+fn is_set(key: &str) -> bool {
+    LIST_PROPERTIES.contains(&key) || key == crate::props::BLOCKED_BY
+}
 
 /// A set property merged by token: ours as written, less what either side
 /// removed, then what theirs added.
@@ -1578,6 +1635,121 @@ mod tests {
         assert_eq!(h.logbook.len(), 2);
     }
 
+    /// Set the property `key` of `h`.
+    fn set(h: &mut IssueHeading, key: &str, value: &str) {
+        h.properties.insert(key.to_string(), value.to_string());
+    }
+
+    /// One issue reached both sides without a common ancestor and each side
+    /// went on with its copy. What only one of them has was added there.
+    #[test]
+    fn an_issue_without_an_ancestor_keeps_what_each_copy_added() {
+        let copy = after(
+            &new_issue(),
+            &[&|h| {
+                claim(h, "axel", "[2026-09-27 Sun 09:00]");
+                h.body = "What it is about.".to_string();
+            }],
+        );
+        let older = after(
+            &copy,
+            &[&|h| {
+                log(h, "Note: \"seen\"", "[2026-09-27 Sun 10:00]");
+                h.org_tags.push("rust".to_string());
+                h.body.push_str("\n\nMore about it.");
+                h.extra_drawers = vec![votes(&["[2026-09-27 Sun] alice: ship"])];
+                set(h, crate::props::DEEDS, "deed-a");
+                set(h, crate::props::BLOCKED_BY, "acme-1");
+                set(h, crate::props::TAGS, "needs-review");
+                set(h, crate::props::VERIFY, "run it");
+            }],
+        );
+        let newer = after(
+            &copy,
+            &[&|h| {
+                log(h, "Note: \"built\"", "[2026-09-27 Sun 11:00]");
+                h.org_tags.push("perf".to_string());
+                h.extra_drawers = vec![votes(&["[2026-09-27 Sun] bob: hold"])];
+                set(h, crate::props::DEEDS, "deed-b");
+                set(h, crate::props::BLOCKED_BY, "acme-2");
+                set(h, crate::props::TAGS, "needs-docs");
+            }],
+        );
+        merged_both_ways(HEAD, [&older, &newer], |h, clashes, text| {
+            assert_eq!(clashes, 0, "{text}");
+            assert_eq!(h.state, "STARTED", "{text}");
+            assert_eq!(h.claimed_by(), Some("axel"), "{text}");
+            assert_eq!(h.logbook.len(), 3, "{text}");
+            assert_eq!(h.body, older.body, "{text}");
+            for part in ["alice: ship", "bob: hold", ":VERIFY:"] {
+                assert!(text.contains(part), "{part} is lost: {text}");
+            }
+            for both in [["deed-a", "deed-b"], ["acme-1", "acme-2"]] {
+                assert!(both.iter().all(|one| text.contains(one)), "{text}");
+            }
+            let mut tags = h.tags();
+            tags.sort();
+            assert_eq!(
+                tags,
+                ["needs-docs", "needs-review", "perf", "rust"],
+                "{text}"
+            );
+        });
+    }
+
+    /// A field that holds one value has that of the newer copy, and a move
+    /// that the older one logged is no less a move for that.
+    #[test]
+    fn an_issue_without_an_ancestor_has_the_fields_of_the_newer_copy() {
+        let older = after(
+            &new_issue(),
+            &[&|h| claim(h, "axel", "[2026-09-27 Sun 10:00]")],
+        );
+        let newer = after(
+            &new_issue(),
+            &[&|h| {
+                log(h, "Note: \"seen\"", "[2026-09-27 Sun 11:00]");
+                h.title = "Another title".to_string();
+                h.priority = 'C';
+            }],
+        );
+        merged_both_ways(HEAD, [&older, &newer], |h, clashes, text| {
+            assert_eq!(clashes, 0, "{text}");
+            assert_eq!((h.title.as_str(), h.priority), ("Another title", 'C'));
+            assert_eq!(h.state, "STARTED", "{text}");
+            assert_eq!(h.claimed_by(), Some("axel"), "{text}");
+        });
+    }
+
+    /// Of two copies of one age neither is the newer one, and two texts that
+    /// each go their own way have no newer one either.
+    #[test]
+    fn copies_of_one_age_clash_where_they_differ() {
+        let note = |h: &mut IssueHeading| log(h, "Note: \"seen\"", "[2026-09-27 Sun 10:00]");
+        let one = after(&new_issue(), &[&note]);
+        let other = after(&one, &[&|h| h.title = "Another title".to_string()]);
+        merged_both_ways(HEAD, [&one, &other], |h, clashes, text| {
+            assert_eq!(clashes, 1, "{text}");
+            let lost = on_record(h, "title").unwrap();
+            let mut titles = [h.title.as_str(), lost.as_str()];
+            titles.sort_unstable();
+            assert_eq!(titles, ["Another title", one.title.as_str()], "{text}");
+        });
+
+        let body = |h: &IssueHeading, body: &str| after(h, &[&|h| h.body = body.to_string()]);
+        let (mine, theirs) = (
+            body(&one, "Same.\n\nMine."),
+            body(&new_issue(), "Same.\n\nYours."),
+        );
+        merged_both_ways(HEAD, [&mine, &theirs], |h, clashes, text| {
+            assert_eq!(clashes, 1, "{text}");
+            assert!(on_record(h, "body").is_some(), "{text}");
+            for part in ["Mine.", "Yours."] {
+                assert!(text.contains(part), "{part} is lost: {text}");
+            }
+        });
+    }
+
     #[test]
     fn merging_in_an_ancestor_of_ours_gives_ours() {
         let n0 = "- Note: \"one\" [2026-09-20 Sun 10:00]";
@@ -1876,9 +2048,16 @@ mod tests {
         [base, left, right]: [&IssueHeading; 3],
         check: impl Fn(&IssueHeading, usize, &str),
     ) {
+        merged_both_ways(&board_of(base), [left, right], check);
+    }
+
+    fn merged_both_ways(
+        base: &str,
+        [left, right]: [&IssueHeading; 2],
+        check: impl Fn(&IssueHeading, usize, &str),
+    ) {
         for (ours, theirs) in [(left, right), (right, left)] {
-            let [o, a, b] = [base, ours, theirs].map(board_of);
-            let m = merge_tracker("acme", &o, &a, &b).unwrap();
+            let m = merge_tracker("acme", base, &board_of(ours), &board_of(theirs)).unwrap();
             check(&heading(&m.text, "acme-1a2b"), m.conflicts, &m.text);
         }
     }

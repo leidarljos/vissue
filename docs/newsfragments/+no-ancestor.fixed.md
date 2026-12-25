@@ -1,0 +1,1 @@
+An issue that reached two branches without a common ancestor, as after a squash merge, keeps the notes, ballots, tags, deeds and blockers of both copies in a merge. What only the older copy had was gone, with no clash reported. A field that holds one value still has that of the newer copy, and where neither copy is newer the difference is a clash.
