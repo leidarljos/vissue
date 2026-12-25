@@ -6,6 +6,18 @@ All notable changes to vissue are recorded here. The format follows
 
 <!-- towncrier release notes start -->
 
+## [0.29.1](https://github.com/leidarljos/vissue/releases/tag/v0.29.1) - 2026-12-25
+
+Version 0.29.0 was tagged and not published.
+This release also brings everything listed under it.
+
+### Fixed
+
+- A quiet `vissue-mcp` gives back what a burst of calls took every time. One large project file could make each of its threads keep up to 64 MiB.
+- The notes of a handover read right for a single deed, issue or atom.
+  One of them says which command reads the proof of a deed.
+
+
 ## [0.29.0](https://github.com/leidarljos/vissue/releases/tag/v0.29.0) - 2026-12-25
 
 ### Added

@@ -194,14 +194,14 @@ pub fn pack(layout: &Layout, asked: &Slice, dest: &Path) -> Result<Report> {
     let mut notes = Vec::new();
     if !satchel.needs.is_empty() {
         notes.push(format!(
-            "{} deed accessions are named and not enclosed; the deed store exports them",
-            satchel.needs.len()
+            "{} named and not enclosed; the deed store exports the bytes",
+            counted(satchel.needs.len(), "deed accession")
         ));
     }
     if !satchel.carried.is_empty() {
         notes.push(format!(
-            "{} issues came along as blockers or parents of what was asked for",
-            satchel.carried.len()
+            "{} came along as blockers or parents of what was asked for",
+            counted(satchel.carried.len(), "issue")
         ));
     }
     Ok(Report {
@@ -235,7 +235,7 @@ pub fn seal(dir: &Path) -> Result<Report> {
     let mut notes = shortfall(dir, &satchel);
     let atoms = atom_lines(dir);
     if atoms > 0 {
-        notes.push(format!("{atoms} atoms arrived from a pack"));
+        notes.push(format!("{} arrived from a pack", counted(atoms, "atom")));
     }
     Ok(Report {
         issues: satchel.issues.len(),
@@ -243,6 +243,12 @@ pub fn seal(dir: &Path) -> Result<Report> {
         files: payload.len(),
         notes,
     })
+}
+
+/// `1 deed`, `2 deeds`.
+fn counted(count: usize, noun: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {noun}{plural}")
 }
 
 /// Accessions the description names and the payload does not hold.
@@ -256,8 +262,8 @@ fn shortfall(dir: &Path, satchel: &Satchel) -> Vec<String> {
         .count();
     if short > 0 {
         out.push(format!(
-            "{short} of {} deed accessions are named and not enclosed",
-            satchel.needs.len()
+            "{short} of {} named and not enclosed",
+            counted(satchel.needs.len(), "deed accession")
         ));
     }
     out.extend(provenance_note(dir, &enclosed));
@@ -308,10 +314,9 @@ fn provenance_note(dir: &Path, enclosed: &BTreeSet<String>) -> Option<String> {
         .collect();
     if bare.is_empty() {
         return Some(format!(
-            "{} deeds arrived carrying a proof this check does not read: \
-             `deedar check {}` says whether the sender's log held them before \
-             the handover",
-            enclosed.len(),
+            "{} arrived with a proof, which `deedar check {}` reads: it says \
+             whether the sender's log held them before the handover",
+            counted(enclosed.len(), "deed"),
             dir.display()
         ));
     }
@@ -403,7 +408,7 @@ pub fn verify(dir: &Path) -> Result<Report> {
         let mut notes = shortfall(dir, &satchel);
         let atoms = atom_lines(dir);
         if atoms > 0 {
-            notes.push(format!("{atoms} atoms arrived from a pack"));
+            notes.push(format!("{} arrived from a pack", counted(atoms, "atom")));
         }
         notes.push(signature_note(dir));
         Ok(Report {
