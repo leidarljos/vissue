@@ -654,7 +654,7 @@ fn side_pane<'a>(palette: &'a Palette, tea: Tokens) -> Element<'a, Message> {
             &tabs,
             |i| Message::DetailTab(DetailTab::ALL[i.min(DetailTab::ALL.len() - 1)]),
             |_| Message::Noop,
-            size.width,
+            tab_strip_width(size.width),
             false,
             tea,
             A11y::new("detail", Role::Tab),
@@ -669,6 +669,16 @@ fn side_pane<'a>(palette: &'a Palette, tea: Tokens) -> Element<'a, Message> {
     .width(Fill)
     .height(Fill)
     .into()
+}
+
+/// Width that shows the title of every detail tab.
+const TAB_TITLES_W: f32 = 250.0;
+
+/// The width to give the tab bar for a pane this wide. The bar reserves about
+/// twice what a title takes and puts the tabs beyond that into a list without a
+/// label, which hid `recall` on the overlay. Zero asks it for every title.
+pub(crate) fn tab_strip_width(pane: f32) -> f32 {
+    if pane >= TAB_TITLES_W { 0.0 } else { pane }
 }
 
 fn list_detail<'a>(
@@ -1334,6 +1344,19 @@ mod tests {
         let mark = between(src, "fn project_mark", "fn badge_priority");
         assert!(mark.contains("Variant::Chip"));
         assert!(!mark.contains("Variant::Danger"));
+    }
+
+    #[test]
+    fn the_overlay_names_every_detail_tab() {
+        let titles: Vec<String> = DetailTab::ALL
+            .iter()
+            .map(|t| t.label().to_string())
+            .collect();
+        let shown =
+            |pane| icedtea::widget::tab_visible_count(&titles, crate::view::tab_strip_width(pane));
+        // The side pane of the 960 px overlay.
+        assert_eq!(shown(352.0), DetailTab::ALL.len());
+        assert!(shown(120.0) < DetailTab::ALL.len(), "too narrow for all");
     }
 
     /// The toolkit gives two variants one face, so the faces are compared and
