@@ -2,42 +2,80 @@
 #+description: One task per section. For the guided path through the basics, read Getting started first.
 #+options: toc:nil num:nil
 
+# crates/vissue-cli/tests/console_blocks.rs runs this page from top to bottom and
+# compares what each command prints with the lines below it. The head of that file
+# says how to let it write the output here, and what "# $", "# file:" and "# not run:"
+# mean. The tracker that the page starts with:
+# $ mkdir -p ~/work-notes/Issues
+# $ vissue create -p parser --id parser-pl4n --type plan "Parser 2.0"
+# $ vissue create -p parser --id parser-k29f --type bug --priority A --deadline "<2026-07-23 Thu>" --body "A manifest with no header is read as empty. Refuse it and name the file." "Reject a manifest with no header"
+# $ vissue create -p parser --id parser-3xq7 --type feature --priority A --parent parser-pl4n --body "The reader outruns the writer on a slow disk." "Add back-pressure to the reader"
+# $ vissue create -p parser --id parser-9k0m --type feature --parent parser-pl4n "Rewrite the manifest parser"
+# $ vissue create -p parser --id parser-9k2m --type task "Publish the release notes"
+# $ vissue create -p parser --id parser-1a2b "Speed up the manifest parser"
+# $ vissue create -p parser --id parser-7m3d "Cache the parsed manifest"
+# $ vissue create -p api --id api-4tn8 --body "Reads through deed-patch-backpressure." "Stream manifests from the API"
+# $ vissue update parser-3xq7 --block parser-9k0m
+# $ vissue update parser-3xq7 --block parser-k29f
+# $ vissue update parser-9k2m --block parser-3xq7
+
 One task per section. For the guided path through the basics, read
 [[file:getting-started.org][Getting started]] first. To wire a coding seat, read
 [[file:harness.org][Harness]].
+
+The examples share one small tracker with two projects, =parser= and =api=.
+Ids, dates and paths are different in yours.
 
 * Send a project to another checkout
 
 Put a route table in =~/.config/vissue/config.toml= so a process whose
 default root is one tracker can still write another.
 
+# file: ~/.config/vissue/config.toml
 #+begin_src toml
 [layouts.work]
 root = "~/work-notes"
 prefix = "Issues"
 
 [routes]
-parser = "work"
+bench = "work"
 #+end_src
 
+The =bench= project then lives in the work notes. =--no-route= leaves the
+table out for one command.
+
 #+begin_src console
-$ vissue create --project parser "Measure the cold-start path"
-$ vissue show parser-ab12
-$ vissue --no-route create --project parser "Stays on the default root"
+$ vissue create --project bench "Measure the cold-start path"
+project: bench
+bench-gow7  TODO  [#C]  Measure the cold-start path
+file: /home/you/work-notes/Issues/bench/issues.org
+$ vissue --no-route create --project bench "Stays on the default root"
+project: bench
+bench-zngn  TODO  [#C]  Stays on the default root
+file: /home/you/work/Software/bench/issues.org
+$ vissue identity | grep route
+route: bench -> /home/you/work-notes Issues bench
 #+end_src
+# $ rm ~/.config/vissue/config.toml
 
 =identity= appends one =route:= line per routed name. =projects= lists
 those names with the default-layout projects.
 
 * Filter and count
 
-=--project= (also =-p= or =-P=) and =--state= apply to =list=, =count=,
-=ready=, =graph=, =roadmap=, and =export=. A project name matches the
-directory on disk without regard to case.
+=--project= (also =-p= or =-P=) applies to =list=, =count=, =ready=,
+=graph=, =roadmap=, and =export=, and =--state= to =list= and =count=. A
+project name matches the directory on disk without regard to case.
 
 #+begin_src console
 $ vissue list --project parser --state TODO
+parser-k29f            TODO      [#A]  Reject a manifest with no header
+parser-1a2b            TODO      [#C]  Speed up the manifest parser
+parser-7m3d            TODO      [#C]  Cache the parsed manifest
+parser-9k0m            TODO      [#C]  Rewrite the manifest parser
+parser-pl4n            TODO      [#C]  Parser 2.0
 $ vissue count --ready
+7
 #+end_src
 
 * Feed another tool
@@ -47,6 +85,13 @@ logbook, the body, and the file line range.
 
 #+begin_src console
 $ vissue export --project parser | jq -r '.id + " " + .state'
+parser-pl4n TODO
+parser-k29f TODO
+parser-3xq7 BLOCKED
+parser-9k0m TODO
+parser-9k2m BLOCKED
+parser-1a2b TODO
+parser-7m3d TODO
 #+end_src
 
 The schema is in the [[file:reference.org][Reference]]. It is the seam other tools consume,
@@ -58,7 +103,17 @@ so fields are added rather than repurposed.
 logbook, and the body, exactly as the file holds them.
 
 #+begin_src console
-$ vissue show --org parser-1a2b > ISSUE.org
+$ vissue show --org parser-k29f > ISSUE.org
+$ cat ISSUE.org
+,* TODO [#A] Reject a manifest with no header                            :bug:
+DEADLINE: <2026-07-23 Thu>
+:PROPERTIES:
+:ID:         parser-k29f
+:CREATED:    [2026-08-04 Tue]
+:TYPE:       bug
+:END:
+
+A manifest with no header is read as empty. Refuse it and name the file.
 #+end_src
 
 Use this rather than =body-excerpt= whenever the text is the thing being
@@ -92,23 +147,31 @@ existing id with =--to=, or a newly created heading with =--project= and a
 title. =--reason= is recorded on the source.
 
 #+begin_src console
-$ vissue reject parser-1a2b --to parser-9k0m --reason "duplicate of the rewrite"
-$ vissue reject parser-1a2b --project parser "Rewrite the manifest parser" --reason "superseded"
+$ vissue reject parser-1a2b --to parser-9k0m --reason "the rewrite covers it"
+rejected parser-1a2b -> parser-9k0m
+$ vissue reject parser-7m3d --project parser "Keep parsed manifests between runs" --reason "superseded"
+rejected parser-7m3d -> parser-1c1v
 #+end_src
 
-A write that counts on an open heading must name what it read:
+A write that counts on an open heading must name what it read. Here
+the reject landed first, so both writes are refused, each command exits 1,
+and the source stays =CANCELLED=:
 
 #+begin_src console
 $ vissue update parser-1a2b --state DONE --if-state STARTED
-$ vissue update parser-1a2b --state DONE --if-gen 3167
+vissue: parser-1a2b is CANCELLED, not STARTED; write refused
+$ vissue update parser-1a2b --state DONE --if-gen 12
+vissue: parser-1a2b generation is 18, not 12; write refused
 #+end_src
 
-If a reject landed first, =--if-state STARTED= refuses and the source stays
-=CANCELLED=. Two disagreeing closes do not last-write-wins: the first
+Two disagreeing closes do not last-write-wins: the first
 terminal stays, the second is =:SIBLING_TERMINAL:=, and =resolve= picks one.
 
 #+begin_src console
+$ vissue update parser-1a2b --state DONE
+parser-1a2b: sibling terminal DONE (held CANCELLED)
 $ vissue resolve parser-1a2b --state CANCELLED
+resolved parser-1a2b -> CANCELLED
 #+end_src
 
 =check= warns when a =DONE= body reads as a reject, when a body =[[id:]]=
@@ -142,9 +205,19 @@ field that is a set. A field with a single value has no union.
 
 =append= adds a dated, attributed report to the issue's body.
 
+# $ printf '%s\n' '- the tokeniser is in' '- error recovery is still open' > SUMMARY.md
 #+begin_src console
-$ vissue append parser-1a2b --file SUMMARY.md
-$ vissue append parser-1a2b --text "landed; back-pressure still open"
+$ vissue append parser-9k0m --file SUMMARY.md
+parser-9k0m: appended 2 line(s)
+$ vissue append parser-9k0m --text "Error recovery landed as well."
+parser-9k0m: appended 1 line(s)
+$ vissue show parser-9k0m | tail -n 6
+[2026-08-04 Tue] you@laptop
+- the tokeniser is in
+- error recovery is still open
+
+[2026-08-04 Tue] you@laptop
+Error recovery landed as well.
 #+end_src
 
 =--file -= reads stdin. Markdown is safe: a line that would otherwise end
@@ -162,13 +235,32 @@ what the issue is about.
 and what each of those produced, the issue it was bounced from, and what it has
 produced itself. Run it after claiming and before starting.
 
+# $ vissue deed parser-9k0m --add deed-patch-tokeniser
+# $ vissue update parser-9k0m --state DONE
 #+begin_src console
-$ vissue claim parser-3xq7
-claimed parser-3xq7 by impl (BLOCKED -> STARTED)
+$ vissue claim parser-3xq7 | head -n 2
+claimed parser-3xq7 by you@laptop (BLOCKED -> STARTED)
   `recall parser-3xq7` for 2 declared inputs, a plan above it
 $ vissue recall parser-3xq7
-$ vissue recall parser-3xq7 --json
+parser-3xq7            STARTED   Add back-pressure to the reader  (parser)
+
+Plan
+  parser-pl4n            TODO      Parser 2.0
+
+Inputs
+  parser-9k0m            DONE      Rewrite the manifest parser  [blocked-by]
+    deed-patch-tokeniser
+  parser-k29f            TODO      Reject a manifest with no header  [blocked-by]
+    (no deeds cited)
+
+Produced
+  (nothing cited yet)
+
+Body
+  The reader outruns the writer on a slow disk.
 #+end_src
+
+=--json= prints the same set for a program.
 
 It walks declared edges rather than ranking the corpus, so the set is what the
 plan says the work needs. =related= is the verb for the other question.
@@ -179,22 +271,32 @@ A claim says who is working and a note says what happened. Neither says what
 the work made, so the next unit had to reread a transcript to find out.
 
 The program =deedar= ([[https://leidarljos.github.io/deedar/][its site]]) records a product as a
-*deed* and freezes it. =deed= cites that accession on the heading, and the next
-issue's =recall= hands it on:
+*deed* and freezes it. The last line it prints is the accession:
 
+# not run: deedar is another program. This is what deedar 0.9.0 prints.
 #+begin_src console
 $ deedar create patch --id deed-patch-backpressure --name "back-pressure" \
-    --tree . --diff work.patch --functionary impl --agent impl
-$ vissue deed parser-3xq7 --add deed-patch-backpressure
-parser-3xq7: deeds += deed-patch-backpressure
-$ vissue update parser-3xq7 --state DONE
+    --tree . --diff work.patch --functionary impl --agent impl | tail -n 1
+accession=deed-patch-backpressure
 #+end_src
 
-Whoever picks up the issue this one was blocking opens the product directly:
+=deed= cites that accession on the heading, and the next issue's =recall=
+hands it on:
 
 #+begin_src console
-$ deedar get $(vissue recall parser-9k2m --deeds-only)
+$ vissue deed parser-3xq7 --add deed-patch-backpressure
+parser-3xq7: deeds += deed-patch-backpressure
+parser-3xq7: 1 deed
+  deed-patch-backpressure
+$ vissue update parser-3xq7 --state DONE
+parser-3xq7: state STARTED -> DONE, claim released (you@laptop), CLOSED stamped
+[hint] parser-9k2m (in parser) lists this as a blocker; clear with `vissue update parser-9k2m --unblock parser-3xq7`
+$ vissue recall parser-9k2m --deeds-only
+deed-patch-backpressure
 #+end_src
+
+Whoever picks up the issue this one was blocking opens the product directly
+with =deedar get $(vissue recall parser-9k2m --deeds-only)=.
 
 The tracker stores the accession and nothing else. =deed --remove= drops a
 citation, and =deed= with neither flag lists them.
@@ -205,20 +307,22 @@ The tracker stores accessions and never opens the store, so it cannot tell you
 whether a cited deed is still there. =check= says whether a citation is
 *shaped* like one; the deed store says whether it *is* one. Compose them:
 
+# not run: deedar is another program. This is what deedar 0.9.0 prints.
 #+begin_src console
 $ vissue recall parser-3xq7 --deeds-only | deedar evidence -
+deed-patch-tokeniser FAILED: unknown accession deed-patch-tokeniser; `deedar --url file:///home/you/.local/share/deedar/store list`
 deed-patch-backpressure ok
-deed-file-manifest FAILED: deed not found: deed-file-manifest
 1 of 2 verified
 #+end_src
 
 =deedar evidence -= reads one id per line, checks each, and exits non-zero if
-any failed, so a job can stop on it. Run it over a whole project by feeding it
-every citation in the corpus:
+any failed, so a job can stop on it. Run it over the whole corpus by feeding it
+every citation there is:
 
 #+begin_src console
-$ vissue export | jq -r '.properties.DEEDS // empty' | tr ", " "\n" \
-    | grep . | sort -u | deedar evidence -
+$ vissue export | jq -r '.deeds[]' | sort -u
+deed-patch-backpressure
+deed-patch-tokeniser
 #+end_src
 
 * Find everything standing on a product
@@ -229,9 +333,8 @@ than an id:
 
 #+begin_src console
 $ vissue backlinks deed-patch-backpressure
-parser-3xq7            (cites) (parser)
-parser-9k2m            (cites) (parser)
 api-4tn8               (body mention) (api)
+parser-3xq7            (cites) (parser)
 #+end_src
 
 =(cites)= is a =:DEEDS:= citation; =(body mention)= is prose naming the
@@ -246,11 +349,14 @@ and simply unused.
 
 Chained, that sweeps a corpus for work standing on a superseded product:
 
+# not run: deedar is another program. This is what the line prints with deedar 0.9.0
+# once deed-patch-backpressure is superseded.
 #+begin_src console
-$ vissue export | jq -r '.properties.DEEDS // empty' | tr ", " "\n" \
-    | grep . | sort -u | deedar current - \
+$ vissue export | jq -r '.deeds[]' | sort -u | deedar current - \
     | awk '$2 == "SUPERSEDED" { print $1 }' \
     | while read -r deed; do vissue backlinks "$deed"; done
+api-4tn8               (body mention) (api)
+parser-3xq7            (cites) (parser)
 #+end_src
 
 * Decide something several agents disagree about
@@ -258,10 +364,29 @@ $ vissue export | jq -r '.properties.DEEDS // empty' | tr ", " "\n" \
 =vote= records one ballot per identity and counts them. =consensus= weighs the
 same ballots by how much the group listens to each agent.
 
+# $ vissue create -p parser --id parser-6v2c "Drop the old manifest syntax in 2.0?"
+# $ VISSUE_AGENT=impl vissue vote parser-6v2c --for drop
+# $ VISSUE_AGENT=docs vissue vote parser-6v2c --for keep
 #+begin_src console
-$ VISSUE_AGENT=reviewer vissue vote parser-3xq7 --for hold
-$ vissue vote parser-3xq7
-$ vissue consensus parser-3xq7
+$ VISSUE_AGENT=reviewer vissue vote parser-6v2c --for drop
+parser-6v2c: reviewer voted drop
+parser-6v2c: 3 votes from 2 options
+  drop                     2 (impl, reviewer)
+  keep                     1 (docs)
+  majority: drop (2 of 3), not a settled consensus; `vissue consensus parser-6v2c` weighs it
+$ vissue consensus parser-6v2c
+parser-6v2c: 3 ballots over 2 options, trust default (equal weight)
+  count
+    drop                     2 (impl, reviewer)
+    keep                     1 (docs)
+  consensus after 1 round(s)
+    drop                     0.667
+    keep                     0.333
+  social power
+    docs                     0.333
+    impl                     0.333
+    reviewer                 0.333
+  holds: drop (0.667 of the group's weight)
 #+end_src
 
 With no =[consensus.trust]= configured the weighted answer is the count as a
@@ -278,13 +403,36 @@ OPTION= child for it, once per option.
 =tree= walks children and blockers below an id; =graph= emits the whole thing
 as DOT text; =backlinks= finds everything pointing at an id, or citing a
 deed accession; =cycles= reports a blocker loop; =ancestors= and =impact= bound
-the walk by hop depth.
+the walk by hop depth, and each of their rows starts with its distance.
 
 #+begin_src console
-$ vissue tree parser-3xq7
-$ vissue graph --project parser | dot -Tsvg > backlog.svg
-$ vissue ancestors parser-3xq7 --depth 3
+$ vissue tree parser-pl4n
+parser-pl4n TODO      [#C]  Parser 2.0
+  parser-3xq7 DONE      [#A]  Add back-pressure to the reader
+    * blocked-by parser-9k0m
+    * blocked-by parser-k29f
+  parser-9k0m DONE      [#C]  Rewrite the manifest parser
+$ vissue ancestors parser-9k2m --depth 3
+1 parser-3xq7
+2 parser-9k0m
+2 parser-k29f
 $ vissue impact parser-k29f --depth 3
+1 parser-3xq7
+2 parser-9k2m
+$ vissue cycles
+no cycles
+#+end_src
+
+The DOT text names every issue and every edge, and =dot= draws it:
+=vissue graph --project parser | dot -Tsvg > backlog.svg=.
+
+#+begin_src console
+$ vissue graph --project parser | grep -e '->'
+  "parser-9k0m" -> "parser-3xq7" [color="#FF7043"];
+  "parser-k29f" -> "parser-3xq7" [color="#FF7043"];
+  "parser-pl4n" -> "parser-3xq7" [color="#00897B", style=dashed];
+  "parser-pl4n" -> "parser-9k0m" [color="#00897B", style=dashed];
+  "parser-3xq7" -> "parser-9k2m" [color="#FF7043"];
 #+end_src
 
 * Ask what else is related, and why
@@ -296,31 +444,54 @@ its importance, and the ranking counts the edge in proportion to that
 weight. The result names its evidence and writes nothing back.
 
 #+begin_src console
-$ vissue related parser-k29f --depth 2 --limit 20 --format org
+$ vissue related parser-k29f --limit 3
+1012.000 parser-3xq7 (Add back-pressure to the reader) [org_distance:1, blocks, same_project]
+15.000 parser-9k0m (Rewrite the manifest parser) [term:manifest, org_distance:2, same_project]
+12.000 parser-1a2b (Speed up the manifest parser) [term:manifest, same_project]
 #+end_src
 
-=--format org= gives =id:= links back to the headings, ready to paste.
+=--depth= sets how many hops the walk takes, and =--format org= gives
+=id:= links back to the headings, ready to paste:
+
+#+begin_src console
+$ vissue related parser-k29f --limit 1 --format org
+- [[id:parser-3xq7][parser-3xq7]] :: 1012.000 org_distance:1, blocks, same_project
+#+end_src
 
 * Keep the corpus consistent
 
 =check= validates every parent and blocker edge, that parent chains terminate,
 that dates parse, and that ids are unique. An org-gcal =<event>/<calendar>=
-=:ID:= is an error; a nested-project vissue id (=Infra/terra-6cx2=) is not.
+=:ID:= is an error; a nested-project vissue id (=Infra/build-6cx2=) is not.
 It exits non-zero on an error, so CI can stop on it. =hygiene= adds the
 claims that are not actually workable.
 
+# $ VISSUE_AGENT=impl vissue claim parser-k29f
+# $ vissue update parser-9k2m --block parser-k29f
+# $ VISSUE_AGENT=you@old-laptop vissue claim parser-9k2m
 #+begin_src console
 $ vissue check
-$ vissue hygiene --stale-days 3
+checked 11 issue(s) across 3 project(s): 0 error(s), 0 warning(s)
+$ vissue hygiene --stale-days 3 | grep '\[warn\]'
+[warn] STARTED but not ready (blockers?): parser-9k2m (parser)  Publish the release notes
 #+end_src
 
 =check= also names a per-issue file that lost its form, after an edit by hand
-for example. =normalize= repairs the project, and =--dry-run= shows what it
-would write.
+for example, and exits 1. =normalize= repairs the project, and =--dry-run=
+shows what it would write.
 
+# $ vissue migrate-ledger --project api
+# $ vissue note api-4tn8 "waits for the reader"
+# $ grep -v VISSUE_LEDGER Software/api/issues/api-4tn8.org > edited && mv edited Software/api/issues/api-4tn8.org
 #+begin_src console
-$ vissue normalize --project atlas --dry-run
-$ vissue normalize --project atlas
+$ vissue check
+[err]  api: /home/you/work/Software/api/issues/api-4tn8.org:24: records without a #+VISSUE_LEDGER_LOG: line above them; an older vissue takes them for body text; `vissue normalize` repairs it
+
+checked 11 issue(s) across 3 project(s): 1 error(s), 0 warning(s)
+vissue: 1 validation error(s)
+$ vissue normalize --project api
+mended /home/you/work/Software/api/issues/api-4tn8.org:24: records without a #+VISSUE_LEDGER_LOG: line above them; an older vissue takes them for body text
+normalize wrote: 1/1 file(s) changed, 1 heading(s) scanned
 #+end_src
 
 * Tell whether a copy of the backlog is current
@@ -329,10 +500,10 @@ $ vissue normalize --project atlas
 compare two points in time without reading every issue.
 
 #+begin_src console
-$ vissue digest -P atlas -P beacon
-combined=7f91ad67512010d0 issues=109 generation=3167 projects=2
-6cdab6af46e1c979      12  atlas
-671d99c6181c1494      97  beacon
+$ vissue digest -P parser -P api
+combined=9e3779b97f4a7c15 issues=10 generation=40 projects=2
+3c6ef372fe94f82a       1  api
+daa66d2c7ddf743f       9  parser
 #+end_src
 
 The per-project lines are the point: a changed combined digest says something
@@ -340,14 +511,16 @@ moved, and the sub-digests say which project. The hash is xxh3 over the JSONL
 export, so it tracks content and ignores formatting that changes nothing.
 
 Every mirror carries that digest in its header, which makes freshness one
-command that exits 0 when current and 1 when not:
+command. It exits 0 when the copy is current and exits 1 when it is not:
 
+# $ vissue mirror -p parser -p api --out backlog.org
+# $ vissue note parser-k29f "seen with an empty file as well"
 #+begin_src console
-$ vissue mirror --check Software/atlas/issues-mirror.org
-stale: Software/atlas/issues-mirror.org
-  stamped digest=0000000000000000 at=2026-08-03T09:53 issues=12
-  current digest=d2ee07c7f585330b issues=12 generation=3167
-  moved: atlas 1111111111111111 -> 6cdab6af46e1c979
+$ vissue mirror --check backlog.org
+stale: backlog.org
+  stamped digest=9e3779b97f4a7c15 at=2026-08-04T09:53 issues=10
+  current digest=78dde6e5fd29f054 issues=10 generation=41
+  moved: parser daa66d2c7ddf743f -> 1715609f7c746c69
 #+end_src
 
 The check reads the projects from that header, so a caller need not repeat them.
@@ -358,8 +531,12 @@ Claiming writes an identity and the time onto the issue.
 
 #+begin_src console
 $ vissue whoami
-user@host
-$ vissue claims --by grind-worker-3 --json | jq -r '.[0].claimed_at'
+you@laptop
+$ vissue claims
+parser-k29f            STARTED   [#A]    0d  impl  Reject a manifest with no header (parser)
+parser-9k2m            STARTED   [#C]    0d  you@old-laptop  Publish the release notes (parser)
+$ vissue claims --by impl --json | jq -r '.[0].claimed_at'
+[2026-08-04 Tue 09:53]
 #+end_src
 
 The identity comes from =VISSUE_AGENT=, then =agent= in =vissue.toml=, then
@@ -379,13 +556,19 @@ To drop every claim one identity still holds, including one left on a closed
 heading, without changing state:
 
 #+begin_src console
-$ vissue release --holder user@old-laptop --dry-run
-$ vissue release --holder user@old-laptop --why "that laptop is gone"
-$ vissue release --holder impl-A --older-than 7 --why "old panel persona"
+$ vissue release --holder you@old-laptop --dry-run
+dry-run: would release 1 claim held by you@old-laptop
+  parser-9k2m  STARTED  last 2026-08-04  0d  you@old-laptop (parser)
+note: released by you@laptop: bulk release of holder you@old-laptop
+$ vissue release --holder you@old-laptop --why "that laptop is gone"
+released 1 claim held by you@old-laptop
+  parser-9k2m  STARTED  last 2026-08-04  0d  you@old-laptop (parser)
+note: released by you@laptop: that laptop is gone
 #+end_src
 
 =--dry-run= prints the same report without writing. Each released issue gets a
-logbook note naming who ran the verb and why.
+logbook note naming who ran the verb and why. =--older-than 7= keeps the
+claims of the last seven days.
 
 * Report progress on an issue someone else holds
 
@@ -406,9 +589,18 @@ new heading into a tracked issue, then flips the heading to DONE and
 writes the assigned id under it, so the inbox doubles as its own
 receipt and folding twice creates nothing.
 
+# $ printf '%s\n' '* TODO Handle a manifest that is a symlink' '* TODO Name the line in a parse error' > inbox.org
 #+begin_src console
+$ cat inbox.org
+,* TODO Handle a manifest that is a symlink
+,* TODO Name the line in a parse error
 $ vissue fold inbox.org --project parser
-folded 2: parser-x1a2 parser-y3b4
+folded 2: parser-p4yp parser-3sjd
+$ cat inbox.org
+,* DONE Handle a manifest that is a symlink
+:VISSUE_ID: parser-p4yp
+,* DONE Name the line in a parse error
+:VISSUE_ID: parser-3sjd
 #+end_src
 
 A =fold= that fails partway still marks the issues it created, so a rerun
@@ -420,24 +612,37 @@ A repository several seats share carries read-only mirrors of boards
 that live in other trackers, and inbox and claims files that carry work
 back. Declare them once in the repository's =vissue.toml=:
 
+# file: ~/shared/vissue.toml
 #+begin_src toml
 [[projection.board]]
-project = "ljos"                          # the project's name on its source
+project = "lexer"                          # the project's name on its source
 source  = "vault"                          # a [layouts.*] name, "self", or a path
-mirror  = "Software/ljos/issues-mirror.org"
-inbox   = "Software/ljos/inbox.org"        # optional: * TODO headings become issues
-claims  = "Software/ljos/claims.org"       # optional: * TODO claim ID as AGENT lines
+mirror  = "Software/lexer/issues-mirror.org"
+inbox   = "Software/lexer/inbox.org"       # optional: * TODO headings become issues
+claims  = "Software/lexer/claims.org"      # optional: * TODO claim ID as AGENT lines
+
+[[projection.board]]
+project = "site"
+source  = "self"
+mirror  = "Software/site/issues-mirror.org"
 #+end_src
 
 Then one verb does the round trip: fold each inbox into its source, apply
 each claims file, rewrite each mirror, and name the files to commit.
 
+# $ mkdir -p ~/vault/Software ~/shared/Software/lexer
+# $ printf '[layouts.vault]\nroot = "~/vault"\n' > ~/.config/vissue/config.toml
+# $ cd ~/vault && vissue create -p lexer --id lexer-4c1d --priority A --type task --body "A tab before a key is an error today." "Accept a tab before a key"
+# $ cd ~/shared && vissue create -p site --id site-2b1c "Publish the new front page"
+# $ printf '%s\n' '* TODO Name the column in an error' '* TODO Count a tab as one column' > Software/lexer/inbox.org
+# $ printf '%s\n' '* TODO claim lexer-4c1d as reviewer' > Software/lexer/claims.org
 #+begin_src console
 $ vissue project
-ljos: folded 2: ljos-x1a2 ljos-y3b4
-ljos: wrote Software/ljos/issues-mirror.org
-surf: wrote Software/surf/issues-mirror.org
-commit and push: Software/ljos/inbox.org Software/ljos/issues-mirror.org Software/surf/issues-mirror.org
+lexer: folded 2: lexer-0mwh lexer-bf2y
+claim lexer-4c1d as reviewer: claimed lexer-4c1d by reviewer (TODO -> STARTED)
+lexer: wrote Software/lexer/issues-mirror.org
+site: wrote Software/site/issues-mirror.org
+commit and push: Software/lexer/inbox.org Software/lexer/claims.org Software/lexer/issues-mirror.org Software/site/issues-mirror.org
 #+end_src
 
 A board whose source is not on the seat running the verb is reported and
@@ -446,10 +651,11 @@ boards it can move here. =--check= compares the digest in each reachable mirror
 with its source and exits 1 when one is stale, which is the pre-commit
 check for the repository.
 
+# $ rm ~/.config/vissue/config.toml
 #+begin_src console
 $ vissue project --check
-ljos: source vault is not on this seat; Software/ljos/issues-mirror.org stays as projected
-surf: fresh: Software/surf/issues-mirror.org
+lexer: source vault is not on this seat; Software/lexer/issues-mirror.org stays as projected
+site: fresh: digest=b54cda58fbbee87e issues=1 generation=1 (stamped 2026-08-04T09:53)
 1 board(s) have no source on this seat; run `vissue project` where they do
 #+end_src
 
@@ -457,11 +663,19 @@ surf: fresh: Software/surf/issues-mirror.org
 names the inbox, instead of reporting the issue missing:
 
 #+begin_src console
-$ vissue show ljos-kcd6
-* TODO [#A] The seat under a herd :task:
-...
-read-only projection of ljos from vault; write discovered work to Software/ljos/inbox.org
+$ vissue show lexer-4c1d
+,* STARTED [#A] Accept a tab before a key                              :task:
+:PROPERTIES:
+:ID:         lexer-4c1d
+:TYPE:       task
+:CLAIMED_BY: reviewer
+:CLAIMED_AT: [2026-08-04 Tue 09:53]
+:END:
+
+A tab before a key is an error today.
+read-only projection of lexer from vault; write discovered work to Software/lexer/inbox.org
 #+end_src
+# $ cd ~/work
 
 A claims line is =* TODO claim ID as AGENT=, =* TODO release ID as
 AGENT= or =* TODO done ID as AGENT=; the verb turns each applied line to
@@ -475,23 +689,26 @@ the node it cannot start without. Only the frontier is workable, so two
 agents cannot start the terminal UI and the example file at once.
 
 #+begin_src console
-$ vissue create --project keys --type plan "Epic: Colemak leader sequence"
-keys-e0pl  TODO  [#C]  Epic: Colemak leader sequence
-$ vissue create --project keys --type task --parent keys-e0pl --tags catalog \
+$ vissue create -q --project keys --type plan "Epic: Colemak leader sequence"
+project: keys
+keys-afka
+$ vissue create -q --project keys --type task --parent keys-afka --tags catalog \
     "Catalog of bindable actions"
-keys-cata  TODO  [#C]  Catalog of bindable actions
-$ vissue create --project keys --type task --parent keys-e0pl --tags config \
+project: keys
+keys-1dpv
+$ vissue create -q --project keys --type task --parent keys-afka --tags config \
     "keys.toml schema and key names"
-keys-toml  TODO  [#C]  keys.toml schema and key names
-$ vissue update keys-toml --block keys-cata
-keys-toml: state TODO -> BLOCKED (auto on block), blocked_by += keys-cata
-$ vissue ready --project keys
-keys-cata              TODO      [#C]  Catalog of bindable actions
-$ vissue tree keys-e0pl
-keys-e0pl TODO      [#C]  Epic: Colemak leader sequence
-  keys-cata TODO      [#C]  Catalog of bindable actions
-  keys-toml BLOCKED   [#C]  keys.toml schema and key names
-    * blocked-by keys-cata
+project: keys
+keys-f30u
+$ vissue update keys-f30u --block keys-1dpv
+keys-f30u: state TODO -> BLOCKED (auto on block), blocked_by += keys-1dpv
+$ vissue ready --parent keys-afka
+keys-1dpv              TODO      [#C]  Catalog of bindable actions
+$ vissue tree keys-afka
+keys-afka TODO      [#C]  Epic: Colemak leader sequence
+  keys-1dpv TODO      [#C]  Catalog of bindable actions
+  keys-f30u BLOCKED   [#C]  keys.toml schema and key names
+    * blocked-by keys-1dpv
 #+end_src
 
 Parent edges are containment; the =blocks= edges are =:BLOCKED_BY:= and
@@ -503,14 +720,18 @@ becomes ready only when the implementer closes. An identity is an opaque
 string; set =VISSUE_AGENT= to something stable enough to recognise later.
 
 #+begin_src console
-$ VISSUE_AGENT=impl vissue claim keys-cata
-claimed keys-cata by impl (TODO -> STARTED)
-$ vissue create --project keys --type task --parent keys-cata --tags review \
+$ VISSUE_AGENT=impl vissue claim keys-1dpv | head -n 1
+claimed keys-1dpv by impl (TODO -> STARTED)
+$ vissue create -q --project keys --type task --parent keys-1dpv --tags review \
     "Review the bindable-action catalog"
-$ vissue update keys-revw --block keys-cata
-$ VISSUE_AGENT=review vissue ready --project keys
-# empty: the only open work is claimed or blocked
+project: keys
+keys-xgq6
+$ vissue update keys-xgq6 --block keys-1dpv
+keys-xgq6: state TODO -> BLOCKED (auto on block), blocked_by += keys-1dpv
+$ VISSUE_AGENT=review vissue ready --parent keys-afka --unclaimed
 #+end_src
+
+The last list is empty: the only open work is claimed or blocked.
 
 * See what is due
 
@@ -520,7 +741,8 @@ date does not stop mattering while it waits.
 
 #+begin_src console
 $ vissue agenda -d 30
-2026-07-23  deadline  12d overdue parser-k29f  STARTED  [#A]  Reject a manifest... (parser)
+deadline
+2026-07-23  deadline  12d overdue parser-k29f            STARTED   [#A]  Reject a manifest with no header  (parser)
 #+end_src
 
 Emacs shows the same dates in its own agenda without this command; see
@@ -533,17 +755,39 @@ project directories. A poller compares the counter, then reads only what is
 new.
 
 #+begin_src console
-$ vissue gen
-3167
-$ vissue events --since 3155 -n 5
-$ vissue wait --last 3167 --timeout-ms 30000   # exits 2 on timeout
-$ vissue wait --id parser-1a2b --until-terminal --timeout-ms 30000
-DONE 3182
-$ vissue ping --detail "external change"       # wake pollers by hand
+$ seen=$(vissue gen)
+$ echo $seen
+55
+#+end_src
+# $ VISSUE_AGENT=impl vissue update parser-k29f --state DONE
+
+Someone else closes an issue, and the poller asks for what came after the
+number it has seen. Each event is a row, and the same events follow as JSON
+below a line =---json---=.
+
+#+begin_src console
+$ vissue events --since $seen -n 5 | head -n 3
+generation=57 since=55 count=2
+56	1785837180	issues_write	parser	-	/home/you/work/Software/parser/issues.org
+57	1785837180	state_change	parser	parser-k29f	-
 #+end_src
 
-=wait --until-terminal= needs =--id=. It prints =DONE <gen>= or
-=CANCELLED <gen>= and exits 0, or =TIMEOUT <state> <gen>= and exits 2.
+=wait= blocks until there is something new, for any issue or for one.
+=ping= wakes every process that waits:
+
+#+begin_src console
+$ vissue wait --last $seen --timeout-ms 30000
+57
+$ vissue wait --id parser-k29f --until-terminal --timeout-ms 30000
+DONE 57
+$ vissue ping --detail "external change"
+ping seq=58 generation=58
+log=/home/you/work/Software/.vault-events.jsonl
+#+end_src
+
+=wait= exits 2 on a timeout. =--until-terminal= needs =--id=. It prints
+=DONE <gen>= or =CANCELLED <gen>= and exits 0, or =TIMEOUT <state> <gen>=
+and exits 2.
 
 Set =VISSUE_EVENTS=0= to suppress emission when the tracker must stay
 untouched.
@@ -557,8 +801,12 @@ serve, delete the socket directory, and every CLI verb still works.
 
 #+begin_src console
 $ vissue serve -d
-$ vissue serve status
+$ vissue serve status | head -n 3
 live: true
+pid: 4711
+socket: /run/user/1000/vissue/control.sock
+$ vissue serve stop
+stopped pid=4711
 #+end_src
 
 =initialize= must send a non-empty =agent=. A claim over the socket
@@ -573,8 +821,19 @@ serve. A live serve bound to another root stays on the files: the board
 does not send mutations to the wrong vault.
 
 #+begin_src console
-$ vissue tui
 $ vissue tui --offline
+┌vissue────────────────────────────────────────────────────────────────────────────────┐
+│ Ready │ List │ Claims │ Agenda │ Search                                              │
+└──────────────────────────────────────────────────────────────────────────────────────┘
+┌Ready─────────────────────────────────────────┐┌detail: show──────────────────────────┐
+│> keys-1dpv [ STARTED] [#C] Catalog of bindabl││keys-1dpv                             │
+│  parser-9k2m [ STARTED] [#C] Publish the rele││id: keys-1dpv                         │
+│  api-4tn8 [    TODO] [#C] Stream manifests fr││project: keys                         │
+│  bench-zngn [    TODO] [#C] Stays on the defa││state: STARTED                        │
+│  keys-afka [    TODO] [#C] Epic: Colemak lead││priority: C                           │
+│  parser-1c1v [    TODO] [#C] Keep parsed mani││title: Catalog of bindable actions    │
+└──────────────────────────────────────────────┘└──────────────────────────────────────┘
+serve:offline gen=58 rev=0 agent=you@laptop
 #+end_src
 
 Panes: Ready, List, Claims, Agenda, Search. Detail tabs on the selected
@@ -625,15 +884,33 @@ can see it. Keys are a catalog;
 =s= cycles TODO/STARTED/BLOCKED, =c= claims, =p= project, =D=/=X= close,
 =o= opens, =?= help, =a= adds. =Tab= or =1= to =4= switch panes.
 
-=--rofi= is the seat dmenu picker. Return opens the heading in
-=$EDITOR=. Alt+c claims. Alt+n notes.
+=keys= prints the catalog as it is bound here:
+
+#+begin_src console
+$ vissue keys | grep issue
+board    issue.add        a
+board    issue.claim      c
+board    issue.deed       d
+board    issue.note       n
+board    issue.state      s
+board    issue.done       D
+board    issue.cancel     X
+board    issue.open       o
+board    issue.copy       y
+#+end_src
+
+The palette is a program of its own. Without it, =vissue hud= says how to
+get it and exits 127:
 
 #+begin_src console
 $ vissue hud
-$ vissue hud --rofi
-$ vissue hud --rofi --mode list
-$ vissue hud --rofi --mode new
+vissue-hud is not installed. Install it with:
+  cargo install vissue-hud
 #+end_src
+
+=vissue hud --rofi= is the seat dmenu picker. Return opens the heading in
+=$EDITOR=. Alt+c claims. Alt+n notes. =--mode list= offers every issue, and
+=--mode new= files one.
 
 * Point at a different layout
 
@@ -693,8 +970,14 @@ long flags as JSON. Read it from a wrapper, a completion table of your own, or a
 over this command line.
 
 #+begin_src console
-$ vissue surface | jq -r '.[] | select(.hidden == false) | .name'
-$ vissue surface | jq -r '.[] | select(.name == "count") | .flags[]'
+$ vissue surface | jq -r '.[] | select(.hidden == false) | .name' | head -n 5
+create
+q
+list
+show
+update
+$ vissue surface | jq -r '.[] | select(.name == "count") | .flags | join(" ")'
+project state ready root prefix no-route in-repo help
 #+end_src
 
 Parsing =--help= answers the same question worse. Help text is laid out for a person,
@@ -704,10 +987,15 @@ It also cannot tell a flag from a word in a sentence about one.
 * Install shell completions
 
 Generated from the binary's own argument definitions, so they cannot drift.
+Each shell reads the file of its own, and =man vissue= the last one. The
+commands print nothing; the first line of a file shows that it is there.
 
+# $ mkdir -p ~/.local/share/bash-completion/completions ~/.zfunc ~/.config/fish/completions ~/.local/share/man/man1
 #+begin_src console
-$ vissue completions bash > /usr/share/bash-completion/completions/vissue
-$ vissue completions zsh  > ~/.zfunc/_vissue
+$ vissue completions bash > ~/.local/share/bash-completion/completions/vissue
+$ vissue completions zsh > ~/.zfunc/_vissue
 $ vissue completions fish > ~/.config/fish/completions/vissue.fish
 $ vissue man > ~/.local/share/man/man1/vissue.1
+$ head -n 1 ~/.local/share/bash-completion/completions/vissue
+_vissue() {
 #+end_src

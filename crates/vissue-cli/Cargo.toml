@@ -49,6 +49,7 @@ vissue-serve.workspace = true
 vissue-tui.workspace = true
 
 [dev-dependencies]
+regex = "1"
 serde = { workspace = true }
 serde_json.workspace = true
 tempfile.workspace = true

@@ -46,6 +46,18 @@ from `pass` rather than from repository secrets. Keep each page in its own Diata
 quadrant: `getting-started` teaches one path, `howto` answers one task per
 section, `reference` describes, `explanation` argues.
 
+The `console` blocks of the how-to page are played by a test, which compares
+what each command prints with the lines below it. When a command on the page
+or the output of the program changes, let the test write the page, then read
+the diff:
+
+```console
+REWRITE_PAGES=1 cargo test --locked -p vissue-cli --test console_blocks
+```
+
+The test needs `jq`. The head of `crates/vissue-cli/tests/console_blocks.rs`
+says how a page sets up its tracker and how it leaves a block out.
+
 Shell completions and the manual page are generated from the CLI definition
 (`vissue completions`, `vissue man`); regenerate the committed copies under
 `completions/` and `man/` when an argument changes. Tests fail when a committed
