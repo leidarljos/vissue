@@ -12,7 +12,7 @@ use iced::{Font, Pixels, Rectangle, Size, Vector};
 use vissue_core::config::{DEFAULT_PREFIX, Layout};
 use vissue_core::ops::{self, CreateOpts};
 
-use crate::app::{HudApp, pressed};
+use crate::app::{HudApp, Message, pressed};
 use crate::palette::Palette;
 
 /// The size of the overlay.
@@ -34,6 +34,33 @@ pub(crate) fn press(alone: &str, typed: &str, held: keyboard::Modifiers) -> keyb
     }
 }
 
+/// A renderer that needs neither a window nor a graphics card.
+pub(crate) fn renderer() -> iced::Renderer {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime")
+        .block_on(iced::Renderer::new(
+            Font::DEFAULT,
+            Pixels(14.0),
+            Some("tiny-skia"),
+        ))
+        .expect("the software renderer")
+}
+
+/// Height that `face` takes in a column this wide when nothing cuts it off.
+pub(crate) fn natural_height(
+    mut face: iced::Element<'_, Message>,
+    width: f32,
+    renderer: &iced::Renderer,
+) -> f32 {
+    let mut tree = Tree::new(face.as_widget());
+    let room = layout::Limits::new(Size::ZERO, Size::new(width, f32::INFINITY));
+    face.as_widget_mut()
+        .layout(&mut tree, renderer, &room)
+        .size()
+        .height
+}
+
 pub(crate) struct Screen {
     _dir: tempfile::TempDir,
     pub(crate) app: HudApp,
@@ -52,19 +79,10 @@ impl Screen {
         }
         let mut palette = Palette::open_core(layout, "screen".into()).expect("open");
         palette.show();
-        let renderer = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .expect("runtime")
-            .block_on(iced::Renderer::new(
-                Font::DEFAULT,
-                Pixels(14.0),
-                Some("tiny-skia"),
-            ))
-            .expect("the software renderer");
         Self {
             _dir: dir,
             app: HudApp::from_palette(palette),
-            renderer,
+            renderer: renderer(),
             tree: Tree::empty(),
         }
     }

@@ -483,18 +483,7 @@ fn task_row(item: &HudItem, selected: bool, tea: Tokens) -> Element<'_, Message>
         item.claimed_by.is_some(),
         tea,
     );
-    let mut bits: Vec<String> = Vec::new();
-    if let Some(parent) = item.parent.as_deref()
-        && item.depth == 0
-    {
-        bits.push(format!("under {parent}"));
-    }
-    if !item.extra.is_empty() && item.claimed_by.is_none() {
-        bits.push(item.extra.clone());
-    }
-    if let Some(due) = item.due.as_deref() {
-        bits.push(due.to_string());
-    }
+    let notes = item.notes();
     let title_color = title_ink(&item.state, tea);
     let indent: Element<'_, Message> = Space::new()
         .width(item.depth as f32 * tea.density.gap() * 4.0)
@@ -513,9 +502,9 @@ fn task_row(item: &HudItem, selected: bool, tea: Tokens) -> Element<'_, Message>
         .wrapping(iced::widget::text::Wrapping::Word)
         .width(Fill);
     let mut body_col = column![title].spacing(2).width(Fill);
-    if !bits.is_empty() {
+    if !notes.is_empty() {
         body_col = body_col.push(
-            text(bits.join("  ·  "))
+            text(notes)
                 .size(tea.meta())
                 .color(tea.muted)
                 .wrapping(iced::widget::text::Wrapping::Word)
@@ -1383,6 +1372,71 @@ mod tests {
         let mark = between(src, "fn project_mark", "fn badge_priority");
         assert!(mark.contains("Variant::Chip"));
         assert!(!mark.contains("Variant::Danger"));
+    }
+
+    /// The list cuts a row off at the height it is given.
+    #[test]
+    fn a_row_of_the_list_has_room_for_its_text() {
+        use crate::palette::{BoardRow, HudItem, ItemSource};
+
+        let tea = crate::theme::tokens();
+        let renderer = crate::screen::renderer();
+        let text = "Warn the keeper an hour before the spare lamp runs out, name the \
+                    shelf that holds the next one and leave the warning on the panel \
+                    until somebody has changed the lamp and written it down";
+        let words: Vec<&str> = text.split_whitespace().collect();
+        for board in [420.0, 640.0, 960.0, 1400.0] {
+            for count in [2, 8, 14, 20, words.len()] {
+                for extra in ["", "in two days", text] {
+                    for (state, holder) in [("TODO", None), ("STARTED", Some("juno"))] {
+                        let item = HudItem {
+                            id: "atlas-1".into(),
+                            title: words[..count].join(" "),
+                            project: "atlas".into(),
+                            state: state.into(),
+                            priority: "B".into(),
+                            source: ItemSource::List,
+                            claimed_by: holder.map(str::to_string),
+                            due: holder.map(|_| "2026-05-04".to_string()),
+                            blocked_by: vec!["atlas-2".into()],
+                            extra: extra.into(),
+                            parent: None,
+                            depth: count % 3,
+                            group: None,
+                        };
+                        let slot = BoardRow::Task {
+                            index: 0,
+                            item: &item,
+                        }
+                        .height(board);
+                        // The board's edges and the scroll rail take the rest.
+                        let card = crate::screen::natural_height(
+                            crate::view::task_row(&item, false, tea),
+                            board - 48.0,
+                            &renderer,
+                        );
+                        let row = format!("{count} words, {extra:?}, {state} on {board}");
+                        assert!(slot >= card, "{row}: {card} is cut off at {slot}");
+                        if count == 2 && board >= 960.0 && extra != text {
+                            assert!(slot - card < 6.0, "{row}: {card} in a slot of {slot}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_narrower_board_gives_a_long_title_more_room() {
+        let title = "Warn the keeper an hour before the spare lamp runs out of hours";
+        let mut screen = crate::screen::Screen::over(&[title]);
+        screen.app.palette.enter_project("atlas");
+        let wide = screen.app.palette.task_heights().to_vec();
+        let narrow = iced::Size::new(400.0, 760.0);
+        let _ = screen
+            .app
+            .update(crate::app::Message::WindowResized(narrow));
+        assert!(screen.app.palette.task_heights()[0] > wide[0]);
     }
 
     /// The selected ticket is in the list and in the header under it. A list

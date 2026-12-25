@@ -100,7 +100,7 @@ pub enum Message {
     /// Drag the list/detail sash.
     Sash(icedtea::layout::SashEvent),
     /// Window height changed.
-    WindowResized(f32),
+    WindowResized(iced::Size),
     /// Discarded click (tab-bar close, unused).
     Noop,
     /// Run this catalog action from the command palette.
@@ -353,8 +353,8 @@ impl HudApp {
                 self.palette.apply_sash(event);
                 Task::none()
             }
-            Message::WindowResized(height) => {
-                self.palette.set_window_height(height);
+            Message::WindowResized(size) => {
+                self.palette.set_window_size(size.width, size.height);
                 Task::none()
             }
             Message::Noop => Task::none(),
@@ -657,7 +657,7 @@ fn subscription(_app: &HudApp) -> Subscription<Message> {
         time::every(Duration::from_millis(50)).map(|_| Message::Tick),
         icedtea::layout::listen_sash()
             .map(|drive| Message::Sash(drive.into_event(icedtea::layout::Axis::Vertical))),
-        iced::window::resize_events().map(|(_, size)| Message::WindowResized(size.height)),
+        iced::window::resize_events().map(|(_, size)| Message::WindowResized(size)),
     ])
 }
 
