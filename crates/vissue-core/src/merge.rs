@@ -821,7 +821,7 @@ fn merge_drawers(
             // Clash values live only in this drawer. Keep those of both sides,
             // in one drawer.
             (name, nth) if name == CONFLICT_DRAWER => {
-                let entries = union_conflicts(ours, theirs);
+                let entries = merge_clash_entries(base, ours, theirs);
                 (*nth == 1 && !entries.is_empty()).then(|| render_conflict_drawer(&entries))
             }
             _ if !both => one,
@@ -1250,10 +1250,17 @@ fn clash_entries(drawers: &[String]) -> Vec<Clash> {
         .collect()
 }
 
-/// Ours' and theirs' clash entries, each once, in a stable order.
-fn union_conflicts(ours: &[String], theirs: &[String]) -> Vec<Clash> {
-    let entries: BTreeSet<Clash> = [ours, theirs].into_iter().flat_map(clash_entries).collect();
-    entries.into_iter().collect()
+/// The clash entries of both sides, each once, in a stable order. An entry
+/// that the base has and a side does not was settled there and stays away.
+fn merge_clash_entries(base: &[String], ours: &[String], theirs: &[String]) -> Vec<Clash> {
+    let [o, a, b] = [base, ours, theirs].map(clash_entries);
+    let (one, both) = pick(&o, &a, &b);
+    if !both {
+        return one;
+    }
+    let settled = |entry| o.contains(entry) && !(a.contains(entry) && b.contains(entry));
+    let entries: BTreeSet<&Clash> = a.iter().chain(&b).filter(|entry| !settled(entry)).collect();
+    entries.into_iter().cloned().collect()
 }
 
 /// The votes drawer, merged by voter and then by revision.
@@ -1969,6 +1976,44 @@ mod tests {
                 assert_eq!(clashes, 0, "{text}");
                 assert_eq!(h.title, "Another title", "{text}");
                 assert_eq!(h.extra_drawers, with(second), "{text}");
+            });
+        }
+    }
+
+    /// Somebody settled a clash and took its note and its entry away. The
+    /// side that did not touch them does not bring them back.
+    #[test]
+    fn a_settled_clash_does_not_come_back() {
+        let entry = |field: &str| (field.to_string(), format!("theirs' {field}"));
+        let both = [entry("priority"), entry("title")];
+        let note = "Note: \"merge conflict: title changed on both sides\"";
+        let base = after(
+            &new_issue(),
+            &[&|h| {
+                log(h, note, "[2026-09-26 Sat 09:00]");
+                h.extra_drawers = vec![render_conflict_drawer(&both)];
+            }],
+        );
+        let noted = after(
+            &base,
+            &[&|h| log(h, "Note: \"seen\"", "[2026-09-27 Sun 09:00]")],
+        );
+        for left in [&both[..0], &both[..1]] {
+            let settled = after(
+                &base,
+                &[&|h| {
+                    h.logbook.clear();
+                    h.extra_drawers = match left {
+                        [] => Vec::new(),
+                        _ => vec![render_conflict_drawer(left)],
+                    };
+                }],
+            );
+            both_ways([&base, &settled, &noted], |h, clashes, text| {
+                assert_eq!(clashes, 0, "{text}");
+                assert_eq!(h.logbook.len(), 1, "{text}");
+                assert_eq!(on_record(h, "title"), None, "{text}");
+                assert_eq!(h.extra_drawers, settled.extra_drawers, "{text}");
             });
         }
     }
