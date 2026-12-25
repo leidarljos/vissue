@@ -1,11 +1,20 @@
 #!/usr/bin/env python3
-"""Stage robots.txt, llms.txt, llms-full.txt, and deterministic sitemap.xml into built HTML dir."""
+"""Stage robots.txt, llms.txt, llms-full.txt and sitemap.xml into the built HTML."""
 from __future__ import annotations
 
 import pathlib
-import shutil
+import re
 import sys
 import xml.etree.ElementTree as ET
+
+
+def full_text(src: pathlib.Path, index: str, base: str) -> str:
+    """The summary of `llms.txt` and every page it links, as one text."""
+    parts = [index.partition("\n## ")[0].strip()]
+    for page in re.findall(rf"\({re.escape(base)}([\w./-]+)\.html\)", index):
+        body = (src / f"{page}.rst").read_text(encoding="utf-8").strip()
+        parts.append(f"{base}{page}.html\n\n{body}")
+    return "\n\n".join(parts) + "\n"
 
 
 def main() -> int:
@@ -15,14 +24,15 @@ def main() -> int:
     src = pathlib.Path(sys.argv[1])
     out = pathlib.Path(sys.argv[2])
     base = sys.argv[3].rstrip("/") + "/"
-    for name in ("robots.txt", "llms.txt", "llms-full.txt"):
-        f = src / name
-        if f.is_file():
-            text = f.read_text(encoding="utf-8")
-            default_base = "https://leidarljos.github.io/vissue/"
-            if base != default_base and default_base in text:
-                text = text.replace(default_base, base)
-            (out / name).write_text(text, encoding="utf-8")
+    index = (src / "llms.txt").read_text(encoding="utf-8")
+    # The files name the site they are written for. A build for another
+    # address names that one.
+    written = re.search(r"^Documentation: (\S+)$", index, re.M).group(1)
+    index = index.replace(written, base)
+    robots = (src / "robots.txt").read_text(encoding="utf-8").replace(written, base)
+    (out / "robots.txt").write_text(robots, encoding="utf-8")
+    (out / "llms.txt").write_text(index, encoding="utf-8")
+    (out / "llms-full.txt").write_text(full_text(src, index, base), encoding="utf-8")
     urls = []
     for html_file in sorted(out.rglob("*.html")):
         rel = html_file.relative_to(out).as_posix()

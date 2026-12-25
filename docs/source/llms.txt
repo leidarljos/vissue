@@ -1,17 +1,22 @@
-# Org-Mode Issue Tracker (leidarljos)
+# vissue
 
-> Org-mode issue tracker with dependency graphs, votes, and consensus settlement.
+> What does this issue stand on, and who agrees? vissue is an issue tracker that is a directory of Org files, with a command line and a Model Context Protocol server over one library.
 
 Repository: https://github.com/leidarljos/vissue
 Documentation: https://leidarljos.github.io/vissue/
 
 ## Documentation
 
-- [Get started](https://leidarljos.github.io/vissue/getting-started.html)
+- [Getting started](https://leidarljos.github.io/vissue/getting-started.html)
 - [How-to](https://leidarljos.github.io/vissue/howto.html)
+- [Harness](https://leidarljos.github.io/vissue/harness.html)
 - [Reference](https://leidarljos.github.io/vissue/reference.html)
+- [Control](https://leidarljos.github.io/vissue/control.html)
 - [Explanation](https://leidarljos.github.io/vissue/explanation.html)
+- [Emacs](https://leidarljos.github.io/vissue/emacs.html)
+- [Org syntax](https://leidarljos.github.io/vissue/org-syntax.html)
+- [Org ecosystem](https://leidarljos.github.io/vissue/ecosystem.html)
 
 ## Optional
 
-- [Full technical overview](https://leidarljos.github.io/vissue/llms-full.txt)
+- [Every page above as one text](https://leidarljos.github.io/vissue/llms-full.txt)

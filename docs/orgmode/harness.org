@@ -53,8 +53,11 @@ server. Restart the session.
 If the seat is not installed, point the same list at =vissue-mcp=:
 
 #+begin_src console
-$ cargo install vissue-mcp
+$ cargo binstall vissue-mcp
 #+end_src
+
+The marketplace in [[https://github.com/leidarljos/ljos][leidarljos/ljos]] lists
+the same server as =vissue@leidarljos=. The program stays on =PATH=.
 
 That server speaks the verbs on the [[file:reference.org][Reference]], not the other habitats.
 
