@@ -475,7 +475,7 @@ fn merge_properties(
             // The side that changed it, as it wrote it.
             kept.cloned()
         } else if LIST_PROPERTIES.contains(&k.as_str()) {
-            merge_tokens(was, mine, other)
+            merge_tokens(k, was, mine, other)
         } else if k == crate::props::TARGETS
             && let Some(list) = same_target_list(mine, other)
         {
@@ -623,8 +623,8 @@ fn record_clashes(h: &mut IssueHeading, clashes: &[Clash]) {
     h.extra_drawers.push(render_conflict_drawer(&entries));
 }
 
-/// Properties that hold a space-separated set: two sides that each added
-/// to one commute, so they merge by token rather than clash.
+/// Properties that hold a set: two sides that each added to one commute, so
+/// they merge by token rather than clash.
 ///
 /// Land fields `TARGET`, `QUORUM`, and `LANDERS` stay off this list. A clash
 /// keeps ours in the property and theirs in the `:MERGE_CONFLICT:` drawer, and
@@ -639,15 +639,19 @@ const LIST_PROPERTIES: &[&str] = &[
 /// A set property merged by token: ours as written, less what either side
 /// removed, then what theirs added.
 fn merge_tokens(
+    key: &str,
     base: Option<&String>,
     ours: Option<&String>,
     theirs: Option<&String>,
 ) -> Option<String> {
-    // Same separators as `:FILES:` and `:BLOCKED_BY:` readers. A comma list
-    // and a space list are one set, so two writers can add tokens together.
+    // The separators of the readers. A comma list and a space list of files
+    // are one set, so two writers can add tokens together. A tag can hold a
+    // space, so a list of tags is cut at a comma or a colon.
+    let tags = key == crate::props::TAGS;
+    let separates = |c: char| c == ',' || if tags { c == ':' } else { c.is_whitespace() };
     let split = |v: Option<&String>| -> Vec<String> {
         v.map_or("", String::as_str)
-            .split(|c: char| c == ',' || c.is_whitespace())
+            .split(separates)
             .map(str::trim)
             .filter(|token| !token.is_empty())
             .map(str::to_string)
@@ -664,7 +668,7 @@ fn merge_tokens(
             out.push(t.clone());
         }
     }
-    (!out.is_empty()).then(|| out.join(" "))
+    (!out.is_empty()).then(|| out.join(if tags { "," } else { " " }))
 }
 
 /// Both sides' logbook lines, newest first, less a line one side removed.
@@ -2016,6 +2020,31 @@ mod tests {
                 assert_eq!(h.extra_drawers, settled.extra_drawers, "{text}");
             });
         }
+    }
+
+    /// A tag that Org cannot hold on the headline is in a list that its
+    /// readers cut at a comma or a colon, and such a tag can hold a space.
+    #[test]
+    fn tags_of_both_sides_read_back_as_tags() {
+        let tagged = |list: &str| {
+            after(
+                &new_issue(),
+                &[&|h| {
+                    let key = crate::props::TAGS.to_string();
+                    h.properties.insert(key, list.to_string());
+                }],
+            )
+        };
+        let base = tagged("needs-review,old-one");
+        let left = tagged("needs-review,old-one,area/io");
+        let right = tagged("needs-review, on hold: needs-docs");
+        both_ways([&base, &left, &right], |h, clashes, text| {
+            assert_eq!(clashes, 0, "{text}");
+            let mut tags = h.tags();
+            tags.sort();
+            let expected = ["area/io", "needs-docs", "needs-review", "on hold"];
+            assert_eq!(tags, expected, "{text}");
+        });
     }
 
     /// Only a list that both sides changed is written anew.
