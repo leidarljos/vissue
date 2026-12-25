@@ -361,6 +361,37 @@ fn n_records_a_note_against_the_selected_row() {
     assert!(palette.message().contains(&id), "{}", palette.message());
 }
 
+/// The keyboard sends a space as a key of its own, not as a character.
+#[test]
+fn a_space_from_the_keyboard_is_text_in_every_draft() {
+    let (_dir, mut palette) = open();
+    let id = palette.selected_id().expect("a row").to_string();
+
+    press(&mut palette, "n");
+    press(&mut palette, "held");
+    palette.handle_key(PaletteKey::Space);
+    press(&mut palette, "up");
+    assert_eq!(palette.note_draft(), Some("held up"));
+    palette.handle_key(PaletteKey::Enter);
+    let logbook = palette.backend().get(&id).expect("get").logbook;
+    assert!(
+        logbook.iter().any(|e| e.note.as_deref() == Some("held up")),
+        "{logbook:?}"
+    );
+
+    press(&mut palette, "a");
+    press(&mut palette, "desk");
+    palette.handle_key(PaletteKey::Space);
+    press(&mut palette, "lamp");
+    assert_eq!(palette.add_draft(), "desk lamp");
+    palette.handle_key(PaletteKey::Enter);
+    assert!(
+        titles(&palette).iter().any(|t| t == "desk lamp"),
+        "{:?}",
+        titles(&palette)
+    );
+}
+
 #[test]
 fn escape_abandons_a_note_without_writing_it() {
     let (_dir, mut palette) = open();

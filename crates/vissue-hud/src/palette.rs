@@ -1735,7 +1735,11 @@ impl Palette {
                 text.push(c);
                 self.note_draft = Some(text);
             }
-            PaletteKey::Up | PaletteKey::Down | PaletteKey::Space | PaletteKey::Tab => {
+            PaletteKey::Space => {
+                text.push(' ');
+                self.note_draft = Some(text);
+            }
+            PaletteKey::Up | PaletteKey::Down | PaletteKey::Tab => {
                 self.note_draft = Some(text);
             }
         }
@@ -1820,7 +1824,8 @@ impl Palette {
                 self.add_draft.pop();
             }
             PaletteKey::Char(c) => self.add_draft.push(c),
-            PaletteKey::Up | PaletteKey::Down | PaletteKey::Space | PaletteKey::Tab => {}
+            PaletteKey::Space => self.add_draft.push(' '),
+            PaletteKey::Up | PaletteKey::Down | PaletteKey::Tab => {}
         }
     }
 
@@ -1841,8 +1846,8 @@ impl Palette {
                 self.query.pop();
                 let _ = self.reload();
             }
-            PaletteKey::Space => self.query.push(' '),
             PaletteKey::Tab => self.set_filter(self.filter.next()),
+            PaletteKey::Space => self.handle_search_key(PaletteKey::Char(' ')),
             PaletteKey::Char(c) => {
                 self.query.push(c);
                 self.excerpt = None;
