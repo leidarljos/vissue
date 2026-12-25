@@ -1,0 +1,1 @@
+A merge ends a claim only for a release note that names it. A seat that gave its own claim back on one branch ended the claim another seat had taken on the other, which left the issue started with nobody on it.

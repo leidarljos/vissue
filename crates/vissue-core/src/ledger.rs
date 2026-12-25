@@ -2458,6 +2458,34 @@ Written by a program from before the split.
         );
     }
 
+    /// An older vissue took the issue over on the board before this one closed
+    /// it. The close settles the claim, so nothing is left for the next run.
+    #[test]
+    fn a_takeover_on_the_board_is_settled_by_a_close_in_the_ledger() {
+        let (_dir, layout) = layout_with_fixture();
+        let board = layout.project_issues_path("sample");
+        let edges = ":BLOCKED_BY: sample-aaaa\n";
+        let held = |who: &str, at: &str| {
+            FIXTURE.replace(
+                edges,
+                &format!("{edges}:CLAIMED_BY: {who}\n:CLAIMED_AT: {at}\n"),
+            )
+        };
+        fs::write(&board, held("axel", "[2026-10-05 Mon 09:00]")).unwrap();
+        migrate(&layout, false).unwrap();
+        ops::update(&layout, "sample-bbbb", Some("DONE"), None, None, None).unwrap();
+        fs::write(&board, held("brio", "[2026-10-05 Mon 10:00]")).unwrap();
+
+        migrate(&layout, false).unwrap();
+        let (heading, _, _) = crate::store::find_by_id(&layout, "sample-bbbb")
+            .unwrap()
+            .unwrap();
+        assert_eq!(heading.state, "DONE");
+        assert_eq!(heading.claimed_by(), None);
+        let again = migrate(&layout, false).unwrap();
+        assert!(again.contains("skipped"), "{again}");
+    }
+
     /// The board keeps an issue the ledger has moved to another project. A
     /// catch-up does not bring it back, and does not copy an issue that has a
     /// file in another project.

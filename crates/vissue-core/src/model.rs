@@ -93,6 +93,11 @@ pub struct LogEntry {
 /// Opening of the one logbook note the tracker writes for itself.
 pub const CLAIM_RELEASED_NOTE: &str = "claim released:";
 
+/// The note that ends the claim `who` held since `when`.
+pub(crate) fn claim_released_note(who: &str, when: &str) -> String {
+    format!("{CLAIM_RELEASED_NOTE} {who} held since {when}")
+}
+
 impl LogEntry {
     /// Whether this line is the tracker's own bookkeeping rather than something
     /// a worker said.
@@ -417,7 +422,7 @@ impl IssueHeading {
                 timestamp: LogEntry::now(),
                 from_state: None,
                 to_state: None,
-                note: Some(format!("{CLAIM_RELEASED_NOTE} {who} held since {when}")),
+                note: Some(claim_released_note(&who, &when)),
                 raw: None,
             },
         );

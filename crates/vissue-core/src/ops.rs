@@ -1476,11 +1476,11 @@ fn reweight_link(
 
 /// States that keep a claim: someone still holds the issue even when it is
 /// waiting on something else. Leaving for TODO, DONE, or CANCELLED gives it up.
-fn keeps_claim(state: &str) -> bool {
+pub(crate) fn keeps_claim(state: &str) -> bool {
     matches!(state, "STARTED" | "BLOCKED")
 }
 
-fn is_terminal(state: &str) -> bool {
+pub(crate) fn is_terminal(state: &str) -> bool {
     matches!(state, "DONE" | "CANCELLED")
 }
 

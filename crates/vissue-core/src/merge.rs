@@ -26,8 +26,8 @@ use std::path::PathBuf;
 use anyhow::anyhow;
 
 use crate::error::Result;
-use crate::model::{CLAIMED_AT, CLAIMED_BY, IssueHeading, LogEntry};
-use crate::ops::{VOTES_DRAWER, drawer_name_is, parse_ballot};
+use crate::model::{CLAIMED_AT, CLAIMED_BY, IssueHeading, LogEntry, claim_released_note};
+use crate::ops::{VOTES_DRAWER, drawer_name_is, is_terminal, keeps_claim, parse_ballot};
 use crate::props::CLOSED;
 use crate::store::IssueDoc;
 
@@ -230,8 +230,22 @@ type Claim = [Option<String>; 2];
 
 const CLAIM_KEYS: [&str; 2] = [CLAIMED_BY, CLAIMED_AT];
 
+const NO_CLAIM: Claim = [None, None];
+
 fn claim_of(h: &IssueHeading) -> Claim {
     CLAIM_KEYS.map(|key| h.properties.get(key).cloned())
+}
+
+/// Whether the logbook of `h` notes that `claim` was given up.
+fn gave_up(h: &IssueHeading, claim: &Claim) -> bool {
+    let [who, since] = claim.each_ref().map(|part| part.as_deref().unwrap_or(""));
+    let released = claim_released_note(who, since);
+    let mut notes = h.logbook.iter().filter_map(|e| e.note.as_deref());
+    notes.any(|note| note.trim() == released.trim())
+}
+
+fn closed_at(h: &IssueHeading) -> Option<String> {
+    h.properties.get(CLOSED).cloned()
 }
 
 fn log_lines<'a>(headings: impl IntoIterator<Item = &'a IssueHeading>) -> BTreeSet<String> {
@@ -262,16 +276,27 @@ fn common_state<'a>(o: &'a IssueHeading, a: &'a IssueHeading, b: &IssueHeading) 
 /// One side of the merge of a heading.
 struct Side<'a> {
     heading: &'a IssueHeading,
+    claim: Claim,
+    /// Whether this side took its claim since the base and the other side did
+    /// not see it given up.
+    claimed: bool,
     /// The lines of its logbook that neither the base nor the other side has.
     own: Vec<&'a LogEntry>,
 }
 
 impl<'a> Side<'a> {
     fn new(heading: &'a IssueHeading, base: &IssueHeading, other: &IssueHeading) -> Self {
+        let claim = claim_of(heading);
+        let new = ![NO_CLAIM, claim_of(base), claim_of(other)].contains(&claim);
+        // A seat can give an issue back and take it again within a minute, so
+        // a release that this side has too is of an earlier claim.
+        let released = gave_up(other, &claim) && !gave_up(heading, &claim);
         let known = log_lines([base, other]);
         let own = heading.logbook.iter();
         Self {
             heading,
+            claim,
+            claimed: new && !released,
             own: own.filter(|e| !known.contains(&e.render())).collect(),
         }
     }
@@ -279,33 +304,65 @@ impl<'a> Side<'a> {
     /// When this side moved the issue away from the state `common`: `None`
     /// where it did not, and an empty time where it logged none. A line that
     /// the base or the other side has does not date a state typed since.
-    fn moved_at(&self, common: &str) -> Option<&'a str> {
+    ///
+    /// A claim is a move too: taking over an issue that was started before
+    /// logs no change of state.
+    fn moved_at(&self, common: &str) -> Option<&str> {
         let state = self.heading.state.as_str();
-        if state == common {
+        if state == common && !(self.claimed && keeps_claim(state)) {
             return None;
         }
         let logged = last_move(self.own.iter().copied())
             .filter(|e| e.to_state.as_deref() == Some(state))
             .map(|e| e.timestamp.as_str());
-        Some(logged.unwrap_or_default())
+        let since = self.claim[1].as_deref();
+        let claimed = since.filter(|_| self.claimed && state == "STARTED");
+        Some(logged.max(claimed).unwrap_or_default())
+    }
+
+    /// Whether this side gave its claim back and left the issue to whoever
+    /// takes it next.
+    fn gave_back(&self) -> bool {
+        self.heading.state == "TODO"
+            && self.claim == NO_CLAIM
+            && self.own.iter().any(|e| e.is_bookkeeping())
+    }
+
+    fn is_closed(&self) -> bool {
+        is_terminal(&self.heading.state) || closed_at(self.heading).is_some()
     }
 }
 
-/// Which side moved the state later: `Equal` where the states agree, and
-/// `None` where nothing says which of two moves came first.
+/// Which side moved the state later, away from the state `common`. `Equal`
+/// where the two agree, and `None` where nothing says which move came first.
 ///
 /// A state change is logged with its time, so two sides that both moved the
 /// state are ordered. A move without a logged time has no place in that
-/// order.
-fn later_move(o: &IssueHeading, a: &IssueHeading, b: &IssueHeading) -> Option<Ordering> {
-    if a.state == b.state {
+/// order. Giving a claim back frees the issue from that claim alone, so a
+/// claim that the other side took stands with its state, whatever the times.
+fn later_move(common: &str, ours: &Side, theirs: &Side) -> Option<Ordering> {
+    if ours.heading.state == theirs.heading.state {
         return Some(Ordering::Equal);
     }
-    let common = common_state(o, a, b);
-    let (ours, theirs) = (Side::new(a, o, b), Side::new(b, o, a));
+    if theirs.gave_back() && ours.claimed {
+        return Some(Ordering::Greater);
+    }
+    if ours.gave_back() && theirs.claimed {
+        return Some(Ordering::Less);
+    }
     match (ours.moved_at(common), theirs.moved_at(common)) {
         (Some(x), Some(y)) if x == y || x.is_empty() || y.is_empty() => None,
         (x, y) => Some(x.cmp(&y)),
+    }
+}
+
+/// Both sides hold the issue.
+fn clash_claims(ours: &Claim, theirs: &Claim, clashes: &mut Vec<Clash>) {
+    for (i, key) in CLAIM_KEYS.iter().enumerate() {
+        if ours[i] != theirs[i] {
+            let value = theirs[i].clone().unwrap_or_default();
+            clashes.push((format!("property {key}"), value));
+        }
     }
 }
 
@@ -317,79 +374,57 @@ fn merge_standing(
     b: &IssueHeading,
     clashes: &mut Vec<Clash>,
 ) -> Standing {
-    let later = later_move(o, a, b);
-    let kept = if later == Some(Ordering::Less) { b } else { a };
+    let common = common_state(o, a, b);
+    let (ours, theirs) = (Side::new(a, o, b), Side::new(b, o, a));
+    let later = later_move(common, &ours, &theirs);
+    let (kept, left) = match later {
+        Some(Ordering::Less) => (&theirs, &ours),
+        _ => (&ours, &theirs),
+    };
     if later.is_none() {
         clashes.push(("state".to_string(), b.state.clone()));
     }
 
-    let stamp = |h: &IssueHeading| h.properties.get(CLOSED).cloned();
-    let (one, both) = pick(&stamp(o), &stamp(a), &stamp(b));
-    let closed = if later.is_some() && a.state != b.state {
+    let apart = a.state != b.state;
+    let (one, both) = pick(&closed_at(o), &closed_at(a), &closed_at(b));
+    let closed = if later.is_some() && apart {
         // Org stamps `CLOSED` with the state, so it comes from the side
         // whose state stands.
-        stamp(kept)
+        closed_at(kept.heading)
     } else if !both {
         one
     } else if later.is_some() {
         // Closed on both sides: the later stamp.
-        stamp(a).max(stamp(b))
+        closed_at(a).max(closed_at(b))
     } else {
-        clashes.push((format!("property {CLOSED}"), stamp(b).unwrap_or_default()));
+        clashes.push((
+            format!("property {CLOSED}"),
+            closed_at(b).unwrap_or_default(),
+        ));
         one
     };
 
-    let claim = merge_claim(o, a, b, closed.as_ref(), clashes);
+    // A claim stands where it was taken since the base, unless the other side
+    // closed the issue later. The side whose state stands over a move of the
+    // other keeps the claim it has, an older one too.
+    let over = apart && left.moved_at(common).is_some();
+    let kept_holds = kept.claimed || (over && kept.claim != NO_CLAIM);
+    let left_holds = left.claimed && !(apart && kept.is_closed());
+    let claim = match (kept_holds, left_holds) {
+        _ if ours.claim == theirs.claim => ours.claim.clone(),
+        (true, true) => {
+            clash_claims(&ours.claim, &theirs.claim, clashes);
+            ours.claim.clone()
+        }
+        (true, false) => kept.claim.clone(),
+        (false, true) => left.claim.clone(),
+        (false, false) => NO_CLAIM,
+    };
     Standing {
-        state: kept.state.clone(),
+        state: kept.heading.state.clone(),
         closed,
         claim,
     }
-}
-
-/// Who holds the issue after both sides, where `closed` is the closing stamp
-/// that stands.
-///
-/// A claim one side released stays released when the release note is later
-/// than the claim the other side still carries. No claim outlives the close
-/// that stands.
-fn merge_claim(
-    o: &IssueHeading,
-    a: &IssueHeading,
-    b: &IssueHeading,
-    closed: Option<&String>,
-    clashes: &mut Vec<Clash>,
-) -> Claim {
-    let (was, mine, other) = (claim_of(o), claim_of(a), claim_of(b));
-    let mut claim: Claim = [None, None];
-    for (i, key) in CLAIM_KEYS.iter().enumerate() {
-        let (kept, clash) = pick(&was[i], &mine[i], &other[i]);
-        if clash {
-            clashes.push((
-                format!("property {key}"),
-                other[i].clone().unwrap_or_default(),
-            ));
-        }
-        claim[i] = kept;
-    }
-    let released_after = |x: &IssueHeading, claimed_at: &str| {
-        x.logbook
-            .iter()
-            .any(|e| e.is_bookkeeping() && e.timestamp.as_str() >= claimed_at)
-    };
-    if mine[0].is_some() != other[0].is_some() {
-        let (held, releaser) = if mine[0].is_some() {
-            (&mine, b)
-        } else {
-            (&other, a)
-        };
-        if let Some(at) = &held[1]
-            && (released_after(releaser, at) || closed.is_some_and(|stamp| stamp >= at))
-        {
-            return [None, None];
-        }
-    }
-    claim
 }
 
 /// The properties of both sides, one key at a time, less those that
@@ -1548,6 +1583,186 @@ mod tests {
                 assert_eq!(h.claimed_by(), holder, "{}", m.text);
             }
         }
+    }
+
+    /// Put `line` on top of the logbook of `h`, as the tracker does at `at`.
+    fn log(h: &mut IssueHeading, line: &str, at: &str) {
+        let entry = crate::model::parse_log_line(&format!("- {line} {at}"));
+        h.logbook.insert(0, entry);
+    }
+
+    /// Give up the claim on `h` at `at`.
+    fn release(h: &mut IssueHeading, at: &str) {
+        if let Some(who) = h.properties.remove(CLAIMED_BY) {
+            let since = h.properties.remove(CLAIMED_AT).unwrap_or_default();
+            let note = format!("Note: \"claim released: {who} held since {since}\"");
+            log(h, &note, at);
+        }
+    }
+
+    /// Set the state of `h` at `at`. A done state gets its stamp, and only a
+    /// state somebody works in keeps the claim.
+    fn set_state(h: &mut IssueHeading, state: &str, at: &str) {
+        if h.state != state {
+            log(h, &format!("State \"{state}\" from \"{}\"", h.state), at);
+            h.state = state.to_string();
+        }
+        h.properties.remove(CLOSED);
+        if matches!(state, "DONE" | "CANCELLED") {
+            h.properties.insert(CLOSED.to_string(), at.to_string());
+        }
+        if !matches!(state, "STARTED" | "BLOCKED") {
+            release(h, at);
+        }
+    }
+
+    /// Take `h` for `who` at `at`, over from somebody else where one holds it.
+    fn claim(h: &mut IssueHeading, who: &str, at: &str) {
+        release(h, at);
+        h.properties.insert(CLAIMED_BY.to_string(), who.to_string());
+        h.properties.insert(CLAIMED_AT.to_string(), at.to_string());
+        set_state(h, "STARTED", at);
+    }
+
+    /// The issue `acme-1a2b`, open and new.
+    fn new_issue() -> IssueHeading {
+        heading(&file(&[issue("acme-1a2b", "TODO", &[], "")]), "acme-1a2b")
+    }
+
+    /// `h` after `changes`, one after the other.
+    fn after(h: &IssueHeading, changes: &[&dyn Fn(&mut IssueHeading)]) -> IssueHeading {
+        let mut h = h.clone();
+        for change in changes {
+            change(&mut h);
+        }
+        h
+    }
+
+    fn board_of(h: &IssueHeading) -> String {
+        format!("{HEAD}{}", h.render())
+    }
+
+    /// Merge `left` and `right` with either one as ours and pass each result
+    /// and its number of clashes to `check`.
+    fn both_ways(
+        [base, left, right]: [&IssueHeading; 3],
+        check: impl Fn(&IssueHeading, usize, &str),
+    ) {
+        for (ours, theirs) in [(left, right), (right, left)] {
+            let [o, a, b] = [base, ours, theirs].map(board_of);
+            let m = merge_tracker("acme", &o, &a, &b).unwrap();
+            check(&heading(&m.text, "acme-1a2b"), m.conflicts, &m.text);
+        }
+    }
+
+    /// One seat gives its claim back and another holds the issue on the
+    /// other side, with a claim of its own or one it took over.
+    #[test]
+    fn a_release_ends_only_the_claim_it_names() {
+        let open = new_issue();
+        let axels = after(&open, &[&|h| claim(h, "axel", "[2026-09-27 Sun 09:00]")]);
+        let gave_back = after(
+            &axels,
+            &[&|h| set_state(h, "TODO", "[2026-09-27 Sun 11:00]")],
+        );
+        let brio = |h: &mut IssueHeading| claim(h, "brio", "[2026-09-27 Sun 10:00]");
+        for base in [&open, &axels] {
+            let held = after(base, &[&brio]);
+            both_ways([base, &gave_back, &held], |h, clashes, text| {
+                assert_eq!(clashes, 0, "{text}");
+                assert_eq!(h.state, "STARTED", "{text}");
+                assert_eq!(h.claimed_by(), Some("brio"), "{text}");
+                assert_eq!(h.claimed_at(), Some("[2026-09-27 Sun 10:00]"), "{text}");
+            });
+        }
+    }
+
+    /// A seat gives an issue back and takes it again within the minute. The
+    /// other side saw the release and not the new claim.
+    #[test]
+    fn a_claim_taken_again_within_the_minute_stands() {
+        let at = "[2026-09-27 Sun 09:00]";
+        let released = after(
+            &new_issue(),
+            &[&|h| claim(h, "axel", at), &|h| set_state(h, "TODO", at)],
+        );
+        let again = after(&released, &[&|h| claim(h, "axel", at)]);
+        let noted = after(
+            &released,
+            &[&|h| log(h, "Note: \"seen\"", "[2026-09-27 Sun 09:30]")],
+        );
+        both_ways([&released, &again, &noted], |h, clashes, text| {
+            assert_eq!(clashes, 0, "{text}");
+            assert_eq!(h.state, "STARTED", "{text}");
+            assert_eq!(h.claimed_by(), Some("axel"), "{text}");
+        });
+    }
+
+    /// One seat takes a started issue over and the other side closes it. The
+    /// later of the two stands and there is no clash over the claim.
+    #[test]
+    fn a_takeover_and_a_close_are_ordered_by_their_times() {
+        let (early, late) = ("[2026-09-27 Sun 10:00]", "[2026-09-27 Sun 11:00]");
+        let base = after(
+            &new_issue(),
+            &[&|h| claim(h, "axel", "[2026-09-27 Sun 09:00]")],
+        );
+        for (taken, closed, state, holder) in [
+            (early, late, "DONE", None),
+            (late, early, "STARTED", Some("brio")),
+        ] {
+            let takeover = after(&base, &[&|h| claim(h, "brio", taken)]);
+            let close = after(&base, &[&|h| set_state(h, "DONE", closed)]);
+            both_ways([&base, &takeover, &close], |h, clashes, text| {
+                assert_eq!(clashes, 0, "{text}");
+                assert_eq!(h.state, state, "{text}");
+                assert_eq!(h.claimed_by(), holder, "{text}");
+                assert_eq!(h.claimed_at().is_some(), holder.is_some(), "{text}");
+                let stamp = h.properties.get(CLOSED).map(String::as_str);
+                assert_eq!(stamp, holder.is_none().then_some(closed), "{text}");
+            });
+        }
+    }
+
+    /// The holder went on after somebody closed the issue elsewhere. The
+    /// later state stands and so does the claim it was set under.
+    #[test]
+    fn a_state_that_stands_over_a_close_keeps_its_claim() {
+        let base = after(
+            &new_issue(),
+            &[&|h| claim(h, "axel", "[2026-09-27 Sun 09:00]")],
+        );
+        let closed = after(
+            &base,
+            &[&|h| set_state(h, "DONE", "[2026-09-27 Sun 10:00]")],
+        );
+        let waits = after(
+            &base,
+            &[&|h| {
+                set_state(h, "BLOCKED", "[2026-09-27 Sun 11:00]");
+            }],
+        );
+        both_ways([&base, &closed, &waits], |h, clashes, text| {
+            assert_eq!(clashes, 0, "{text}");
+            assert_eq!(h.state, "BLOCKED", "{text}");
+            assert_eq!(h.claimed_by(), Some("axel"), "{text}");
+            assert!(!h.properties.contains_key(CLOSED), "{text}");
+        });
+    }
+
+    /// Two seats that each took the issue both think they hold it.
+    #[test]
+    fn two_claims_on_one_issue_are_a_clash() {
+        let base = new_issue();
+        let axels = after(&base, &[&|h| claim(h, "axel", "[2026-09-27 Sun 09:00]")]);
+        let brios = after(&base, &[&|h| claim(h, "brio", "[2026-09-27 Sun 10:00]")]);
+        both_ways([&base, &axels, &brios], |h, clashes, text| {
+            assert_eq!(clashes, 2, "who and since when: {text}");
+            assert_eq!(h.state, "STARTED", "{text}");
+            for part in ["axel", "brio", "09:00]", "10:00]"] {
+                assert!(text.contains(part), "{part} is lost: {text}");
+            }
+        });
     }
 
     /// Only a list that both sides changed is written anew.
