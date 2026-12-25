@@ -93,22 +93,28 @@ fn header(palette: &Palette, tea: Tokens) -> Element<'_, Message> {
         vissue_tui::attach::ServeStatus::Mismatch => ("mismatch", Variant::Warning),
         vissue_tui::attach::ServeStatus::Offline => ("offline", Variant::Quiet),
     };
-    row![
-        widget::label(
-            "vissue",
-            widget::LabelFace::Body,
-            tea,
-            A11y::new("vissue", Role::Header),
-        ),
-        widget::badge(
-            live,
-            None,
-            tea,
-            live_var,
-            widget::BadgeSize::Small,
-            A11y::new("serve", Role::Status),
-        ),
-    ]
+    let mut line = row![widget::label(
+        "vissue",
+        widget::LabelFace::Body,
+        tea,
+        A11y::new("vissue", Role::Header),
+    )];
+    if let Some(project) = palette.project() {
+        line = line.push(
+            text(project)
+                .size(tea.body())
+                .font(icedtea::typo::UI_BOLD)
+                .color(tea.text),
+        );
+    }
+    line.push(widget::badge(
+        live,
+        None,
+        tea,
+        live_var,
+        widget::BadgeSize::Small,
+        A11y::new("serve", Role::Status),
+    ))
     .spacing(8)
     .align_y(Alignment::Center)
     .into()
@@ -1373,6 +1379,24 @@ mod tests {
         let mark = between(src, "fn project_mark", "fn badge_priority");
         assert!(mark.contains("Variant::Chip"));
         assert!(!mark.contains("Variant::Danger"));
+    }
+
+    #[test]
+    fn the_header_names_the_open_project() {
+        let header = |mut screen: crate::screen::Screen| -> Vec<String> {
+            let texts = screen.texts();
+            let line = texts[0].1.center_y();
+            texts
+                .into_iter()
+                .filter(|(_, place)| (place.y..place.y + place.height).contains(&line))
+                .map(|(text, _)| text)
+                .collect()
+        };
+        assert_eq!(header(crate::screen::Screen::new()), ["vissue", "offline"]);
+        assert_eq!(
+            header(crate::screen::Screen::in_the_project()),
+            ["vissue", "atlas", "offline"]
+        );
     }
 
     #[test]
