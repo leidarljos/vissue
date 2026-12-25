@@ -984,38 +984,39 @@ impl Palette {
 
     fn refresh_task_list(&mut self) {
         let rows = self.board_rows();
-        let heights: Vec<f32> = rows.iter().map(|row| row.height(self.window_w)).collect();
-        let cover = rows.iter().position(|row| match row {
-            BoardRow::Task { index, .. } => *index == self.selected,
-            BoardRow::Header { .. } => false,
-        });
+        self.task_heights = rows.iter().map(|row| row.height(self.window_w)).collect();
         let names = format!("{:?} {:?} {}", self.project, self.filter, self.query);
+        if names != self.task_rows {
+            // How far down the list was says nothing about other rows.
+            self.task_window.scroll = 0.0;
+            self.task_rows = names;
+        }
+        self.scroll_to_selected();
+    }
+
+    /// Move the window of the task board as far as the selected row needs.
+    fn scroll_to_selected(&mut self) {
+        let heights = &self.task_heights;
         let viewport = self.task_window.viewport.max(1.0);
-        // How far down the list was says nothing about other rows.
-        let mut scroll = if names == self.task_rows {
-            self.task_window.scroll
-        } else {
-            0.0
-        };
-        self.task_rows = names;
-        if let Some(i) = cover {
-            let top: f32 = heights.iter().take(i).sum();
-            let h = heights.get(i).copied().unwrap_or(0.0);
-            if top < scroll {
-                scroll = top;
-            } else if top + h > scroll + viewport {
-                scroll = (top + h - viewport).max(0.0);
-            }
+        let mut scroll = self.task_window.scroll;
+        let selected = self
+            .board_rows()
+            .iter()
+            .position(|row| matches!(row, BoardRow::Task { index, .. } if *index == self.selected));
+        if let Some(row) = selected
+            && let Some(height) = heights.get(row)
+        {
+            let top = heights[..row].iter().sum();
+            scroll = icedtea::collection::scroll_to_show(scroll, viewport, top, *height);
         }
         self.task_window = icedtea::collection::window_after_scroll_var(
             self.task_window,
             scroll,
             viewport,
-            &heights,
+            heights,
             2,
             None,
         );
-        self.task_heights = heights;
     }
 
     /// List/detail split the board paints.
@@ -2758,7 +2759,7 @@ impl Palette {
             self.selected = next;
             self.preview_offset = 0.0;
             self.follow_selection();
-            self.refresh_task_list();
+            self.scroll_to_selected();
         }
     }
 
@@ -2887,14 +2888,12 @@ impl BoardRow<'_> {
     const FRAME_W: f32 = 108.0;
     /// Padding of a mark, and the space to the next one.
     const MARK_W: f32 = 14.0;
-    /// Average width of a character as a share of its size, in a wide face.
+    /// Average width of a character of a mark as a share of its size, in a wide
+    /// face.
     const ADVANCE: f32 = 0.62;
-    /// Height of a line as a share of the size of its text.
-    const LINE: f32 = 1.3;
 
     /// Height of the row on a board this wide, with the space under it. The list
-    /// cuts a row off there, so every line of a wrapped text counts. The width
-    /// of a text is an estimate that errs towards a row one line too high.
+    /// cuts a row off there, so every line of a wrapped text counts.
     pub(crate) fn height(self, board: f32) -> f32 {
         let Self::Task { item, .. } = self else {
             return Self::HEADER_H;
@@ -2917,42 +2916,14 @@ impl BoardRow<'_> {
             .sum();
         let indent = item.depth as f32 * tea.density.gap() * 4.0;
         let room = board - Self::FRAME_W - indent - marks;
-        let lines = |text: &str, size: f32| {
-            let fit = (room / (size * Self::ADVANCE)).max(1.0) as usize;
-            wrapped_lines(text, fit) as f32 * size * Self::LINE
-        };
-
-        let mut text = lines(&item.title, tea.body());
+        let mut text = crate::view::text_height(&item.title, tea.body(), room);
         let notes = item.notes();
         if !notes.is_empty() {
-            text += 2.0 + lines(&notes, tea.meta());
+            text += 2.0 + crate::view::text_height(&notes, tea.meta(), room);
         }
-        let mark = tea.meta() * Self::LINE + 4.0;
+        let mark = tea.meta() * crate::view::LINE + 4.0;
         text.max(mark) + 2.0 * 8.0 + Self::GAP
     }
-}
-
-/// Lines that `text` takes where `fit` characters go on one.
-fn wrapped_lines(text: &str, fit: usize) -> usize {
-    let (mut lines, mut used) = (1, 0);
-    for word in text.split_whitespace() {
-        // From Hangul on a character is about as wide as two Latin ones.
-        let word: usize = word
-            .chars()
-            .map(|c| if c < '\u{1100}' { 1 } else { 2 })
-            .sum();
-        if used > 0 && used + 1 + word > fit {
-            lines += 1;
-            used = 0;
-        }
-        used += word + usize::from(used > 0);
-        // Text without spaces goes on in the next line.
-        while used > fit {
-            lines += 1;
-            used -= fit;
-        }
-    }
-    lines
 }
 
 /// One project group in the current filter.

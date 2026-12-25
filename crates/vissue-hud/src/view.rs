@@ -2,6 +2,8 @@
 
 use std::sync::LazyLock;
 
+use iced::advanced::graphics::text::Paragraph;
+use iced::advanced::text::Paragraph as _;
 use iced::widget::{Id, Space, button, column, container, mouse_area, row, text};
 use iced::{Alignment, Element, Fill, Length};
 use icedtea::a11y::{A11y, Role};
@@ -562,6 +564,36 @@ fn task_row(item: &HudItem, selected: bool, tea: Tokens) -> Element<'_, Message>
         .width(Fill)
         .style(move |_| icedtea::style::card(tea, selected))
         .into()
+}
+
+/// Height of a line as a share of the size of its text.
+pub(crate) const LINE: f32 = 1.3;
+
+/// Height that a text of the list takes in a column this wide. The face is the one
+/// that the machine has, so the wrapped text is measured and not guessed.
+pub(crate) fn text_height(words: &str, size: f32, width: f32) -> f32 {
+    // Measuring takes longer than counting. A text that fits in letters wider
+    // than those of any face takes one line.
+    let widest: f32 = words
+        .chars()
+        .map(|c| if c.is_ascii() { 0.8 } else { 1.0 })
+        .sum();
+    if widest * size <= width {
+        return size * LINE;
+    }
+    Paragraph::with_text(iced::advanced::Text {
+        content: words,
+        bounds: iced::Size::new(width.max(1.0), f32::INFINITY),
+        size: size.into(),
+        line_height: text::LineHeight::Relative(LINE),
+        font: icedtea::typo::UI,
+        align_x: text::Alignment::Default,
+        align_y: iced::alignment::Vertical::Top,
+        shaping: text::Shaping::default(),
+        wrapping: text::Wrapping::Word,
+    })
+    .min_bounds()
+    .height
 }
 
 /// Extra "blocked" chip only when the state keyword is not already BLOCKED
@@ -1492,6 +1524,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The title has 90 letters and takes one line, in a wide face too.
+    #[test]
+    fn a_long_title_on_one_line_has_no_empty_line_under_it() {
+        let title = "Warn the keeper an hour before the spare lamp runs out and \
+                     name the shelf of the next lamp";
+        let mut screen = crate::screen::Screen::over(&[title, "Parse it"]);
+        screen.app.palette.enter_project("atlas");
+        let heights = screen.app.palette.task_heights();
+        assert_eq!(heights[0], heights[1]);
+        let mut texts = screen.texts();
+        texts.retain(|(text, _)| text == title);
+        assert!(texts[0].1.height < 20.0, "it takes two lines: {texts:?}");
     }
 
     #[test]

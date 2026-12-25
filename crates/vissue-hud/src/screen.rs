@@ -9,7 +9,7 @@ use iced::event::{self, Event};
 use iced::keyboard::{self, Key, key::Named};
 use iced::mouse::{self, Cursor};
 use iced::widget::Id;
-use iced::{Font, Pixels, Point, Rectangle, Size, Vector};
+use iced::{Pixels, Point, Rectangle, Size, Vector};
 use vissue_core::config::{DEFAULT_PREFIX, Layout};
 use vissue_core::ops::{self, CreateOpts};
 
@@ -41,7 +41,7 @@ pub(crate) fn renderer() -> iced::Renderer {
         .build()
         .expect("runtime")
         .block_on(iced::Renderer::new(
-            Font::DEFAULT,
+            icedtea::typo::UI,
             Pixels(14.0),
             Some("tiny-skia"),
         ))
