@@ -1,7 +1,7 @@
 # Contributing
 
 Contributions should preserve the plain-text issue corpus as the source of
-truth and keep the CLI, MCP server, and library behavior aligned.
+truth and keep the CLI, the `vissue-mcp` server, and library behavior aligned.
 
 ## Development checks
 
@@ -16,14 +16,14 @@ bash tests/release_surface.sh
 bash tests/org_interop.sh ./target/release/vissue   # needs emacs
 ```
 
-The published `rust-version` is 1.89, and the MSRV job runs
-`cargo +1.89.0 check`. Clippy, fmt, and rustdoc CI use 1.97.1.
-`rust-toolchain.toml` pins that for local rustup. The dtolnay rust-toolchain
-action at our SHA defaults to floating stable and ignores the file, so
-every non-MSRV job names `toolchain: 1.97.1` explicitly. The MSRV job
-must use `cargo +1.89.0`; a bare `cargo` would follow the file and
-compile 1.97.1. Bump the file and those inputs together when taking a
-new clippy. `rust-version` moves when a dependency or language feature
+The published `rust-version` is 1.89, and the job for that oldest version runs
+`cargo +1.89.0 check`. The `clippy`, `fmt`, and `rustdoc` jobs use 1.97.1.
+`rust-toolchain.toml` pins that for a local `rustup`. The action
+`dtolnay/rust-toolchain` at our SHA defaults to floating stable and ignores
+the file, so every other job names `toolchain: 1.97.1` explicitly. The job for
+the oldest version must use `cargo +1.89.0`; a bare `cargo` would follow the
+file and compile 1.97.1. Bump the file and those inputs together when taking a
+new `clippy`. `rust-version` moves when a dependency or language feature
 requires it, as a minor bump; this is not a latest-stable-only project.
 
 Before changing file rewrites, add a fixture that includes properties, body
@@ -32,7 +32,7 @@ operation's ownership remains unchanged.
 
 ## Documentation
 
-The site sources are Org under `docs/orgmode/`, exported to RST and rendered
+The site sources are Org under `docs/orgmode/`, exported to `.rst` and rendered
 with Sphinx. Edit the Org, never `docs/source/*.rst`, which is generated.
 
 ```console
@@ -57,24 +57,24 @@ version, so it moves on every bump.
 Keep commits focused and use a Conventional Commit subject.
 
 A user-visible change adds a news fragment under `docs/newsfragments/`
-rather than editing `CHANGELOG.md`, which towncrier assembles at release
+rather than editing `CHANGELOG.md`, which `towncrier` assembles at release
 time. Name the file `<issue>.<type>.md` when an issue exists
 (`42.fixed.md`) and `+<slug>.<type>.md` when it does not
 (`+short-slug.fixed.md`). A leading `+` means there is no issue, so
-towncrier does not link it. `<type>` is one of `security`, `removed`,
+`towncrier` does not link it. `<type>` is one of `security`, `removed`,
 `deprecated`, `added`, `changed`, `fixed`, `dev`: the sections in
-`towncrier.toml`, in Keep a Changelog order.
+`towncrier.toml`, in the order they have there.
 
 One fragment per user-visible change. Write it for someone using the
 tool: what changed for them, and what they have to do about it. A
 fragment is required when a change touches the command output, the
-on-disk shape, the export schema, the MCP tools, or the configuration.
+on-disk shape, the export schema, the `vissue-mcp` tools, or the configuration.
 It is not required for documentation, CI, or formatting. A change that
 breaks an existing tracker or an existing reader says so in the
 fragment.
 
 CI builds the draft with the version `python3 scripts/versions.py
---print` reads from `Cargo.toml`. Towncrier skips a fragment name it
+--print` reads from `Cargo.toml`. `towncrier` skips a fragment name it
 cannot parse unless `ignore` is set, so the job builds from a copy of
 `towncrier.toml` with `ignore = []` and fails on `Invalid news fragment
 name`. `README.md` is skipped either way, and the committed config is
@@ -96,8 +96,8 @@ publicly.
 
 An `issues.org` is an ordinary Org file. Emacs and other Org tools may
 read and write it; that is the interop the tests pin. Agents must not:
-never `Write` or `StrReplace` an `issues.org`. `vissue` and the MCP
-server are the writers, and every mutation already takes the file lock.
+never `Write` or `StrReplace` an `issues.org`. `vissue` and
+`vissue-mcp` are the writers, and every mutation already takes the file lock.
 A raw agent edit is a second writer. `scripts/pre-commit-issues-org.sh`
 flags a staged `issues.org` unless `VISSUE_ALLOW_ORG_EDIT=1`.
 Two checks hold the Org promise, and a change to the command output or the
