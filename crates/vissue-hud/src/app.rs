@@ -57,24 +57,18 @@ pub enum Message {
     SelectId(String),
     /// Toggle DONE on this issue id.
     ToggleDone(String),
-    /// Replace the search query.
+    /// Replace the search query with what was typed.
     QueryChanged(String),
+    /// Empty the search and leave it.
+    QueryCleared,
     /// Replace the add-task draft.
     AddChanged(String),
-    /// Submit the add-task draft.
-    AddSubmit,
     /// Replace the logbook note draft.
     NoteChanged(String),
     /// The deed accession field changed.
     DeedChanged(String),
-    /// Submit the logbook note draft.
-    NoteSubmit,
-    /// Cite the deed accession in the field.
-    DeedSubmit,
     /// Focus the add-task field.
     FocusAdd,
-    /// Return typing to the row list.
-    FocusList,
     /// Open this detail tab.
     DetailTab(DetailTab),
     /// Collapse or expand this project group.
@@ -263,39 +257,33 @@ impl HudApp {
                 Task::none()
             }
             Message::QueryChanged(q) => {
-                self.palette.type_query(q);
+                // Emptied by hand, the field keeps typing: the next letter is
+                // the start of another search and not a key of the board.
+                if q.is_empty() {
+                    self.palette.set_query(q);
+                } else {
+                    self.palette.type_query(q);
+                }
+                Task::none()
+            }
+            Message::QueryCleared => {
+                self.palette.type_query("");
                 Task::none()
             }
             Message::AddChanged(text) => {
                 self.palette.set_add_draft(text);
                 Task::none()
             }
-            Message::AddSubmit => {
-                self.palette.submit_add();
-                Task::none()
-            }
             Message::NoteChanged(text) => {
                 self.palette.set_note_draft(text);
-                Task::none()
-            }
-            Message::NoteSubmit => {
-                self.palette.submit_note();
                 Task::none()
             }
             Message::DeedChanged(text) => {
                 self.palette.set_deed_draft(text);
                 Task::none()
             }
-            Message::DeedSubmit => {
-                self.palette.submit_deed();
-                Task::none()
-            }
             Message::FocusAdd => {
                 self.palette.focus_add();
-                Task::none()
-            }
-            Message::FocusList => {
-                self.palette.focus_list();
                 Task::none()
             }
             Message::DetailTab(tab) => {
@@ -406,6 +394,11 @@ impl HudApp {
                     tasks.push(self.pop_out());
                 }
                 tasks.push(self.sync_preview_scroll(offset_before));
+                // Escape takes the caret out of a field, also when it only
+                // emptied the search.
+                if self.palette.typing_in().is_some() {
+                    tasks.push(iced::widget::operation::focus(crate::view::typing_id()));
+                }
                 Task::batch(tasks)
             }
         }
@@ -753,6 +746,207 @@ mod tests {
             text: Some(typed.into()),
             repeat: false,
         }
+    }
+
+    /// The board on a screen without a window: the view is laid out, its
+    /// widgets get each event first, and the messages go back into the app.
+    struct Screen {
+        _dir: tempfile::TempDir,
+        app: HudApp,
+        renderer: iced::Renderer,
+        tree: iced::advanced::widget::Tree,
+    }
+
+    impl Screen {
+        /// On the project list, with one ticket in the only project.
+        fn new() -> Self {
+            use iced::advanced::renderer::Headless;
+
+            let dir = tempfile::tempdir().expect("tempdir");
+            let layout = Layout::new(dir.path(), DEFAULT_PREFIX);
+            std::fs::create_dir_all(layout.projects_dir()).expect("projects dir");
+            vissue_core::ops::create(
+                &layout,
+                "atlas",
+                "Parse the header",
+                vissue_core::ops::CreateOpts::default(),
+            )
+            .expect("create");
+            let mut palette = Palette::open_core(layout, "screen".into()).expect("open");
+            palette.show();
+            let renderer = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("runtime")
+                .block_on(iced::Renderer::new(
+                    Font::DEFAULT,
+                    Pixels(14.0),
+                    Some("tiny-skia"),
+                ))
+                .expect("the software renderer");
+            Self {
+                _dir: dir,
+                app: HudApp::from_palette(palette),
+                renderer,
+                tree: iced::advanced::widget::Tree::empty(),
+            }
+        }
+
+        /// The same, with the project open.
+        fn in_the_project() -> Self {
+            let mut screen = Self::new();
+            screen.app.palette.enter_project("atlas");
+            screen
+        }
+
+        /// Press one key. The status says whether a widget took it.
+        fn send(&mut self, press: keyboard::Event) -> event::Status {
+            use iced::advanced::{Layout as Place, Shell, clipboard, layout::Limits};
+
+            let size = iced::Size::new(HUD_W, HUD_H);
+            let mut messages = Vec::new();
+            let status = {
+                let mut board = crate::view::view(&self.app.palette);
+                self.tree.diff(board.as_widget());
+                let node = board.as_widget_mut().layout(
+                    &mut self.tree,
+                    &self.renderer,
+                    &Limits::new(iced::Size::ZERO, size),
+                );
+                let mut shell = Shell::new(&mut messages);
+                board.as_widget_mut().update(
+                    &mut self.tree,
+                    &Event::Keyboard(press.clone()),
+                    Place::new(&node),
+                    iced::mouse::Cursor::Unavailable,
+                    &self.renderer,
+                    &mut clipboard::Null,
+                    &mut shell,
+                    &iced::Rectangle::with_size(size),
+                );
+                shell.event_status()
+            };
+            messages.extend(pressed(press, status));
+            for message in messages {
+                let _ = self.app.update(message);
+            }
+            status
+        }
+
+        fn key(&mut self, typed: &str) -> event::Status {
+            self.send(press(typed, typed, keyboard::Modifiers::empty()))
+        }
+
+        fn named(&mut self, key: Named) -> event::Status {
+            let keyboard::Event::KeyPressed {
+                physical_key,
+                location,
+                modifiers,
+                repeat,
+                ..
+            } = press("", "", keyboard::Modifiers::empty())
+            else {
+                unreachable!("press makes a key press");
+            };
+            self.send(keyboard::Event::KeyPressed {
+                key: Key::Named(key),
+                modified_key: Key::Named(key),
+                physical_key,
+                location,
+                modifiers,
+                text: None,
+                repeat,
+            })
+        }
+    }
+
+    #[test]
+    fn a_field_has_the_caret_from_the_frame_it_appears_in() {
+        use crate::palette::Focus;
+
+        for (key, field) in [
+            ("n", Focus::Note),
+            ("d", Focus::Deed),
+            ("a", Focus::Add),
+            ("/", Focus::Search),
+        ] {
+            let mut screen = Screen::in_the_project();
+            assert_eq!(screen.key(key), event::Status::Ignored);
+            assert_eq!(screen.app.palette.typing_in(), Some(field));
+
+            for typed in ["K", "e"] {
+                let status = screen.key(typed);
+                assert_eq!(status, event::Status::Captured, "no caret in {field:?}");
+            }
+            let palette = &screen.app.palette;
+            let draft = match field {
+                Focus::Note => palette.note_draft().unwrap_or_default(),
+                Focus::Deed => palette.deed_draft().unwrap_or_default(),
+                Focus::Add => palette.add_draft(),
+                _ => palette.query(),
+            };
+            assert_eq!(draft, "Ke", "{field:?}");
+        }
+    }
+
+    #[test]
+    fn a_key_of_the_board_does_not_land_in_the_search_field() {
+        let mut screen = Screen::in_the_project();
+        for key in ["j", "2", "?"] {
+            assert_eq!(screen.key(key), event::Status::Ignored, "{key}");
+        }
+        // The board is painted anew behind the help.
+        screen.named(Named::Escape);
+        assert_eq!(screen.key("1"), event::Status::Ignored);
+        assert_eq!(screen.app.palette.query(), "");
+        assert_eq!(screen.app.palette.filter(), BoardFilter::Ready);
+
+        // Enter hands the keys back.
+        screen.key("/");
+        screen.key("h");
+        screen.named(Named::Enter);
+        assert_eq!(screen.key("2"), event::Status::Ignored);
+        assert_eq!(screen.app.palette.query(), "h");
+        assert_eq!(screen.app.palette.filter(), BoardFilter::List);
+    }
+
+    #[test]
+    fn enter_in_a_field_is_answered_once() {
+        let mut screen = Screen::in_the_project();
+        for key in ["n", "K", "e", "p", "t"] {
+            screen.key(key);
+        }
+        screen.named(Named::Enter);
+        let palette = &screen.app.palette;
+        assert_eq!(palette.typing_in(), None);
+        assert_eq!(palette.note_draft(), None, "the note is saved");
+        assert_eq!(
+            palette.detail_tab(),
+            DetailTab::Notes,
+            "a second Enter turned the tab away from the note"
+        );
+    }
+
+    #[test]
+    fn an_emptied_search_field_still_takes_the_next_letter() {
+        use crate::palette::Focus;
+
+        // From the project list, where an empty search has nothing to show.
+        let mut screen = Screen::new();
+        screen.key("/");
+        screen.key("h");
+        screen.named(Named::Backspace);
+        assert_eq!(screen.app.palette.query(), "");
+        assert_eq!(screen.app.palette.typing_in(), Some(Focus::Search));
+        screen.key("o");
+        assert_eq!(screen.app.palette.query(), "o");
+
+        // Escape empties the field and the caret has to come back to it.
+        let refocus = screen.app.update(Message::Key(PaletteKey::Esc));
+        assert_eq!(screen.app.palette.query(), "");
+        assert_eq!(refocus.units(), 1);
+        let left = screen.app.update(Message::Key(PaletteKey::Esc));
+        assert_eq!(screen.app.palette.typing_in(), None);
+        assert_eq!(left.units(), 0);
     }
 
     #[test]

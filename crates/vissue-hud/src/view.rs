@@ -127,13 +127,49 @@ fn find_control(palette: &Palette, tea: Tokens) -> Element<'_, Message> {
     widget::search_input(
         palette.query(),
         Message::QueryChanged,
-        Some(Message::QueryChanged(String::new())),
-        Some(Message::FocusList),
+        Some(Message::QueryCleared),
+        None,
         tea,
         A11y::new("Search title, id, tags", Role::TextBox),
-        None,
+        // With an id the toolkit puts the caret here on the first frame.
+        (palette.typing_in() == Some(Focus::Search)).then(typing_id),
         &[],
     )
+}
+
+/// The id of the field that owns typing. No other field has it, so that the
+/// caret is there and the keys of the board stay keys everywhere else.
+pub(crate) fn typing_id() -> Id {
+    Id::new("typing")
+}
+
+/// One line of text to type into, with the caret in it from the first frame.
+/// Enter and Escape are the board's: the field reports neither, or the board
+/// would answer each of them twice.
+fn field<'a>(
+    palette: &'a Palette,
+    owner: Focus,
+    placeholder: &str,
+    draft: &str,
+    on_input: fn(String) -> Message,
+    name: &'static str,
+    tea: Tokens,
+) -> Element<'a, Message> {
+    let id = (palette.typing_in() == Some(owner)).then(typing_id);
+    let input = widget::text_input(
+        placeholder,
+        draft,
+        on_input,
+        None,
+        widget::FieldOpts::NONE,
+        tea,
+        A11y::new(name, Role::TextBox),
+        id.clone(),
+    );
+    match id {
+        Some(_) => icedtea::focus::cycle(input, id),
+        None => input,
+    }
 }
 
 fn chips(palette: &Palette, tea: Tokens) -> Element<'_, Message> {
@@ -287,15 +323,14 @@ fn task_board<'a>(palette: &'a Palette, tea: Tokens) -> Element<'a, Message> {
 
 fn add_bar(palette: &Palette, tea: Tokens) -> Element<'_, Message> {
     if palette.focus() == Focus::Add {
-        widget::text_input(
+        field(
+            palette,
+            Focus::Add,
             "Add a task in the current project",
             palette.add_draft(),
             Message::AddChanged,
-            Some(Message::AddSubmit),
-            widget::FieldOpts::NONE,
+            "add",
             tea,
-            A11y::new("add", Role::TextBox),
-            None,
         )
     } else {
         widget::button(
@@ -701,30 +736,26 @@ fn list_detail<'a>(
 }
 
 fn note_bar(palette: &Palette, tea: Tokens) -> Element<'_, Message> {
-    let draft = palette.note_draft().unwrap_or("");
-    widget::text_input(
+    field(
+        palette,
+        Focus::Note,
         "Add a note to the logbook",
-        draft,
+        palette.note_draft().unwrap_or(""),
         Message::NoteChanged,
-        Some(Message::NoteSubmit),
-        widget::FieldOpts::NONE,
+        "note",
         tea,
-        A11y::new("note", Role::TextBox),
-        None,
     )
 }
 
 fn deed_bar(palette: &Palette, tea: Tokens) -> Element<'_, Message> {
-    let draft = palette.deed_draft().unwrap_or("");
-    widget::text_input(
+    field(
+        palette,
+        Focus::Deed,
         "Cite a deed: deed-<kind>-<slug>, or sha256:...",
-        draft,
+        palette.deed_draft().unwrap_or(""),
         Message::DeedChanged,
-        Some(Message::DeedSubmit),
-        widget::FieldOpts::NONE,
+        "deed",
         tea,
-        A11y::new("deed", Role::TextBox),
-        None,
     )
 }
 

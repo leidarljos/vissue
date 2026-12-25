@@ -636,6 +636,21 @@ impl Palette {
         self.focus
     }
 
+    /// The field that typed text goes into, in the order [`Self::handle_key`]
+    /// asks them. `None` while a key is a command.
+    pub fn typing_in(&self) -> Option<Focus> {
+        if matches!(self.focus, Focus::Help | Focus::Palette) || self.confirm.is_some() {
+            return None;
+        }
+        if self.focus == Focus::Deed || self.deed_draft.is_some() {
+            return Some(Focus::Deed);
+        }
+        if self.focus == Focus::Note || self.note_draft.is_some() {
+            return Some(Focus::Note);
+        }
+        matches!(self.focus, Focus::Add | Focus::Search).then_some(self.focus)
+    }
+
     /// Cached row count for a filter chip.
     pub fn count(&self, filter: BoardFilter) -> usize {
         match filter {
@@ -1801,11 +1816,6 @@ impl Palette {
             self.deed_draft = Some(String::new());
             self.focus = Focus::Deed;
         }
-    }
-
-    /// Cite the deed draft on the selected issue.
-    pub fn submit_deed(&mut self) {
-        self.handle_deed_key(PaletteKey::Enter);
     }
 
     /// Replace the deed draft, for a text field that owns its own buffer.

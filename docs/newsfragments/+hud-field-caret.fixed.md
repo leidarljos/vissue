@@ -1,0 +1,1 @@
+A field of the desktop board shows a caret as soon as it opens, so cursor keys, selection, paste and input methods work in it, and `/` in a project shows where the text goes. Enter in a field that was clicked is answered once: it saved the note and then turned to another tab. A search emptied with Backspace keeps typing in the field.
