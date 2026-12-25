@@ -959,7 +959,8 @@ fn tree_fold_all(all_open: bool, tea: Tokens) -> Element<'static, Message> {
 
 fn tree_list<'a>(palette: &'a Palette, tea: Tokens) -> Element<'a, Message> {
     let rows = palette.tree_rows();
-    if rows.is_empty() {
+    // The first row is the ticket itself, which the pane shows already.
+    if !rows.iter().any(|row| row.has_children) {
         return meta(
             tab_empty_copy(DetailTab::Tree),
             tea,
@@ -1298,7 +1299,7 @@ fn state_arrow(dir: Direction) -> &'static str {
 
 fn tab_empty_copy(tab: DetailTab) -> &'static str {
     match tab {
-        DetailTab::Tree => "No parent or child links.",
+        DetailTab::Tree => "No tickets under this one.",
         DetailTab::Related => "No related issues.",
         DetailTab::Notes => "No logbook yet. n writes a note.",
         DetailTab::Recall => "Nothing declared: this stands on nothing.",
@@ -1684,6 +1685,16 @@ mod tests {
             header(crate::screen::Screen::in_the_project()),
             ["vissue", "atlas", "offline"]
         );
+    }
+
+    #[test]
+    fn the_tree_of_a_ticket_without_children_says_so() {
+        let mut screen = crate::screen::Screen::in_the_project();
+        assert_eq!(screen.app.palette.detail_tab(), DetailTab::Tree);
+        let texts = screen.texts();
+        let shows = |label: &str| texts.iter().any(|(text, _)| text == label);
+        assert!(shows("No tickets under this one."), "{texts:?}");
+        assert!(!shows("Collapse all"), "there is nothing to collapse");
     }
 
     #[test]
