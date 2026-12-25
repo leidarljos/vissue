@@ -635,6 +635,43 @@ fn reload_keeps_the_rows_it_already_had() {
     assert_eq!(titles(&palette), before);
 }
 
+/// The ticket that is closed leaves the list. The next one moves up to the
+/// cursor, and the cursor does not run to the end.
+#[test]
+fn closing_a_ready_ticket_leaves_the_cursor_in_its_place() {
+    let (_dir, mut palette) = open();
+    let before = titles(&palette);
+    assert_eq!(before.len(), 3);
+    press(&mut palette, "Dy");
+    assert_eq!(titles(&palette), before[1..]);
+    assert_eq!(palette.selected_index(), 0);
+
+    // Below the last row there is none, so the cursor goes up.
+    press(&mut palette, "jDy");
+    assert_eq!(titles(&palette), before[1..2]);
+    assert_eq!(palette.selected_index(), 0);
+}
+
+#[test]
+fn a_query_that_drops_the_selected_ticket_starts_at_the_first_match() {
+    let (dir, mut palette) = open();
+    let layout = Layout::new(dir.path(), DEFAULT_PREFIX);
+    for title in ["Clean the window", "Paint the window"] {
+        ops::create(&layout, "atlas", title, CreateOpts::default()).expect("create");
+    }
+    press(&mut palette, "R");
+    let other = palette
+        .filtered_items()
+        .iter()
+        .find(|item| item.title == "Emit a summary")
+        .map(|item| item.id.clone())
+        .expect("a row");
+    palette.select_id(&other);
+    press(&mut palette, "/window");
+    assert_eq!(titles(&palette).len(), 2, "{:?}", titles(&palette));
+    assert_eq!(palette.selected_index(), 0);
+}
+
 #[test]
 fn selecting_by_id_moves_the_cursor_to_that_row() {
     let (_dir, mut palette) = open();

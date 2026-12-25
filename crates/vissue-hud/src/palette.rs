@@ -1262,7 +1262,7 @@ impl Palette {
     pub fn set_query(&mut self, query: impl Into<String>) {
         self.query = query.into();
         self.excerpt = None;
-        let _ = self.reload();
+        let _ = self.reload_or(0);
     }
 
     /// Search field text. An empty home search returns to the project list.
@@ -1876,7 +1876,7 @@ impl Palette {
                     self.focus = Focus::List;
                 } else {
                     self.query.clear();
-                    let _ = self.reload();
+                    let _ = self.reload_or(0);
                 }
             }
             PaletteKey::Enter => self.focus = Focus::List,
@@ -1884,14 +1884,14 @@ impl Palette {
             PaletteKey::Down => self.move_sel(1),
             PaletteKey::Backspace => {
                 self.query.pop();
-                let _ = self.reload();
+                let _ = self.reload_or(0);
             }
             PaletteKey::Tab => self.set_filter(self.filter.next()),
             PaletteKey::Space => self.handle_search_key(PaletteKey::Char(' ')),
             PaletteKey::Char(c) => {
                 self.query.push(c);
                 self.excerpt = None;
-                let _ = self.reload();
+                let _ = self.reload_or(0);
             }
         }
     }
@@ -2425,6 +2425,12 @@ impl Palette {
     ///
     /// Does not return `Err`. Backend pane failures stay on the board message.
     pub fn reload(&mut self) -> anyhow::Result<()> {
+        self.reload_or(self.selected)
+    }
+
+    /// Load the rows. The cursor stays on its ticket. When that one is not among
+    /// them the cursor goes to row `place`, or to the last row above it.
+    fn reload_or(&mut self, place: usize) -> anyhow::Result<()> {
         if self.browsing() {
             self.reload_browser();
             self.refresh_chip_counts(None);
@@ -2470,7 +2476,7 @@ impl Palette {
                 .filtered
                 .iter()
                 .position(|&i| self.items.get(i).is_some_and(|item| item.id == id))
-                .unwrap_or_else(|| self.filtered.len().saturating_sub(1)),
+                .unwrap_or_else(|| place.min(self.filtered.len().saturating_sub(1))),
             None => 0,
         };
         self.seed_collapse();
