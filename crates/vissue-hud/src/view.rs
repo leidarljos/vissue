@@ -282,9 +282,9 @@ fn project_browser(palette: &Palette, tea: Tokens) -> Element<'_, Message> {
             empty: "No projects under this prefix.",
             meta_color: move |_| muted,
             scroll_id: None,
-            face: icedtea::collection::RowFace::Card {
-                meter: None::<fn(usize) -> f32>,
-            },
+            // The card face puts a space between the rows that `row_h` does not
+            // count, and the end of the list falls below the board.
+            face: icedtea::collection::RowFace::<fn(usize) -> f32>::Flush,
             on_check: |_| Message::Noop,
             // New in this version, and there was no context action before, so
             // the row keeps doing nothing on a right click.
@@ -1461,6 +1461,22 @@ mod tests {
             let (_, seen) = row.unwrap_or_else(|| panic!("after {key} no row shows {title}"));
             assert!(seen.height > 18.0, "after {key} the list cuts {title} off");
         }
+    }
+
+    #[test]
+    fn the_last_project_fits_on_the_board() {
+        let names: Vec<String> = (10..40).map(|n| format!("project-{n}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut screen = crate::screen::Screen::over_projects(&names);
+        for _ in 1..names.len() {
+            screen.key("j");
+        }
+        let texts = screen.texts();
+        let name = texts.iter().position(|(text, _)| text == "project-39");
+        let name = name.unwrap_or_else(|| panic!("the last project is not in {texts:?}"));
+        let (count, seen) = &texts[name + 1];
+        assert_eq!(count, "1 ready");
+        assert!(seen.height > 15.0, "the board cuts it off: {seen:?}");
     }
 
     #[test]

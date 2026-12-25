@@ -71,11 +71,22 @@ pub(crate) struct Screen {
 impl Screen {
     /// On the project list, with one project that holds these tickets.
     pub(crate) fn over(titles: &[&str]) -> Self {
+        let tickets: Vec<_> = titles.iter().map(|title| ("atlas", *title)).collect();
+        Self::with(&tickets)
+    }
+
+    /// On the project list, with these projects of one ticket each.
+    pub(crate) fn over_projects(names: &[&str]) -> Self {
+        let tickets: Vec<_> = names.iter().map(|name| (*name, "Parse it")).collect();
+        Self::with(&tickets)
+    }
+
+    fn with(tickets: &[(&str, &str)]) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         let layout = Layout::new(dir.path(), DEFAULT_PREFIX);
         std::fs::create_dir_all(layout.projects_dir()).expect("projects dir");
-        for title in titles {
-            ops::create(&layout, "atlas", title, CreateOpts::default()).expect("create");
+        for (project, title) in tickets {
+            ops::create(&layout, project, title, CreateOpts::default()).expect("create");
         }
         let mut palette = Palette::open_core(layout, "screen".into()).expect("open");
         palette.show();
