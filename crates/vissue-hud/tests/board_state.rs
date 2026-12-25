@@ -451,6 +451,18 @@ fn a_board_shown_again_has_what_changed_while_it_was_hidden() {
     assert_eq!(palette.selected_id(), Some(second.as_str()));
 }
 
+/// The list puts the project with the most ready tickets first.
+#[test]
+fn the_cursor_goes_along_when_its_project_moves_in_the_list() {
+    let (dir, mut palette) = browser();
+    assert_eq!(palette.selected_project_name(), Some("atlas"));
+    let layout = Layout::new(dir.path(), DEFAULT_PREFIX);
+    ops::create(&layout, "beacon", "Retry once", CreateOpts::default()).expect("create");
+    palette.poll_updates();
+    assert_eq!(palette.project_cards()[0].name, "beacon");
+    assert_eq!(palette.selected_project_name(), Some("atlas"));
+}
+
 #[test]
 fn toggling_done_from_the_api_writes_through_and_back() {
     let (_dir, mut palette) = in_atlas();

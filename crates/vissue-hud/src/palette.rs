@@ -428,7 +428,6 @@ pub struct Palette {
     stale: bool,
     frozen_ids: Option<Vec<String>>,
     frozen_sel: Option<String>,
-    frozen_project_sel: Option<usize>,
     project: Option<String>,
     projects: Vec<String>,
     confirm: Option<Confirm>,
@@ -564,7 +563,6 @@ impl Palette {
             stale: false,
             frozen_ids: None,
             frozen_sel: None,
-            frozen_project_sel: None,
             project: None,
             projects,
             confirm: None,
@@ -1309,16 +1307,7 @@ impl Palette {
         let Some(ids) = self.frozen_ids.take() else {
             return;
         };
-        if self.browsing() {
-            if let Some(sel) = self.frozen_project_sel.take()
-                && sel < self.project_cards.len()
-            {
-                self.project_sel = sel;
-                self.sync_project_selection();
-            }
-            return;
-        }
-        if ids.is_empty() {
+        if self.browsing() || ids.is_empty() {
             return;
         }
         let loaded: Vec<String> = self.items.iter().map(|item| item.id.clone()).collect();
@@ -1365,7 +1354,6 @@ impl Palette {
                 .collect(),
         );
         self.frozen_sel = self.selected_id().map(str::to_string);
-        self.frozen_project_sel = Some(self.project_sel);
         self.note_draft = None;
         self.deed_draft = None;
         self.add_draft.clear();
@@ -2579,10 +2567,13 @@ impl Palette {
             .iter()
             .map(|name| ProjectCard::new(name.clone(), counts.get(name).copied().unwrap_or(0)))
             .collect();
+        // A project moves in the list when its tickets do. The cursor goes along.
+        let keep = self.selected_project_name().map(str::to_string);
         self.project_cards = ProjectList::from_cards(cards);
-        if self.project_sel >= self.project_cards.len() {
-            self.project_sel = self.project_cards.len().saturating_sub(1);
-        }
+        let cards = self.project_cards.as_slice();
+        self.project_sel = keep
+            .and_then(|name| cards.iter().position(|card| card.name == name))
+            .unwrap_or_else(|| self.project_sel.min(cards.len().saturating_sub(1)));
         self.sync_project_selection();
     }
 
