@@ -27,6 +27,7 @@ use anyhow::anyhow;
 use crate::error::Result;
 use crate::model::{CLAIM_RELEASED_NOTE, CLAIMED_AT, CLAIMED_BY, IssueHeading, LogEntry};
 use crate::ops::{VOTES_DRAWER, drawer_name_is, parse_ballot};
+use crate::props::CLOSED;
 use crate::store::IssueDoc;
 
 /// The drawer that keeps the other side's text of a clashing field.
@@ -111,7 +112,9 @@ pub fn merge_tracker(project: &str, base: &str, ours: &str, theirs: &str) -> Res
         let merged = match (oi.get(&id), ai.get(&id), bi.get(&id)) {
             (_, Some(x), None) | (_, None, Some(x)) if !oi.contains_key(&id) => Some(x.clone()),
             (Some(base), Some(ours), Some(theirs)) => {
-                Some(merge_heading(base, ours, theirs, &mut conflicts))
+                let merged = merge_heading(base, ours, theirs);
+                conflicts += merged.clashes.len();
+                Some((merged.heading, merged.after))
             }
             (None, Some(ours), Some(theirs)) => {
                 // One new id on both sides is one issue that reached both,
@@ -123,7 +126,9 @@ pub fn merge_tracker(project: &str, base: &str, ours: &str, theirs: &str) -> Res
                 } else {
                     theirs
                 };
-                Some(merge_heading(base, ours, theirs, &mut conflicts))
+                let merged = merge_heading(base, ours, theirs);
+                conflicts += merged.clashes.len();
+                Some((merged.heading, merged.after))
             }
             // Removed on one side: gone if the other left it alone, kept
             // with a note if the other changed it.
@@ -162,20 +167,18 @@ pub fn merge_tracker(project: &str, base: &str, ours: &str, theirs: &str) -> Res
 
 /// Merge three versions of one heading, for a tracker kept as one file per
 /// issue. The same field rules as [`merge_tracker`] apply; returns the merged
-/// heading and how many clashes it recorded.
+/// heading and the names of the fields that clash.
 pub(crate) fn merge_one(
     base: &IssueHeading,
     ours: &IssueHeading,
     theirs: &IssueHeading,
-) -> (IssueHeading, usize) {
-    let mut conflicts = 0;
-    let (h, _) = merge_heading(
+) -> (IssueHeading, Vec<String>) {
+    let merged = merge_heading(
         &(base.clone(), String::new()),
         &(ours.clone(), String::new()),
         &(theirs.clone(), String::new()),
-        &mut conflicts,
     );
-    (h, conflicts)
+    (merged.heading, merged.clashes)
 }
 
 /// The newest logbook stamp on a heading; org stamps sort as text.
@@ -200,12 +203,31 @@ fn conflict_note(h: &mut IssueHeading, what: &str) {
     );
 }
 
+/// The time of the newest logged move to the state a heading is in, empty
+/// where its logbook has none. Org stamps sort as text.
+fn state_logged_at(h: &IssueHeading) -> &str {
+    h.logbook
+        .iter()
+        .filter(|e| e.to_state.as_deref() == Some(h.state.as_str()))
+        .map(|e| e.timestamp.as_str())
+        .max()
+        .unwrap_or_default()
+}
+
+/// One heading merged from three versions.
+struct MergedHeading {
+    heading: IssueHeading,
+    /// The org text that follows the heading.
+    after: String,
+    /// The fields both sides changed to different values, by name.
+    clashes: Vec<String>,
+}
+
 fn merge_heading(
     base: &(IssueHeading, String),
     ours: &(IssueHeading, String),
     theirs: &(IssueHeading, String),
-    conflicts: &mut usize,
-) -> (IssueHeading, String) {
+) -> MergedHeading {
     let (o, a, b) = (&base.0, &ours.0, &theirs.0);
     let mut h = a.clone();
     let mut clashes: Vec<(String, String)> = Vec::new();
@@ -217,26 +239,19 @@ fn merge_heading(
         v
     };
     h.title = scalar("title", &o.title, &a.title, &b.title);
-    // Every state change is logged with its time, so two sides that both
-    // moved the state are ordered: the later move wins. Only moves no
-    // logged time orders are a clash.
-    let moved = |x: &IssueHeading| {
-        x.logbook
-            .iter()
-            .filter(|e| e.to_state.as_deref() == Some(x.state.as_str()))
-            .map(|e| e.timestamp.clone())
-            .max()
-            .unwrap_or_default()
-    };
-    h.state = if a.state != b.state && a.state != o.state && b.state != o.state {
-        match moved(a).cmp(&moved(b)) {
-            std::cmp::Ordering::Greater if !moved(a).is_empty() => a.state.clone(),
-            std::cmp::Ordering::Less if !moved(b).is_empty() => b.state.clone(),
-            _ => scalar("state", &o.state, &a.state, &b.state),
-        }
+    // A state change is logged with its time, so two sides that both moved
+    // the state are ordered: the later move wins. A move without a logged
+    // time has no place in that order, and the two clash.
+    let moved_apart = a.state != b.state && a.state != o.state && b.state != o.state;
+    let (at_a, at_b) = (state_logged_at(a), state_logged_at(b));
+    let ordered = !at_a.is_empty() && !at_b.is_empty() && at_a != at_b;
+    h.state = if moved_apart && ordered {
+        let later = if at_a > at_b { a } else { b };
+        later.state.clone()
     } else {
         scalar("state", &o.state, &a.state, &b.state)
     };
+    let state_stands = !moved_apart || ordered;
     h.body = scalar("body", &o.body, &a.body, &b.body);
     let pri = scalar(
         "priority",
@@ -281,49 +296,40 @@ fn merge_heading(
         .collect();
     let mut props = BTreeMap::new();
     for k in keys {
-        if LIST_PROPERTIES.contains(&k.as_str()) {
-            let merged = merge_tokens(
-                o.properties.get(k).map(String::as_str),
-                a.properties.get(k).map(String::as_str),
-                b.properties.get(k).map(String::as_str),
-            );
-            if let Some(v) = merged {
-                props.insert(k.clone(), v);
-            }
-            continue;
-        }
-        // Same ids in two orders are one list. Both sides changed the order:
-        // write it once, so either side can merge first. A one-sided reorder
-        // keeps that side's text.
-        if k == crate::props::TARGETS
-            && let Some(value) = same_target_list(
-                o.properties.get(k).map(String::as_str),
-                a.properties.get(k).map(String::as_str),
-                b.properties.get(k).map(String::as_str),
-            )
-        {
-            if let Some(v) = value {
-                props.insert(k.clone(), v);
-            }
-            continue;
-        }
-        let (v, clash) = pick(
-            &o.properties.get(k).cloned(),
-            &a.properties.get(k).cloned(),
-            &b.properties.get(k).cloned(),
+        let (was, mine, other) = (
+            o.properties.get(k),
+            a.properties.get(k),
+            b.properties.get(k),
         );
-        if clash {
-            clashes.push((
-                format!("property {k}"),
-                b.properties.get(k).cloned().unwrap_or_default(),
-            ));
-        }
-        if let Some(v) = v {
+        let (kept, clash) = pick(&was, &mine, &other);
+        let value = if k == CLOSED && state_stands && a.state != b.state {
+            // Org stamps `CLOSED` with the state, so it comes from the side
+            // whose state stands.
+            let side = if h.state == a.state { mine } else { other };
+            side.cloned()
+        } else if !clash {
+            // The side that changed it, as it wrote it.
+            kept.cloned()
+        } else if k == CLOSED && state_stands {
+            // Closed on both sides: the later stamp.
+            mine.max(other).cloned()
+        } else if LIST_PROPERTIES.contains(&k.as_str()) {
+            merge_tokens(was, mine, other)
+        } else if k == crate::props::TARGETS
+            && let Some(list) = same_target_list(mine, other)
+        {
+            Some(list)
+        } else {
+            clashes.push((format!("property {k}"), other.cloned().unwrap_or_default()));
+            kept.cloned()
+        };
+        if let Some(v) = value {
             props.insert(k.clone(), v);
         }
     }
     // A claim one side released stays released when the release note is
-    // later than the claim the other side still carries.
+    // later than the claim the other side still carries. No claim outlives
+    // the close that stands.
     let released_after = |x: &IssueHeading, claimed_at: &str| {
         x.logbook.iter().any(|e| {
             e.note
@@ -339,7 +345,8 @@ fn merge_heading(
             (b, a)
         };
         if let Some(at) = held.properties.get(CLAIMED_AT)
-            && released_after(releaser, at)
+            && (released_after(releaser, at)
+                || props.get(CLOSED).is_some_and(|closed| closed >= at))
         {
             props.remove(CLAIMED_BY);
             props.remove(CLAIMED_AT);
@@ -390,9 +397,12 @@ fn merge_heading(
         h.extra_drawers
             .retain(|drawer| !drawer_name_is(drawer, CONFLICT_DRAWER));
         h.extra_drawers.push(render_conflict_drawer(&entries));
-        *conflicts += clashes.len();
     }
-    (h, tail)
+    MergedHeading {
+        heading: h,
+        after: tail,
+        clashes: clashes.into_iter().map(|(field, _)| field).collect(),
+    }
 }
 
 /// Properties that hold a space-separated set: two sides that each added
@@ -410,11 +420,15 @@ const LIST_PROPERTIES: &[&str] = &[
 
 /// A set property merged by token: ours as written, less what either side
 /// removed, then what theirs added.
-fn merge_tokens(base: Option<&str>, ours: Option<&str>, theirs: Option<&str>) -> Option<String> {
+fn merge_tokens(
+    base: Option<&String>,
+    ours: Option<&String>,
+    theirs: Option<&String>,
+) -> Option<String> {
     // Same separators as `:FILES:` and `:BLOCKED_BY:` readers. A comma list
     // and a space list are one set, so two writers can add tokens together.
-    let split = |v: Option<&str>| -> Vec<String> {
-        v.unwrap_or("")
+    let split = |v: Option<&String>| -> Vec<String> {
+        v.map_or("", String::as_str)
             .split(|c: char| c == ',' || c.is_whitespace())
             .map(str::trim)
             .filter(|token| !token.is_empty())
@@ -431,9 +445,6 @@ fn merge_tokens(base: Option<&str>, ours: Option<&str>, theirs: Option<&str>) ->
         if !removed.contains(t) && !out.contains(t) {
             out.push(t.clone());
         }
-    }
-    if out.is_empty() && ours.is_none() && theirs.is_none() {
-        return None;
     }
     (!out.is_empty()).then(|| out.join(" "))
 }
@@ -910,38 +921,18 @@ fn render_conflict_drawer(entries: &[(String, String)]) -> String {
     kept
 }
 
-/// `Some` when both sides name the same target ids.
+/// The one list two sides mean that name the same target ids in two orders.
 ///
-/// The inner `Option` is the list to write. Both orders differ from base:
-/// lexicographic, so the merge does not depend on which side is ours. One
-/// side still holds base's text: the other side's order stands.
-fn same_target_list(
-    base: Option<&str>,
-    ours: Option<&str>,
-    theirs: Option<&str>,
-) -> Option<Option<String>> {
-    let ids = |raw: Option<&str>| -> BTreeSet<String> {
-        raw.unwrap_or("")
+/// Lexicographic, so the merge does not depend on which side is ours.
+fn same_target_list(ours: Option<&String>, theirs: Option<&String>) -> Option<String> {
+    let ids = |raw: Option<&String>| -> BTreeSet<String> {
+        raw.map_or("", String::as_str)
             .split_whitespace()
             .map(str::to_string)
             .collect()
     };
-    let (ours_ids, theirs_ids) = (ids(ours), ids(theirs));
-    if ours_ids != theirs_ids {
-        return None;
-    }
-    let (base, ours, theirs) = (base.unwrap_or(""), ours.unwrap_or(""), theirs.unwrap_or(""));
-    if ours == theirs {
-        return Some((!ours.is_empty()).then(|| ours.to_string()));
-    }
-    if ours == base {
-        return Some((!theirs.is_empty()).then(|| theirs.to_string()));
-    }
-    if theirs == base {
-        return Some((!ours.is_empty()).then(|| ours.to_string()));
-    }
-    let list: Vec<String> = ours_ids.into_iter().collect();
-    Some((!list.is_empty()).then(|| list.join(" ")))
+    let list = ids(ours);
+    (list == ids(theirs)).then(|| list.into_iter().collect::<Vec<_>>().join(" "))
 }
 
 /// Ours' and theirs' clash entries, deduplicated, in a stable order.
@@ -1273,6 +1264,111 @@ mod tests {
             "{}",
             m.text
         );
+    }
+
+    /// `acme-1a2b` moved to `state` at `at`, with the stamp Org gives a done
+    /// state on the planning line.
+    fn moved_to(state: &str, at: &str) -> String {
+        let stamp = if matches!(state, "DONE" | "CANCELLED") {
+            format!("CLOSED: {at}\n")
+        } else {
+            String::new()
+        };
+        format!(
+            "{HEAD}* {state} [#A] Work on acme-1a2b\n{stamp}:PROPERTIES:\n:ID:       acme-1a2b\n:END:\n:LOGBOOK:\n- State \"{state}\" from \"TODO\" {at}\n:END:\n"
+        )
+    }
+
+    /// The closing stamp belongs to the state: the later move gives both,
+    /// whichever side is ours, and an issue that is open has none.
+    #[test]
+    fn the_closing_stamp_goes_with_the_state_that_stands() {
+        let base = file(&[issue("acme-1a2b", "TODO", &[], "")]);
+        let (early, late) = ("[2026-09-26 Sat 09:00]", "[2026-09-27 Sun 09:00]");
+        for (first, second, state, stamp) in [
+            (("DONE", early), ("STARTED", late), "STARTED", None),
+            (("DONE", late), ("STARTED", early), "DONE", Some(late)),
+            (
+                ("DONE", early),
+                ("CANCELLED", late),
+                "CANCELLED",
+                Some(late),
+            ),
+            (("DONE", early), ("DONE", late), "DONE", Some(late)),
+        ] {
+            for (ours, theirs) in [(first, second), (second, first)] {
+                let (ours, theirs) = (moved_to(ours.0, ours.1), moved_to(theirs.0, theirs.1));
+                let m = merge_tracker("acme", &base, &ours, &theirs).unwrap();
+                assert_eq!(m.conflicts, 0, "{}", m.text);
+                let h = heading(&m.text, "acme-1a2b");
+                assert_eq!(h.state, state, "{}", m.text);
+                assert_eq!(
+                    h.properties.get(CLOSED).map(String::as_str),
+                    stamp,
+                    "{}",
+                    m.text
+                );
+                assert_eq!(h.logbook.len(), 2, "both moves stay in the logbook");
+            }
+        }
+    }
+
+    /// A state somebody typed has no logged time, so nothing says which of
+    /// the two moves is the later one.
+    #[test]
+    fn a_typed_state_beside_a_logged_move_is_a_clash() {
+        let base = file(&[issue("acme-1a2b", "TODO", &[], "")]);
+        let logged = moved_to("DONE", "[2026-09-27 Sun 09:00]");
+        let typed = file(&[issue("acme-1a2b", "BLOCKED", &[], "")]);
+        for (ours, theirs, state) in [(&logged, &typed, "DONE"), (&typed, &logged, "BLOCKED")] {
+            let m = merge_tracker("acme", &base, ours, theirs).unwrap();
+            let h = heading(&m.text, "acme-1a2b");
+            assert_eq!(h.state, state, "ours is kept");
+            assert_eq!(m.conflicts, 1, "{}", m.text);
+        }
+    }
+
+    /// A close settles the claim that was taken before it. A claim taken
+    /// after it, when the issue was open again, stays.
+    #[test]
+    fn a_close_settles_the_claim_taken_before_it() {
+        let base = file(&[issue("acme-1a2b", "TODO", &[], "")]);
+        let closed = moved_to("DONE", "[2026-09-26 Sat 09:00]");
+        for (at, state, holder) in [
+            ("[2026-09-25 Fri 10:47]", "DONE", None),
+            ("[2026-09-27 Sun 10:47]", "STARTED", Some("brio")),
+        ] {
+            let claimed = moved_to("STARTED", at).replace(
+                ":ID:       acme-1a2b\n",
+                &format!(":ID:       acme-1a2b\n:CLAIMED_BY: brio\n:CLAIMED_AT: {at}\n"),
+            );
+            for (ours, theirs) in [(&closed, &claimed), (&claimed, &closed)] {
+                let m = merge_tracker("acme", &base, ours, theirs).unwrap();
+                assert_eq!(m.conflicts, 0, "{}", m.text);
+                let h = heading(&m.text, "acme-1a2b");
+                assert_eq!(h.state, state);
+                assert_eq!(h.claimed_by(), holder, "{}", m.text);
+            }
+        }
+    }
+
+    /// Only a list that both sides changed is written anew.
+    #[test]
+    fn a_list_that_one_side_changed_keeps_its_text() {
+        let with = |files: &str| {
+            format!(
+                "{HEAD}* TODO [#A] Work\n:PROPERTIES:\n:ID:       acme-1a2b\n:FILES:    {files}\n:END:\n"
+            )
+        };
+        let (old, new) = (with("a.rs, b.rs"), with("a.rs, b.rs, c.rs"));
+        for (ours, theirs, files) in [
+            (&old, &old, "a.rs, b.rs"),
+            (&old, &new, "a.rs, b.rs, c.rs"),
+            (&new, &old, "a.rs, b.rs, c.rs"),
+        ] {
+            let m = merge_tracker("acme", &old, ours, theirs).unwrap();
+            assert_eq!(heading(&m.text, "acme-1a2b").properties["FILES"], files);
+        }
     }
 
     #[test]

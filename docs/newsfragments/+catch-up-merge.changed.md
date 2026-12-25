@@ -1,0 +1,1 @@
+`migrate-ledger`, run again, merges an issue that changed on the board and in its own file as `merge-driver` merges two branches. Deeds, notes, ballots and tags of both sides stay. A field that both sides set to different values still leaves the issue as it is, and the run names it.

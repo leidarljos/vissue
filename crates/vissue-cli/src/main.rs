@@ -493,11 +493,13 @@ enum Command {
     /// Split each `issues.org` into one append-only file per issue.
     ///
     /// After this, a note or a field change appends to `PROJECT/issues/ID.org`
-    /// and `issues.org` is not written. Run it again when an older vissue has
-    /// written to `issues.org` since: it copies what is new there, and names
-    /// an issue that changed on both sides. `--dry-run` reports the split and
-    /// writes nothing. `--freeze-shows` holds every project lock, writes
-    /// both show dumps, and then performs the split.
+    /// and `issues.org` is not written. `--dry-run` reports the split and
+    /// writes nothing. `--freeze-shows` holds every project lock, writes both
+    /// show dumps, and then performs the split.
+    ///
+    /// Run it again when an older vissue has written to `issues.org` since. It
+    /// copies what is new there, and merges an issue that changed on both
+    /// sides as `merge-driver` does. A clash is named and stays as it is.
     MigrateLedger {
         /// Only this project; every project when omitted
         #[arg(short = 'p', short_alias = 'P', long, conflicts_with = "freeze_shows")]

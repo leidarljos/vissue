@@ -687,7 +687,7 @@ fn done_timestamp(h: &IssueHeading) -> Option<NaiveDateTime> {
         .max();
     from_log.or_else(|| {
         h.properties
-            .get("CLOSED")
+            .get(crate::props::CLOSED)
             .and_then(|raw| parse_org_datetime(raw))
     })
 }
