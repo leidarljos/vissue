@@ -235,6 +235,11 @@ impl HudApp {
                     self.popout_id = None;
                     return Task::none();
                 }
+                // Hiding and popping out close the overlay as well. The program
+                // ends with it only where somebody else closed it.
+                if Some(id) != self.window_id {
+                    return Task::none();
+                }
                 self.opening = None;
                 if self.close_exits() {
                     iced::exit()
@@ -1024,6 +1029,36 @@ mod tests {
         );
         let _ = app.update(Message::Closed(pop));
         assert!(!app.mapped());
+    }
+
+    /// The compositor reports the end of a window when the next one is already
+    /// up: after a pop-out, and after a quick hide and show.
+    #[test]
+    fn a_window_the_board_closed_itself_does_not_end_the_program() {
+        let up = || {
+            let (dir, mut app) = empty_app();
+            app.palette.show();
+            let _ = app.sync_window();
+            let overlay = app.window_id.expect("an overlay");
+            (dir, app, overlay)
+        };
+
+        let (_dir, mut app, overlay) = up();
+        let _ = app.pop_out();
+        assert_eq!(app.update(Message::Closed(overlay)).units(), 0);
+        assert!(app.popout_id.is_some());
+
+        let (_dir, mut app, first) = up();
+        app.palette.hide();
+        let _ = app.sync_window();
+        app.palette.show();
+        let _ = app.sync_window();
+        assert_eq!(app.update(Message::Closed(first)).units(), 0);
+        let second = app.window_id.expect("the next overlay");
+        assert_ne!(second, first);
+
+        let ended = app.update(Message::Closed(second));
+        assert_eq!(ended.units(), 1, "somebody else closed the one in view");
     }
 
     #[test]
