@@ -656,12 +656,7 @@ fn overlay_action(visible: bool, mapped: bool) -> OverlayAction {
 fn subscription(_app: &HudApp) -> Subscription<Message> {
     Subscription::batch([
         event::listen_with(|event, status, id| match event {
-            Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) => {
-                if status == event::Status::Captured && !is_nav_key(&key) {
-                    return None;
-                }
-                map_key(key)
-            }
+            Event::Keyboard(event) => pressed(event, status),
             Event::Window(window::Event::CloseRequested) => Some(Message::Close(id)),
             Event::Window(window::Event::Closed) => Some(Message::Closed(id)),
             _ => None,
@@ -671,6 +666,32 @@ fn subscription(_app: &HudApp) -> Subscription<Message> {
             .map(|drive| Message::Sash(drive.into_event(icedtea::layout::Axis::Vertical))),
         iced::window::resize_events().map(|(_, size)| Message::WindowResized(size.height)),
     ])
+}
+
+/// The board's message for a key press. A field keeps what it took, all but
+/// the keys the board answers everywhere.
+fn pressed(event: keyboard::Event, status: event::Status) -> Option<Message> {
+    // `modified_key` is the key with Shift in it. The plain `key` is `d` for a
+    // `D` and `/` for a `?`, and those are bound to other actions.
+    let keyboard::Event::KeyPressed {
+        modified_key: key,
+        modifiers,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    if status == event::Status::Captured && !is_nav_key(&key) {
+        return None;
+    }
+    // Shift is part of a chord, as on the terminal board. A character with
+    // another modifier held belongs to somebody else.
+    if matches!(key, Key::Character(_))
+        && (modifiers.control() || modifiers.alt() || modifiers.logo())
+    {
+        return None;
+    }
+    map_key(key)
 }
 
 fn is_nav_key(key: &Key) -> bool {
@@ -716,6 +737,75 @@ mod tests {
         let mut palette = Palette::open_core(layout, "close".into()).expect("open");
         palette.show();
         (dir, HudApp::from_palette(palette))
+    }
+
+    /// A press as the toolkit reports it: what the key types alone, and what
+    /// it types with `held` down.
+    fn press(alone: &str, typed: &str, held: keyboard::Modifiers) -> keyboard::Event {
+        keyboard::Event::KeyPressed {
+            key: Key::Character(alone.into()),
+            modified_key: Key::Character(typed.into()),
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers: held,
+            text: Some(typed.into()),
+            repeat: false,
+        }
+    }
+
+    #[test]
+    fn a_shifted_key_runs_the_action_of_the_character_it_types() {
+        use crate::palette::Focus;
+        use keyboard::Modifiers;
+
+        for (alone, typed) in [
+            ("d", "D"),
+            ("x", "X"),
+            ("r", "R"),
+            ("j", "J"),
+            ("k", "K"),
+            ("p", "P"),
+            ("/", "?"),
+            (";", ":"),
+            // `/` is a shifted `7` on many keyboards.
+            ("7", "/"),
+        ] {
+            let message = pressed(
+                press(alone, typed, Modifiers::SHIFT),
+                event::Status::Ignored,
+            );
+            let Some(Message::Key(PaletteKey::Char(got))) = message else {
+                panic!("Shift+{alone} is {message:?}");
+            };
+            assert_eq!(got.to_string(), typed);
+        }
+
+        let (_dir, mut app) = empty_app();
+        let help = pressed(press("/", "?", Modifiers::SHIFT), event::Status::Ignored);
+        let _ = app.update(help.expect("a message"));
+        assert_eq!(app.palette.focus(), Focus::Help);
+    }
+
+    #[test]
+    fn a_chord_of_another_program_is_not_a_board_key() {
+        use keyboard::Modifiers;
+
+        for held in [
+            Modifiers::CTRL,
+            Modifiers::ALT,
+            Modifiers::LOGO,
+            Modifiers::CTRL | Modifiers::SHIFT,
+        ] {
+            let copy = pressed(press("c", "c", held), event::Status::Ignored);
+            assert!(copy.is_none(), "{held:?}+c is {copy:?}");
+        }
+        let plain = pressed(press("c", "c", Modifiers::empty()), event::Status::Ignored);
+        assert!(matches!(plain, Some(Message::Key(PaletteKey::Char('c')))));
+        let typed_into_a_field =
+            pressed(press("c", "c", Modifiers::empty()), event::Status::Captured);
+        assert!(typed_into_a_field.is_none());
     }
 
     #[test]

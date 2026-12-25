@@ -1,0 +1,1 @@
+The desktop board answers its shifted keys: `D`, `X`, `R`, `J`, `K`, `P`, `?` and `:`. It read the key without Shift, so `D` opened the deed field and no key opened the help, and a typed note lost its capitals. A letter pressed with Ctrl, Alt or the logo key does nothing on the board, so Ctrl+C no longer claims the selected ticket.
