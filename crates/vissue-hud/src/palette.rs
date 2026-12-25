@@ -2747,17 +2747,18 @@ fn excerpt_columns(fields: &[ExcerptField]) -> (f32, f32) {
     (label_w, label_w + 8.0 + value_w)
 }
 
-fn field_label(key: &str) -> &str {
+/// What the detail table calls a property: `BLOCKED_BY` is `Blocked by`.
+fn field_label(key: &str) -> String {
     match key {
-        "DEADLINE" => "Due",
-        "SCHEDULED" => "Scheduled",
-        "CLOSED" => "Closed",
-        "CREATED" => "Created",
-        "CLAIMED_AT" => "Claimed",
-        "CLAIMED_BY" => "Holder",
-        "TYPE" => "Type",
-        "PARENT" => "Parent",
-        other => other,
+        "DEADLINE" => "Due".into(),
+        "CLAIMED_AT" => "Claimed".into(),
+        "CLAIMED_BY" => "Holder".into(),
+        _ => {
+            let words = key.replace('_', " ").to_lowercase();
+            let mut letters = words.chars();
+            let first = letters.next().into_iter().flat_map(char::to_uppercase);
+            first.chain(letters).collect()
+        }
     }
 }
 
@@ -2790,14 +2791,14 @@ fn excerpt_form(d: &IssueDetail) -> Vec<ExcerptField> {
     push("id", "Id", d.id.clone());
     for key in ["CLOSED", "SCHEDULED", "DEADLINE"] {
         if let Some(value) = d.properties.get(key) {
-            push(key, field_label(key), format_org_stamps(value));
+            push(key, &field_label(key), format_org_stamps(value));
         }
     }
     for (key, value) in &d.properties {
         if matches!(key.as_str(), "ID" | "CLOSED" | "SCHEDULED" | "DEADLINE") {
             continue;
         }
-        push(key, field_label(key), format_org_stamps(value));
+        push(key, &field_label(key), format_org_stamps(value));
     }
     let mut tags = d.tags.clone();
     for t in &d.org_tags {
@@ -3319,6 +3320,19 @@ mod tests {
         let mut palette = Palette::open_core(layout, agent.into()).unwrap();
         palette.enter_project("atlas");
         palette
+    }
+
+    #[test]
+    fn a_property_is_named_in_words() {
+        for (key, label) in [
+            ("BLOCKED_BY", "Blocked by"),
+            ("DISCOVERED_FROM", "Discovered from"),
+            ("SCHEDULED", "Scheduled"),
+            ("DEADLINE", "Due"),
+            ("CLAIMED_BY", "Holder"),
+        ] {
+            assert_eq!(field_label(key), label);
+        }
     }
 
     #[test]
