@@ -85,7 +85,8 @@ STEPS = [
     Step("ready", "the first project: what is ready, and the ticket under the cursor", ("Return",)),
     Step("list", "every ticket of the project, children under their parent", ("2",)),
     Step("list-only", "the same list without the open ticket", ("z",)),
-    Step("tree", "the next ticket, with its parent and children in the tree", ("z", "j")),
+    Step("tree", "the next ticket, with its children in the tree", ("z", "j")),
+    Step("child", "one of the children: claimed, due soon, with a longer text", ("j",)),
     Step("related", "tickets near this one, and why", ("Return",)),
     Step("notes", "the logbook of the ticket", ("Return",)),
     Step("recall", "what the ticket stands on: its plan, its inputs, their deeds", ("Return",)),
@@ -123,37 +124,33 @@ class Stopped(Exception):
 
 
 def write_tracker(root):
-    """Write the invented tracker, with its dates counted from today."""
+    """Write the invented tracker, with its dates counted from today.
+
+    In `lantern.org`, `@-3` stands for the day three days ago.
+    """
 
     def day(offset):
         date = datetime.date.today() + datetime.timedelta(days=int(offset))
         return date.strftime("%Y-%m-%d %a")
 
-    template = Path(__file__).with_name("lantern.org").read_text()
-    projects = {"lantern": re.sub(r"@([+-]\d+)", lambda found: day(found[1]), template)}
+    lantern = Path(__file__).with_name("lantern.org").read_text()
+    projects = {"lantern": lantern}
     for name, titles in SMALL_PROJECTS.items():
-        lines = [
-            f"#+TITLE: {name} issues",
-            "#+VISSUE: 1",
-            f"#+CATEGORY: {name}",
-            "#+PRIORITIES: A C C",
-            "#+TODO: TODO STARTED BLOCKED | DONE CANCELLED",
-        ]
+        tickets = [lantern.partition("\n\n")[0].replace("lantern", name)]
         for number, title in enumerate(titles, 1):
-            lines += [
-                "",
-                f"* TODO [#B] {title}",
-                ":PROPERTIES:",
-                f":ID:         {name}-{number:04d}",
-                f":CREATED:    [{day(-number)}]",
-                ":TYPE:       task",
-                ":END:",
-            ]
-        projects[name] = "\n".join(lines) + "\n"
+            tickets.append(
+                f"* TODO [#B] {title} :task:\n"
+                ":PROPERTIES:\n"
+                f":ID:         {name}-{number:04d}\n"
+                f":CREATED:    [@-{number}]\n"
+                ":TYPE:       task\n"
+                ":END:"
+            )
+        projects[name] = "\n\n".join(tickets) + "\n"
     for name, text in projects.items():
         directory = root / "Software" / name
         directory.mkdir(parents=True)
-        (directory / "issues.org").write_text(text)
+        (directory / "issues.org").write_text(re.sub(r"@([+-]\d+)", lambda found: day(found[1]), text))
 
 
 def fields(kind, names):
@@ -464,10 +461,15 @@ def virtual_display(xvfb, log):
 
 
 def private_environment(home, display):
-    """Search paths and language of the person who runs this, and nothing else of theirs."""
+    """Search paths, language and fonts of the person who runs this, and nothing else of theirs."""
     kept = {name: os.environ[name] for name in ("PATH", "LANG", "LD_LIBRARY_PATH") if name in os.environ}
     runtime = home / "run"
     runtime.mkdir(mode=0o700)
+    # The board has no font of its own, and without these it may find a serif alone.
+    for fonts in (".fonts", ".local/share/fonts", ".config/fontconfig"):
+        if (Path.home() / fonts).is_dir():
+            (home / fonts).parent.mkdir(parents=True, exist_ok=True)
+            (home / fonts).symlink_to(Path.home() / fonts)
     return kept | {
         "HOME": str(home),
         "XDG_RUNTIME_DIR": str(runtime),

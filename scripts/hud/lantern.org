@@ -5,10 +5,9 @@
 #+TAGS: { bug(b) feature(f) task(t) chore(c) plan(p) }
 #+TAGS: docs(d)
 #+PRIORITIES: A C C
-#+DESCRIPTION: An invented lighthouse, the project walkthrough.py opens. "@-3" stands for the day three days ago.
 #+TODO: TODO STARTED BLOCKED | DONE CANCELLED
 
-* TODO [#A] Run the lamp unattended for one winter                     :plan:
+* TODO [#A] Run the lamp unattended for one winter                :plan:task:
 :PROPERTIES:
 :ID:         lantern-w1nt
 :CREATED:    [@-40]
@@ -40,7 +39,8 @@ first, and two entries with the same hour keep the order they were added in.
 - Read the hours from the almanac, not from the clock on the wall.
 - A lamp without an hour goes last.
 
-* TODO [#B] Warn the keeper an hour before the spare lamp runs out of hours, and name the shelf that holds the next one :feature:
+* TODO [#B] Warn the keeper an hour before the spare lamp runs out of hours, name the shelf that holds the next one, and leave the warning on the panel until somebody has changed the lamp :feature:
+SCHEDULED: <@+3>
 :PROPERTIES:
 :ID:         lantern-5hlf
 :CREATED:    [@-11]
