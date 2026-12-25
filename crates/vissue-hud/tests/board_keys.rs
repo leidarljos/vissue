@@ -346,6 +346,19 @@ fn a_adds_an_issue_and_escape_throws_the_draft_away() {
     );
 }
 
+/// Its place in the list goes by priority, which can be far from the cursor.
+#[test]
+fn an_added_ticket_is_the_selected_one() {
+    let (_dir, mut palette) = open();
+    press(&mut palette, "aOil the hinge");
+    palette.handle_key(PaletteKey::Enter);
+    let added = palette.selected_item().expect("a row");
+    assert_eq!(added.title, "Oil the hinge");
+    assert_eq!(palette.message(), format!("added {}", added.id));
+    let shown = palette.header_issue().expect("a detail pane");
+    assert_eq!(shown.title, "Oil the hinge");
+}
+
 #[test]
 fn an_empty_add_writes_nothing() {
     let (_dir, mut palette) = open();

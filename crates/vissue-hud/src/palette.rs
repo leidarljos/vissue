@@ -2290,11 +2290,16 @@ impl Palette {
         };
         match self.backend.create(&project, &title) {
             Ok(result) => {
-                self.message = result.report.trim().to_string();
+                let id = match result.issue {
+                    Some(issue) => issue.id,
+                    None => result.report.trim().to_string(),
+                };
+                self.message = format!("added {id}");
                 self.add_draft.clear();
                 self.focus = Focus::List;
                 self.backend.invalidate_since();
                 let _ = self.reload();
+                self.select_id(&id);
             }
             Err(err) => self.message = err.to_string(),
         }
