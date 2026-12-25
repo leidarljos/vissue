@@ -137,7 +137,7 @@ pub struct HudApp {
 }
 
 impl HudApp {
-    fn from_palette(palette: Palette) -> Self {
+    pub(crate) fn from_palette(palette: Palette) -> Self {
         let activate_tries = if palette.pending_token().is_some() {
             ACTIVATE_TRIES
         } else {
@@ -161,7 +161,7 @@ impl HudApp {
         self.palette.visible()
     }
 
-    fn update(&mut self, message: Message) -> Task<Message> {
+    pub(crate) fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::WindowId(id) => {
                 if id.is_some() && id == self.opening_popout {
@@ -663,7 +663,7 @@ fn subscription(_app: &HudApp) -> Subscription<Message> {
 
 /// The board's message for a key press. A field keeps what it took, all but
 /// the keys the board answers everywhere.
-fn pressed(event: keyboard::Event, status: event::Status) -> Option<Message> {
+pub(crate) fn pressed(event: keyboard::Event, status: event::Status) -> Option<Message> {
     // `modified_key` is the key with Shift in it. The plain `key` is `d` for a
     // `D` and `/` for a `?`, and those are bound to other actions.
     let keyboard::Event::KeyPressed {
@@ -721,6 +721,7 @@ const _: Font = theme::FACE;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::screen::{Screen, press};
     use vissue_core::config::{DEFAULT_PREFIX, Layout};
 
     fn empty_app() -> (tempfile::TempDir, HudApp) {
@@ -730,133 +731,6 @@ mod tests {
         let mut palette = Palette::open_core(layout, "close".into()).expect("open");
         palette.show();
         (dir, HudApp::from_palette(palette))
-    }
-
-    /// A press as the toolkit reports it: what the key types alone, and what
-    /// it types with `held` down.
-    fn press(alone: &str, typed: &str, held: keyboard::Modifiers) -> keyboard::Event {
-        keyboard::Event::KeyPressed {
-            key: Key::Character(alone.into()),
-            modified_key: Key::Character(typed.into()),
-            physical_key: keyboard::key::Physical::Unidentified(
-                keyboard::key::NativeCode::Unidentified,
-            ),
-            location: keyboard::Location::Standard,
-            modifiers: held,
-            text: Some(typed.into()),
-            repeat: false,
-        }
-    }
-
-    /// The board on a screen without a window: the view is laid out, its
-    /// widgets get each event first, and the messages go back into the app.
-    struct Screen {
-        _dir: tempfile::TempDir,
-        app: HudApp,
-        renderer: iced::Renderer,
-        tree: iced::advanced::widget::Tree,
-    }
-
-    impl Screen {
-        /// On the project list, with one ticket in the only project.
-        fn new() -> Self {
-            use iced::advanced::renderer::Headless;
-
-            let dir = tempfile::tempdir().expect("tempdir");
-            let layout = Layout::new(dir.path(), DEFAULT_PREFIX);
-            std::fs::create_dir_all(layout.projects_dir()).expect("projects dir");
-            vissue_core::ops::create(
-                &layout,
-                "atlas",
-                "Parse the header",
-                vissue_core::ops::CreateOpts::default(),
-            )
-            .expect("create");
-            let mut palette = Palette::open_core(layout, "screen".into()).expect("open");
-            palette.show();
-            let renderer = tokio::runtime::Builder::new_current_thread()
-                .build()
-                .expect("runtime")
-                .block_on(iced::Renderer::new(
-                    Font::DEFAULT,
-                    Pixels(14.0),
-                    Some("tiny-skia"),
-                ))
-                .expect("the software renderer");
-            Self {
-                _dir: dir,
-                app: HudApp::from_palette(palette),
-                renderer,
-                tree: iced::advanced::widget::Tree::empty(),
-            }
-        }
-
-        /// The same, with the project open.
-        fn in_the_project() -> Self {
-            let mut screen = Self::new();
-            screen.app.palette.enter_project("atlas");
-            screen
-        }
-
-        /// Press one key. The status says whether a widget took it.
-        fn send(&mut self, press: keyboard::Event) -> event::Status {
-            use iced::advanced::{Layout as Place, Shell, clipboard, layout::Limits};
-
-            let size = iced::Size::new(HUD_W, HUD_H);
-            let mut messages = Vec::new();
-            let status = {
-                let mut board = crate::view::view(&self.app.palette);
-                self.tree.diff(board.as_widget());
-                let node = board.as_widget_mut().layout(
-                    &mut self.tree,
-                    &self.renderer,
-                    &Limits::new(iced::Size::ZERO, size),
-                );
-                let mut shell = Shell::new(&mut messages);
-                board.as_widget_mut().update(
-                    &mut self.tree,
-                    &Event::Keyboard(press.clone()),
-                    Place::new(&node),
-                    iced::mouse::Cursor::Unavailable,
-                    &self.renderer,
-                    &mut clipboard::Null,
-                    &mut shell,
-                    &iced::Rectangle::with_size(size),
-                );
-                shell.event_status()
-            };
-            messages.extend(pressed(press, status));
-            for message in messages {
-                let _ = self.app.update(message);
-            }
-            status
-        }
-
-        fn key(&mut self, typed: &str) -> event::Status {
-            self.send(press(typed, typed, keyboard::Modifiers::empty()))
-        }
-
-        fn named(&mut self, key: Named) -> event::Status {
-            let keyboard::Event::KeyPressed {
-                physical_key,
-                location,
-                modifiers,
-                repeat,
-                ..
-            } = press("", "", keyboard::Modifiers::empty())
-            else {
-                unreachable!("press makes a key press");
-            };
-            self.send(keyboard::Event::KeyPressed {
-                key: Key::Named(key),
-                modified_key: Key::Named(key),
-                physical_key,
-                location,
-                modifiers,
-                text: None,
-                repeat,
-            })
-        }
     }
 
     #[test]

@@ -22,6 +22,8 @@ pub mod wire;
 pub mod wlactivate;
 
 pub mod app;
+#[cfg(test)]
+pub(crate) mod screen;
 pub mod view;
 
 pub use cli::{HudCli, run_cli};

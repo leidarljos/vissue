@@ -710,7 +710,7 @@ const TAB_TITLES_W: f32 = 250.0;
 /// The width to give the tab bar for a pane this wide. The bar reserves about
 /// twice what a title takes and puts the tabs beyond that into a list without a
 /// label, which hid `recall` on the overlay. Zero asks it for every title.
-pub(crate) fn tab_strip_width(pane: f32) -> f32 {
+fn tab_strip_width(pane: f32) -> f32 {
     if pane >= TAB_TITLES_W { 0.0 } else { pane }
 }
 
@@ -1377,15 +1377,15 @@ mod tests {
 
     #[test]
     fn the_overlay_names_every_detail_tab() {
-        let titles: Vec<String> = DetailTab::ALL
-            .iter()
-            .map(|t| t.label().to_string())
-            .collect();
-        let shown =
-            |pane| icedtea::widget::tab_visible_count(&titles, crate::view::tab_strip_width(pane));
-        // The side pane of the 960 px overlay.
-        assert_eq!(shown(352.0), DetailTab::ALL.len());
-        assert!(shown(120.0) < DetailTab::ALL.len(), "too narrow for all");
+        let mut screen = crate::screen::Screen::in_the_project();
+        let texts = screen.texts();
+        for tab in DetailTab::ALL {
+            assert!(
+                texts.iter().any(|(text, _)| text == tab.label()),
+                "no {} on the screen: {texts:?}",
+                tab.label()
+            );
+        }
     }
 
     /// The toolkit gives two variants one face, so the faces are compared and
