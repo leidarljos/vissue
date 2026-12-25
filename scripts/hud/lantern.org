@@ -1,0 +1,117 @@
+#+TITLE: lantern issues
+#+VISSUE: 1
+#+CATEGORY: lantern
+#+FILETAGS: :issues:lantern:noexport:
+#+TAGS: { bug(b) feature(f) task(t) chore(c) plan(p) }
+#+TAGS: docs(d)
+#+PRIORITIES: A C C
+#+DESCRIPTION: An invented lighthouse, the project walkthrough.py opens. "@-3" stands for the day three days ago.
+#+TODO: TODO STARTED BLOCKED | DONE CANCELLED
+
+* TODO [#A] Run the lamp unattended for one winter                     :plan:
+:PROPERTIES:
+:ID:         lantern-w1nt
+:CREATED:    [@-40]
+:TYPE:       task
+:END:
+
+Done when the keeper can leave on Friday and find the lamp lit on Monday.
+
+* STARTED [#A] Order the lamp changes by the hour they are due      :feature:
+DEADLINE: <@+2>
+:PROPERTIES:
+:ID:         lantern-0rdr
+:CREATED:    [@-12]
+:TYPE:       feature
+:PARENT:     lantern-w1nt
+:BLOCKED_BY: lantern-h0ur
+:CLAIMED_BY: mira
+:CLAIMED_AT: [@-1 09:12]
+:END:
+:LOGBOOK:
+- Note: "The almanac counts from noon, so the first change of a day can fall on the day before." [@-1 11:05]
+CLOCK: [@-1 09:12]--[@-1 10:42] =>  1:30
+- State "STARTED" from "TODO" [@-1 09:12]
+:END:
+
+The queue holds one entry per lamp. The entry with the smallest hour goes
+first, and two entries with the same hour keep the order they were added in.
+
+- Read the hours from the almanac, not from the clock on the wall.
+- A lamp without an hour goes last.
+
+* TODO [#B] Warn the keeper an hour before the spare lamp runs out of hours, and name the shelf that holds the next one :feature:
+:PROPERTIES:
+:ID:         lantern-5hlf
+:CREATED:    [@-11]
+:TYPE:       feature
+:PARENT:     lantern-0rdr
+:END:
+
+One line on the panel is enough. The horn stays quiet.
+
+* TODO [#C] Keep the old lamp order in the station book                :chore:
+:PROPERTIES:
+:ID:         lantern-b00k
+:CREATED:    [@-11]
+:TYPE:       chore
+:PARENT:     lantern-0rdr
+:END:
+
+* BLOCKED [#B] Switch to the spare lamp when the main one fails      :feature:
+:PROPERTIES:
+:ID:         lantern-5par
+:CREATED:    [@-10]
+:TYPE:       feature
+:PARENT:     lantern-w1nt
+:BLOCKED_BY: lantern-0rdr
+:END:
+:LOGBOOK:
+- State "BLOCKED" from "TODO" [@-9 14:20]
+:END:
+
+Waits for the order of the lamp changes, since the spare takes the next hour.
+
+* DONE [#B] Read the lamp hours from the almanac                     :feature:
+:PROPERTIES:
+:ID:         lantern-h0ur
+:CREATED:    [@-20]
+:TYPE:       feature
+:PARENT:     lantern-w1nt
+:DEEDS:      deed-patch-almanac-hours deed-report-hours-checked
+:END:
+:LOGBOOK:
+- Note: "Checked against the printed almanac for a year: no hour differs." [@-3 17:31]
+- State "DONE" from "STARTED" [@-3 17:30]
+- State "STARTED" from "TODO" [@-6 08:30]
+:END:
+
+* TODO [#A] Fog horn sounds twice when the wind turns                    :bug:
+DEADLINE: <@-1>
+:PROPERTIES:
+:ID:         lantern-h0rn
+:CREATED:    [@-4]
+:TYPE:       bug
+:END:
+
+Seen on two nights with the wind going from west to north. The second blast
+comes four seconds after the first.
+
+* TODO [#B] Draw the lamp room for a new keeper                         :docs:
+SCHEDULED: <@+5>
+:PROPERTIES:
+:ID:         lantern-r00m
+:CREATED:    [@-7]
+:TYPE:       docs
+:END:
+
+* CANCELLED [#C] Ring the bell when the lamp changes                   :chore:
+:PROPERTIES:
+:ID:         lantern-b3ll
+:CREATED:    [@-18]
+:TYPE:       chore
+:END:
+:LOGBOOK:
+- Note: "The village asked for quiet nights." [@-15 13:20]
+- State "CANCELLED" from "TODO" [@-15 13:20]
+:END:
