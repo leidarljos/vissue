@@ -32,8 +32,8 @@ impl CoreBackend {
     ///
     /// Returns an error if a project file cannot be read or parsed.
     pub fn open(layout: Layout, identity: impl Into<String>) -> Result<Self, Error> {
-        let recs = load_recs(&layout)?;
         let generation = events::generation(&layout);
+        let recs = load_recs(&layout)?;
         Ok(Self {
             layout,
             identity: identity.into(),
@@ -42,11 +42,14 @@ impl CoreBackend {
         })
     }
 
+    /// The generation comes before the files. A write between the two is then a
+    /// newer generation at the next look, and not a change taken for read. The
+    /// lock spans both, since a board may look from a second thread.
     fn reload(&self) -> Result<(), Error> {
-        let recs = load_recs(&self.layout)?;
-        *self.recs.lock().expect("core recs") = recs;
-        self.generation
-            .store(events::generation(&self.layout), Ordering::SeqCst);
+        let mut recs = self.recs.lock().expect("core recs");
+        let generation = events::generation(&self.layout);
+        *recs = load_recs(&self.layout)?;
+        self.generation.store(generation, Ordering::SeqCst);
         Ok(())
     }
 
