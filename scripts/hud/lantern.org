@@ -7,11 +7,11 @@
 #+PRIORITIES: A C C
 #+TODO: TODO STARTED BLOCKED | DONE CANCELLED
 
-* TODO [#A] Run the lamp unattended for one winter                :plan:task:
+* TODO [#A] Run the lamp unattended for one winter                     :plan:
 :PROPERTIES:
 :ID:         lantern-w1nt
 :CREATED:    [@-40]
-:TYPE:       task
+:TYPE:       plan
 :END:
 
 Done when the keeper can leave on Friday and find the lamp lit on Monday.
