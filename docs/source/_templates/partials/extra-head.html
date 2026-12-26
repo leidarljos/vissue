@@ -21,8 +21,15 @@
 <!-- Antics analytics -->
 <script defer src="https://antics-api.turtletech.us/antics.js" data-token="ee53ef6582314f878dff611827cd1028" data-errors="true"></script>
 <script>window.antics=window.antics||{event:function(){}};document.addEventListener('click',function(e){var a=e.target.closest('a');if(a&&a.hostname&&a.hostname!==location.hostname)antics.event('Outbound Link',{url:a.href});});</script>
-<script defer src="{{ pathto('_static/sembr.js', 1) }}"></script>
 <script defer src="https://snapper.turtletech.us/sembr.js" data-sembr-engine="wasm"></script>
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+  if (window.toggleSembr) return;
+  const fallback = document.createElement("script");
+  fallback.src = {{ pathto('_static/sembr.js', 1) | tojson }};
+  document.head.append(fallback);
+}, { once: true });
+</script>
 <style>
 .manual-services{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:.5rem 1rem;padding:1rem 0;max-width:100%;box-sizing:border-box}
 .manual-services a{display:inline-flex;align-items:center;min-height:44px;max-width:100%}
