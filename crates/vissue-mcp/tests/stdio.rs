@@ -101,10 +101,14 @@ impl Server {
     }
 
     fn handshake(&mut self) -> Value {
+        self.handshake_at("2024-11-05")
+    }
+
+    fn handshake_at(&mut self, protocol_version: &str) -> Value {
         let init = self.request(
             "initialize",
             json!({
-                "protocolVersion": "2024-11-05",
+                "protocolVersion": protocol_version,
                 "capabilities": {},
                 "clientInfo": {"name": "vissue-stdio-test", "version": "0"},
             }),
@@ -295,6 +299,65 @@ fn a_read_tool_answers_over_the_pipe() {
         .expect("org");
     assert!(org.starts_with("* "), "{org}");
     assert!(org.contains(":ID:"), "{org}");
+}
+
+/// The list and ready rows are a JSON array. Before protocol 2026-07-28 a
+/// client accepts only an object as `structuredContent` or `outputSchema`
+/// (SEP-2106, modelcontextprotocol/rust-sdk#933), so on those versions the
+/// rows have to arrive as the one text block.
+#[test]
+fn rows_reach_a_client_on_every_protocol_version() {
+    for requested in ["2025-06-18", "2026-07-28"] {
+        let mut server = Server::start(&fixture_root());
+        let init = server.handshake_at(requested);
+        let negotiated = init["result"]["protocolVersion"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no protocol version: {init}"))
+            .to_string();
+        let legacy = negotiated.as_str() < "2026-07-28";
+
+        let listed = server.request("tools/list", json!({}));
+        for tool in listed["result"]["tools"].as_array().expect("tools") {
+            if let Some(schema) = tool.get("outputSchema") {
+                assert!(
+                    !legacy || schema["type"] == "object",
+                    "{negotiated}: a non-object output schema: {tool}"
+                );
+            }
+        }
+
+        for (name, rows_expected) in [("vissue_list", None), ("vissue_ready", Some(3))] {
+            let reply = server.request("tools/call", json!({"name": name, "arguments": {}}));
+            assert!(reply.get("error").is_none(), "{negotiated} {name}: {reply}");
+            let result = &reply["result"];
+            assert!(
+                !result["isError"].as_bool().unwrap_or(false),
+                "{negotiated} {name}: {result}"
+            );
+            let blocks = result["content"].as_array().expect("content");
+            assert_eq!(blocks.len(), 1, "{negotiated} {name}: {result}");
+            let rows: Value = serde_json::from_str(blocks[0]["text"].as_str().unwrap_or_default())
+                .unwrap_or_else(|err| panic!("{negotiated} {name}: {err}: {result}"));
+            let array = rows
+                .as_array()
+                .unwrap_or_else(|| panic!("{negotiated} {name}: not rows: {rows}"));
+            assert!(!array.is_empty(), "{negotiated} {name}: no rows");
+            assert!(
+                array.iter().all(|row| row["id"].is_string()),
+                "{negotiated} {name}: {rows}"
+            );
+            if let Some(n) = rows_expected {
+                assert_eq!(array.len(), n, "{negotiated} {name}: {rows}");
+            }
+            if let Some(structured) = result.get("structuredContent") {
+                assert!(
+                    !legacy || structured.is_object(),
+                    "{negotiated} {name}: non-object structuredContent: {result}"
+                );
+                assert_eq!(structured, &rows, "{negotiated} {name}: {result}");
+            }
+        }
+    }
 }
 
 /// The tool result is what the caller is shown. This server's stderr is
