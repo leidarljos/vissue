@@ -1040,7 +1040,7 @@ impl IssueDoc {
     /// Tell pollers the file moved. The event files live beside the project
     /// directories, which is this file's grandparent. Failure here is not a
     /// failed write: the issue is already on disk.
-    fn announce_write(&self) {
+    pub(crate) fn announce_write(&self) {
         if !crate::events::enabled() {
             return;
         }
@@ -2216,8 +2216,7 @@ pub fn collect_issue_ids_under(
         .into_par_iter()
         .map(|name| {
             let board = dir.join(name).join("issues.org");
-            let mut ids = crate::ledger::file_ids(&board)?;
-            ids.extend(crate::sealed::list_sealed_ids(&board)?);
+            let mut ids = crate::sealed::ids_by_name(&board)?;
             let text = read_if_there(&board)?;
             if text.contains(&prefix) {
                 ids.extend(org_ids(&text).map(str::to_string));

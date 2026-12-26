@@ -1,0 +1,1 @@
+`vissue normalize`, `vissue migrate-ledger`, `vissue release --holder` and `vissue secret rekey --all` write to the tracker `--root` names and to no other. They also rewrote every tracker a route of the user's configuration names. Without `--root` they still cover all of them, report each one under its directory, and go on to the next when one fails.

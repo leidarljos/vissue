@@ -78,6 +78,10 @@ fn io_is_broken_pipe(io: &std::io::Error) -> bool {
 )]
 struct Cli {
     /// Tracker root. Falls back to ISSUE_ROOT, VISSUE_ROOT, then the current directory.
+    ///
+    /// A project that a route names stays on the tracker of its route. A
+    /// command that rewrites whole trackers, such as `normalize` or
+    /// `migrate-ledger`, writes to the one named here and to no other.
     #[arg(long, global = true)]
     root: Option<PathBuf>,
 
@@ -2246,6 +2250,11 @@ fn run() -> Result<()> {
         router.default_layout().require_tracker()?;
     }
     let layout = router.default_layout().clone();
+    let whole = if cli.root.is_some() {
+        Whole::Named
+    } else {
+        Whole::Routed
+    };
 
     match cli.command {
         Command::Create {
@@ -2475,7 +2484,13 @@ fn run() -> Result<()> {
             why,
         } => emit!(
             "{}",
-            release_holder_routed(&router, &holder, older_than, why.as_deref(), dry_run)?
+            whole.report(&router, |layout| Ok(ops::release_holder(
+                layout,
+                &holder,
+                older_than,
+                why.as_deref(),
+                dry_run
+            )?))?
         ),
         Command::Deed { id, add, remove } => {
             let found = layout_for_id(&router, &id)?;
@@ -2682,6 +2697,7 @@ fn run() -> Result<()> {
             "{}",
             migrate_routed(
                 &router,
+                whole,
                 project.as_deref(),
                 dry_run,
                 freeze_shows.as_deref()
@@ -2841,7 +2857,7 @@ fn run() -> Result<()> {
         Command::Normalize { project, dry_run } => {
             emit!(
                 "{}",
-                normalize_routed(&router, project.as_deref(), dry_run)?
+                normalize_routed(&router, whole, project.as_deref(), dry_run)?
             )
         }
         Command::Digest {
@@ -2993,7 +3009,7 @@ fn run() -> Result<()> {
             emit!("{}", sealed::unseal_issue(&found, &id, drop_secrets)?);
         }
         Command::Secret(args) => {
-            run_secret(&router, &layout, args.action)?;
+            run_secret(&router, whole, &layout, args.action)?;
         }
         // Answered before the router is built; git runs it anywhere.
         Command::MergeDriver { .. } => {}
@@ -3949,22 +3965,73 @@ fn agenda_rows_routed(
     Ok(vissue_core::catalog::agenda_rows_from(&recs, days, None)?)
 }
 
-fn normalize_routed(router: &Router, project: Option<&str>, dry_run: bool) -> Result<String> {
-    let mut out = String::new();
-    if let Some(name) = project {
-        let pref = router.route(name);
-        out.push_str(&ops::normalize(&pref.layout, Some(&pref.dir), dry_run)?);
-    } else {
-        for layout in router.unique_layouts() {
-            out.push_str(&ops::normalize(layout, None, dry_run)?);
-        }
-    }
-    Ok(out)
+/// The trackers a command covers that rewrites whole trackers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Whole {
+    /// The one `--root` names.
+    Named,
+    /// Every one the routes name, the default first.
+    Routed,
 }
 
-/// `migrate-ledger` over one project, or over every tracker the routes name.
+impl Whole {
+    fn layouts(self, router: &Router) -> Vec<&Layout> {
+        match self {
+            Self::Named => vec![router.default_layout()],
+            Self::Routed => router.unique_layouts(),
+        }
+    }
+
+    /// Run `rewrite` on each tracker and join the reports, each under the
+    /// directory it speaks of when there are several.
+    ///
+    /// A tracker that fails does not keep the others from their turn, and the
+    /// error holds the reports of those that were written.
+    fn report(
+        self,
+        router: &Router,
+        rewrite: impl Fn(&Layout) -> Result<String>,
+    ) -> Result<String> {
+        let layouts = self.layouts(router);
+        if let [only] = layouts[..] {
+            return rewrite(only);
+        }
+        let mut said = String::new();
+        let mut failed = false;
+        for layout in layouts {
+            said.push_str(&format!("{}:\n", layout.projects_dir().display()));
+            match rewrite(layout) {
+                Ok(report) => said.push_str(&report),
+                Err(err) => {
+                    failed = true;
+                    said.push_str(&format!("{err:#}\n"));
+                }
+            }
+        }
+        if failed {
+            bail!("{}", said.trim_end());
+        }
+        Ok(said)
+    }
+}
+
+fn normalize_routed(
+    router: &Router,
+    whole: Whole,
+    project: Option<&str>,
+    dry_run: bool,
+) -> Result<String> {
+    if let Some(name) = project {
+        let pref = router.route(name);
+        return Ok(ops::normalize(&pref.layout, Some(&pref.dir), dry_run)?);
+    }
+    whole.report(router, |layout| Ok(ops::normalize(layout, None, dry_run)?))
+}
+
+/// `migrate-ledger` over one project, or over the trackers of `whole`.
 fn migrate_routed(
     router: &Router,
+    whole: Whole,
     project: Option<&str>,
     dry_run: bool,
     freeze_shows: Option<&std::path::Path>,
@@ -3972,7 +4039,7 @@ fn migrate_routed(
     use vissue_core::ledger;
 
     if let Some(dir) = freeze_shows {
-        return Ok(ledger::migrate_frozen(&router.unique_layouts(), dir)?);
+        return Ok(ledger::migrate_frozen(&whole.layouts(router), dir)?);
     }
     if let Some(name) = project {
         let pref = router.route(name);
@@ -3982,33 +4049,13 @@ fn migrate_routed(
             dry_run,
         )?);
     }
-    let mut out = String::new();
-    for layout in router.unique_layouts() {
-        out.push_str(&ledger::migrate(layout, dry_run)?);
-    }
-    Ok(out)
+    whole.report(router, |layout| Ok(ledger::migrate(layout, dry_run)?))
 }
 
 fn hygiene_routed(router: &Router, stale_days: Option<i64>) -> Result<String> {
     let mut out = String::new();
     for layout in router.unique_layouts() {
         out.push_str(&agent::hygiene(layout, stale_days)?);
-    }
-    Ok(out)
-}
-
-fn release_holder_routed(
-    router: &Router,
-    holder: &str,
-    older_than: Option<i64>,
-    why: Option<&str>,
-    dry_run: bool,
-) -> Result<String> {
-    let mut out = String::new();
-    for layout in router.unique_layouts() {
-        out.push_str(&ops::release_holder(
-            layout, holder, older_than, why, dry_run,
-        )?);
     }
     Ok(out)
 }
@@ -4158,7 +4205,7 @@ fn run_init(
 }
 
 #[allow(clippy::cognitive_complexity)]
-fn run_secret(router: &Router, layout: &Layout, action: SecretAction) -> Result<()> {
+fn run_secret(router: &Router, whole: Whole, layout: &Layout, action: SecretAction) -> Result<()> {
     match action {
         SecretAction::Keygen {
             out,
@@ -4365,7 +4412,7 @@ fn run_secret(router: &Router, layout: &Layout, action: SecretAction) -> Result<
                     target_fingerprint: String::new(),
                     dry_run,
                 };
-                for one in router.unique_layouts() {
+                for one in whole.layouts(router) {
                     let part = sealed::rekey_all(one, scope.as_deref(), false, dry_run)?;
                     agg.issues_inspected += part.issues_inspected;
                     agg.records_rekeyed += part.records_rekeyed;
