@@ -2525,9 +2525,11 @@ inbox = "inbox.org"
         let inbox = dir.path().join("inbox.org");
         let server = VissueServer::with_layout(layout);
         let id = "alpha-1234";
-        let args = || Parameters(IdArgs {
-            issue_id: id.into(),
-        });
+        let args = || {
+            Parameters(IdArgs {
+                issue_id: id.into(),
+            })
+        };
         assert!(server.read_issue(id).is_err());
         std::fs::write(&inbox, format!("#+TITLE: Inbox\n{org}")).unwrap();
         assert_eq!(server.read_issue(id).unwrap(), org);

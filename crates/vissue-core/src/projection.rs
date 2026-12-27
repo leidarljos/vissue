@@ -451,7 +451,10 @@ mirror = "later.org"
         .unwrap();
         let (board, heading) = find_in_mirrors(root, "alpha-new1").unwrap();
         assert_eq!(board.project, "beta");
-        assert_eq!(heading, "* DONE Moved\n:PROPERTIES:\n:ID: alpha-new1\n:END:\n");
+        assert_eq!(
+            heading,
+            "* DONE Moved\n:PROPERTIES:\n:ID: alpha-new1\n:END:\n"
+        );
         let detail = projected_detail(root, "alpha-new1").unwrap();
         assert_eq!(detail.state, "DONE");
         assert!(detail.file.ends_with("later.org:2-5"));
