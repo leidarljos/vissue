@@ -180,6 +180,41 @@ fn the_driver_leaves_a_text_conflict_when_a_side_does_not_parse() {
 }
 
 #[test]
+fn projected_json_names_the_issue_and_preserves_literal_stars() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("Issues")).unwrap();
+    fs::write(
+        root.join("vissue.toml"),
+        "prefix = \"Issues\"\n[[projection.board]]\nproject = \"alpha\"\n\
+         mirror = \"mirror.org\"\ninbox = \"inbox.org\"\n",
+    )
+    .unwrap();
+    let issue = "* DONE [#A] API report at 10:30 [1/2] :work:\n\
+                 :PROPERTIES:\n:ID: alpha-head\n:END:\n\
+                 *emphasis* and **literal**\n** Steps\n\
+                 #+begin_src text\n** Example\n#+end_src\n";
+    let mirror = format!("* alpha\n*{}", issue.replace("\n** Steps", "\n*** Steps"));
+    let pending = "* TODO [#C] API review :bug:\n:PROPERTIES:\n:ID: alpha-wait\n:END:\n";
+    fs::write(root.join("mirror.org"), &mirror).unwrap();
+    fs::write(root.join("inbox.org"), pending).unwrap();
+    for (id, title, org) in [
+        ("alpha-head", "API report at 10:30", issue),
+        ("alpha-wait", "API review", pending),
+    ] {
+        let result = vissue_in(root, &["show", id, "--json"]);
+        assert!(result.status.success(), "{}", text(&result));
+        let card: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(card["id"], id);
+        assert_eq!(card["title"], title);
+        assert_eq!(card["org"], org);
+        assert_eq!(card["projected"], true);
+    }
+    assert_eq!(fs::read_to_string(root.join("mirror.org")).unwrap(), mirror);
+    assert_eq!(fs::read_to_string(root.join("inbox.org")).unwrap(), pending);
+}
+
+#[test]
 fn a_filed_child_answers_immediately_without_folding_or_writing() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

@@ -466,7 +466,9 @@ You can run =vissue show ID= as soon as =create= files a heading in a
 board's inbox. The reader checks all mirrors first. When none has the
 ID, it returns the pending heading from the inbox. A folded heading
 with a receipt no longer counts as pending. The lookup leaves the
-files unchanged.
+files unchanged. The JSON card includes the title without the state,
+priority, progress counter or tags. Its =org= field keeps that information
+and preserves literal stars in the body.
 
 Use =show ID --org= to save the heading. The command writes the
 destination for new work to standard error. The issue detail tool

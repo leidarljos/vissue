@@ -1830,6 +1830,7 @@ fn run_show(router: &Router, id: &str, json: bool, org: bool, secrets: bool) -> 
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "id": id,
+                        "title": projection::projected_title(&text),
                         "projected": true,
                         "project": board.project,
                         "source": board.source,
