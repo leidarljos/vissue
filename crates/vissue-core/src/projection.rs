@@ -379,7 +379,11 @@ pub fn find_in_mirrors(repo: &Path, id: &str) -> Option<(Board, String)> {
 /// Read the title from the same heading a projected card displays.
 #[must_use]
 pub fn projected_title(org: &str) -> String {
-    let line = org.lines().next().unwrap_or_default().trim_start_matches('*');
+    let line = org
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches('*');
     let keywords = crate::org::todo_keywords_from_preamble("");
     let bits = crate::org::parse_headline_bits(line, &keywords);
     let (title, _) = crate::model::split_headline_tags(bits.rest);
