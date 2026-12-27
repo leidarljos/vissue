@@ -462,6 +462,17 @@ $ vissue show ljos-kcd6
 read-only projection of ljos from vault; write discovered work to Software/ljos/inbox.org
 #+end_src
 
+You can run =vissue show ID= as soon as =create= files a heading in a
+board's inbox. The reader checks all mirrors first. When none has the
+ID, it returns the pending heading from the inbox. A folded heading
+with a receipt no longer counts as pending. The lookup leaves the
+files unchanged.
+
+Use =show ID --org= to save the heading. The command writes the
+destination for new work to standard error. The issue detail tool
+and the Org resource read the same projection. To edit the issue,
+use the source tracker.
+
 A claims line is =* TODO claim ID as AGENT=, =* TODO release ID as
 AGENT= or =* TODO done ID as AGENT=; the verb stamps each applied line to
 DONE with its result, so the file is its own receipt and applying twice

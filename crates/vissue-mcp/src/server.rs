@@ -471,11 +471,14 @@ impl VissueServer {
     ) -> Result<Json<IssueDetail>, McpError> {
         let server = self.clone();
         self.run_blocking(move || {
-            structured(
-                server
-                    .cached_catalog_for_id(&args.issue_id)
-                    .and_then(|(_, cat)| cat.service().detail(&args.issue_id)),
-            )
+            let id = &args.issue_id;
+            structured(match server.cached_catalog_for_id(id) {
+                Ok((_, cat)) => cat.service().detail(id),
+                Err(Error::IssueNotFound { .. }) => {
+                    vissue_core::projection::projected_detail(server.layout.root(), id)
+                }
+                Err(err) => Err(err),
+            })
         })
         .await
     }
@@ -1159,9 +1162,7 @@ impl VissueServer {
             // stderr is not part of that result, so the label has to lead the
             // heading here. `show --org` and a satchel still write the heading
             // alone and put the same line on stderr.
-            let org = server
-                .cached_catalog_for_id(&args.issue_id)
-                .and_then(|(_, cat)| agent::org_text_in(&cat.issues, &args.issue_id));
+            let org = server.issue_org(&args.issue_id);
             text(
                 org.map(|org| match catalog::secret_warning(&args.issue_id, &org) {
                     Some(label) => format!("{label}\n{org}"),
@@ -2255,10 +2256,22 @@ impl VissueServer {
         report::count_in(&recs, None, state, ready)
     }
 
+    /// Keep projected reads separate from the catalog used for mutations.
+    fn issue_org(&self, id: &str) -> vissue_core::Result<String> {
+        match self.cached_catalog_for_id(id) {
+            Ok((_, cat)) => agent::org_text_in(&cat.issues, id),
+            Err(err @ Error::IssueNotFound { .. }) => {
+                vissue_core::projection::find_in_mirrors(self.layout.root(), id)
+                    .map(|(_, org)| org)
+                    .ok_or(err)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     /// One issue's org text, addressed rather than queried.
     fn read_issue(&self, id: &str) -> Result<String, McpError> {
-        self.cached_catalog_for_id(id)
-            .and_then(|(_, cat)| agent::org_text_in(&cat.issues, id))
+        self.issue_org(id)
             .map_err(|e| McpError::resource_not_found(format!("{e}"), None))
     }
 
@@ -2492,6 +2505,52 @@ impl ServerHandler for VissueServer {
 mod tests {
     use super::*;
     use vissue_core::config::DEFAULT_PREFIX;
+
+    #[tokio::test]
+    async fn pending_issues_read_through_the_tools_and_resource_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path(), DEFAULT_PREFIX);
+        std::fs::create_dir_all(layout.projects_dir()).unwrap();
+        std::fs::write(
+            dir.path().join("vissue.toml"),
+            r#"[[projection.board]]
+project = "alpha"
+source = "upstream"
+mirror = "mirror.org"
+inbox = "inbox.org"
+"#,
+        )
+        .unwrap();
+        let org = "* TODO [#A] Read me\n:PROPERTIES:\n:ID: alpha-1234\n:END:\nBody.\n";
+        let inbox = dir.path().join("inbox.org");
+        let server = VissueServer::with_layout(layout);
+        let id = "alpha-1234";
+        let args = || Parameters(IdArgs {
+            issue_id: id.into(),
+        });
+        assert!(server.read_issue(id).is_err());
+        std::fs::write(&inbox, format!("#+TITLE: Inbox\n{org}")).unwrap();
+        assert_eq!(server.read_issue(id).unwrap(), org);
+        let shown = server.vissue_show(args()).await.unwrap().0;
+        assert_eq!(shown.id, id);
+        assert_eq!(shown.title, "Read me");
+        assert_eq!(shown.priority, "A");
+        assert_eq!((shown.line_start, shown.line_end), (2, 6));
+        assert!(shown.file.ends_with("inbox.org:2-6"));
+        let output = server.vissue_org(args()).await.unwrap();
+        assert_eq!(output.content[0].as_text().unwrap().text, org);
+        assert!(matches!(
+            server.layout_for_id(id),
+            Err(Error::IssueNotFound { .. })
+        ));
+        assert_eq!(
+            std::fs::read_to_string(&inbox).unwrap(),
+            format!("#+TITLE: Inbox\n{org}")
+        );
+        std::fs::write(&inbox, org.replace("* TODO", "* DONE")).unwrap();
+        assert!(server.vissue_show(args()).await.is_err());
+        assert!(server.read_issue(id).is_err());
+    }
 
     /// The tools an agent uses to work a node: recall before, deed after.
     #[tokio::test]

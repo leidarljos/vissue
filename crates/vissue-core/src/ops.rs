@@ -2559,32 +2559,22 @@ fn deed_list_text(id: &str, cited: &[String]) -> String {
     out
 }
 
-/// Fold an inbox-convention org file into tracked issues.
-///
-/// Each top-level `* TODO <title>` heading that does not already carry a
-/// `:VISSUE_ID:` line becomes an issue in `project` (body = the heading's
-/// text up to the next heading). The heading is then flipped to DONE and
-/// stamped with the assigned id in place, so a second run is a no-op:
-/// stamped headings are skipped, and folding is idempotent.
-///
-/// # Errors
-///
-/// Returns an error if the inbox cannot be read or written, `project` cannot
-/// be resolved, or creating a folded issue fails. Headings already stamped
-/// before a failure stay stamped.
-pub fn fold(layout: &Layout, inbox: &std::path::Path, project: &str) -> Result<String> {
-    let project = resolve_existing_project_case(layout, project)?;
-    let text = std::fs::read_to_string(inbox)
-        .with_context(|| format!("read inbox {}", inbox.display()))?;
-    let lines: Vec<String> = text.lines().map(str::to_string).collect();
+struct InboxEntry<'a> {
+    line: usize,
+    end: usize,
+    title: &'a str,
+}
 
-    struct Entry {
-        line: usize,
-        title: String,
-        body: String,
-        stamped: bool,
+impl InboxEntry<'_> {
+    fn parse(&self, lines: &[String]) -> InboxHeading {
+        let body = lines[self.line + 1..self.end].join("\n");
+        inbox_heading(self.title, body.trim())
     }
-    let mut entries: Vec<Entry> = Vec::new();
+}
+
+/// Lookup and folding agree on which entries still belong to the inbox.
+fn pending_entries(lines: &[String]) -> Vec<InboxEntry<'_>> {
+    let mut entries = Vec::new();
     let mut i = 0;
     let mut nest = crate::org::OrgScan::new();
     while i < lines.len() {
@@ -2605,21 +2595,52 @@ pub fn fold(layout: &Layout, inbox: &std::path::Path, project: &str) -> Result<S
                 }
                 j
             };
-            let stamped = lines[start..end]
+            if !lines[start..end]
                 .iter()
-                .any(|l| l.trim_start().starts_with(":VISSUE_ID:"));
-            let body = lines[start..end].join("\n").trim().to_string();
-            entries.push(Entry {
-                line: i,
-                title: title.trim().to_string(),
-                body,
-                stamped,
-            });
+                .any(|l| l.trim_start().starts_with(":VISSUE_ID:"))
+            {
+                entries.push(InboxEntry {
+                    line: i,
+                    end,
+                    title: title.trim(),
+                });
+            }
             i = end;
         } else {
             i += 1;
         }
     }
+    entries
+}
+
+/// Return the source line and unchanged heading for an ID still awaiting a fold.
+pub(crate) fn pending_heading(text: &str, id: &str) -> Option<(usize, String)> {
+    let lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let found = pending_entries(&lines)
+        .into_iter()
+        .find(|e| e.parse(&lines).props.get("ID").is_some_and(|v| v == id))?;
+    Some((found.line, lines[found.line..found.end].join("\n") + "\n"))
+}
+
+/// Fold an inbox-convention org file into tracked issues.
+///
+/// Each top-level `* TODO <title>` heading that does not already carry a
+/// `:VISSUE_ID:` line becomes an issue in `project` (body = the heading's
+/// text up to the next heading). The heading is then flipped to DONE and
+/// stamped with the assigned id in place, so a second run is a no-op:
+/// stamped headings are skipped, and folding is idempotent.
+///
+/// # Errors
+///
+/// Returns an error if the inbox cannot be read or written, `project` cannot
+/// be resolved, or creating a folded issue fails. Headings already stamped
+/// before a failure stay stamped.
+pub fn fold(layout: &Layout, inbox: &std::path::Path, project: &str) -> Result<String> {
+    let project = resolve_existing_project_case(layout, project)?;
+    let text = std::fs::read_to_string(inbox)
+        .with_context(|| format!("read inbox {}", inbox.display()))?;
+    let lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let entries = pending_entries(&lines);
 
     // Stamping inserts lines, so rewrite from the bottom up to keep the
     // recorded line numbers valid.
@@ -2627,11 +2648,8 @@ pub fn fold(layout: &Layout, inbox: &std::path::Path, project: &str) -> Result<S
     let mut created: Vec<String> = Vec::new();
     let mut failure = None;
     for e in entries.iter().rev() {
-        if e.stamped {
-            continue;
-        }
         // A heading `create` wrote here keeps its id, parent, type and tags.
-        let h = inbox_heading(&e.title, &e.body);
+        let h = e.parse(&lines);
         let tags = h.tags.join(",");
         let files = h
             .props

@@ -275,38 +275,121 @@ fn apply_claims(source: &Layout, path: &Path, lines: &mut Vec<String>) -> Result
     Ok(changed)
 }
 
-/// An id that lives in one of the repository's mirrors: the board and the
-/// heading's text as the mirror carries it, so a reader on a machine
-/// without the source still gets an answer and is told where to write.
-#[must_use]
-pub fn find_in_mirrors(repo: &Path, id: &str) -> Option<(Board, String)> {
-    for board in boards(repo).ok()? {
+struct Projected {
+    board: Board,
+    path: PathBuf,
+    offset: usize,
+    org: String,
+}
+
+/// Search every mirror before considering a pending entry on any board.
+/// A reader can have both an updated mirror and a copy of an old inbox.
+fn projected(repo: &Path, id: &str) -> Option<Projected> {
+    let boards = boards(repo).ok()?;
+    for board in &boards {
         let path = repo.join(&board.mirror);
-        let Ok(text) = fs::read_to_string(&path) else {
+        if let Ok(text) = fs::read_to_string(&path)
+            && let Some((offset, org)) = mirror_heading(&text, id)
+        {
+            return Some(Projected {
+                board: board.clone(),
+                path,
+                offset,
+                org,
+            });
+        }
+    }
+    for board in boards {
+        let Some(inbox) = &board.inbox else {
             continue;
         };
-        let lines: Vec<&str> = text.lines().collect();
-        let Some(at) = lines.iter().position(|l| {
-            let t = l.trim();
-            t.starts_with(":ID:") && t[4..].trim() == id
-        }) else {
-            continue;
-        };
-        let start = lines[..at]
-            .iter()
-            .rposition(|l| l.starts_with("** "))
-            .unwrap_or(at);
-        let end = lines[at..]
-            .iter()
-            .position(|l| l.starts_with("** ") || l.starts_with("* "))
-            .map_or(lines.len(), |n| at + n);
-        let block: Vec<String> = lines[start..end]
-            .iter()
-            .map(|l| l.strip_prefix('*').unwrap_or(l).to_string())
-            .collect();
-        return Some((board, block.join("\n").trim_end().to_string() + "\n"));
+        let path = repo.join(inbox);
+        if let Ok(text) = fs::read_to_string(&path)
+            && let Some((offset, org)) = ops::pending_heading(&text, id)
+        {
+            return Some(Projected {
+                board,
+                path,
+                offset,
+                org,
+            });
+        }
     }
     None
+}
+
+/// The mirror gives each issue one extra star under its project.
+fn mirror_heading(text: &str, id: &str) -> Option<(usize, String)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut scan = crate::org::OrgScan::new();
+    let mut start = None;
+    let mut matched = false;
+    let mut drawer = false;
+    let mut end = lines.len();
+    for (i, line) in lines.iter().enumerate() {
+        if scan.observe(line) {
+            continue;
+        }
+        if line.starts_with("** ") || line.starts_with("* ") {
+            if matched {
+                end = i;
+                break;
+            }
+            start = line.starts_with("** ").then_some(i);
+            drawer = false;
+        } else if start.is_some() && !matched {
+            let field = line.trim();
+            if field == ":PROPERTIES:" {
+                drawer = true;
+            } else if field == ":END:" || line.starts_with("***") {
+                start = None;
+                drawer = false;
+            } else if drawer && field.strip_prefix(":ID:").is_some_and(|s| s.trim() == id) {
+                matched = true;
+            }
+        }
+    }
+    if !matched {
+        return None;
+    }
+    let start = start?;
+    let block: Vec<_> = lines[start..end]
+        .iter()
+        .map(|line| line.strip_prefix('*').unwrap_or(line))
+        .collect();
+    Some((start, block.join("\n").trim_end().to_string() + "\n"))
+}
+
+/// Read a projected heading, including work filed here before its first fold.
+/// The board tells a reader without the source where to write.
+#[must_use]
+pub fn find_in_mirrors(repo: &Path, id: &str) -> Option<(Board, String)> {
+    projected(repo, id).map(|hit| (hit.board, hit.org))
+}
+
+/// Describe a read-only projection with its actual file and line numbers.
+///
+/// # Errors
+///
+/// The ID is absent from the projections or its heading cannot be parsed.
+pub fn projected_detail(repo: &Path, id: &str) -> Result<crate::views::IssueDetail> {
+    let missing = || crate::error::Error::IssueNotFound { id: id.to_string() };
+    let hit = projected(repo, id).ok_or_else(missing)?;
+    let doc = store::IssueDoc::parse(&hit.board.project, hit.path, &hit.org)?;
+    let mut heading = doc
+        .headings
+        .into_iter()
+        .find(|h| h.id == id)
+        .ok_or_else(missing)?;
+    heading.line_start += hit.offset;
+    heading.line_end += hit.offset;
+    let record = crate::views::IssueRec {
+        project: hit.board.project,
+        heading,
+        path: doc.path,
+        tag_settings: doc.tag_settings,
+    };
+    crate::catalog::CatalogService::from_recs(&[record]).detail(id)
 }
 
 /// The one line a reader of a projected issue needs beside the heading.
@@ -329,6 +412,51 @@ pub fn projected_note(board: &Board) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_mirror_precedes_pending_work_and_only_the_drawer_id_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(
+            root.join("vissue.toml"),
+            r#"[[projection.board]]
+project = "alpha"
+mirror = "missing.org"
+inbox = "inbox.org"
+[[projection.board]]
+project = "beta"
+mirror = "later.org"
+"#,
+        )
+        .unwrap();
+        let pending = "* TODO [#B] New\n:PROPERTIES:\n:ID: alpha-new1\n:END:\nMore.\n";
+        let inbox = format!(
+            "#+begin_src text\n* TODO Example\n:PROPERTIES:\n:ID: alpha-fake\n:END:\n#+end_src\n\
+             * DONE Folded\n:VISSUE_ID: alpha-old1\n:PROPERTIES:\n:ID: alpha-old1\n:END:\n\
+             * TODO Stamped\n:VISSUE_ID: alpha-old2\n:PROPERTIES:\n:ID: alpha-old2\n:END:\n\
+             * TODO No drawer\n:ID: alpha-body\n\
+             {pending}* TODO Another\n:PROPERTIES:\n:ID: alpha-new2\n:END:\n"
+        );
+        fs::write(root.join("inbox.org"), &inbox).unwrap();
+        let (board, heading) = find_in_mirrors(root, "alpha-new1").unwrap();
+        assert_eq!(board.project, "alpha");
+        assert_eq!(heading, pending);
+        for id in ["alpha-fake", "alpha-old1", "alpha-old2", "alpha-body"] {
+            assert!(find_in_mirrors(root, id).is_none(), "{id}");
+        }
+        fs::write(
+            root.join("later.org"),
+            "* beta\n** DONE Moved\n:PROPERTIES:\n:ID: alpha-new1\n:END:\n",
+        )
+        .unwrap();
+        let (board, heading) = find_in_mirrors(root, "alpha-new1").unwrap();
+        assert_eq!(board.project, "beta");
+        assert_eq!(heading, "* DONE Moved\n:PROPERTIES:\n:ID: alpha-new1\n:END:\n");
+        let detail = projected_detail(root, "alpha-new1").unwrap();
+        assert_eq!(detail.state, "DONE");
+        assert!(detail.file.ends_with("later.org:2-5"));
+        assert_eq!(fs::read_to_string(root.join("inbox.org")).unwrap(), inbox);
+    }
 
     #[test]
     fn a_board_is_read_from_the_repository_config() {

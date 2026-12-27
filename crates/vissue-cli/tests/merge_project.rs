@@ -180,6 +180,67 @@ fn the_driver_leaves_a_text_conflict_when_a_side_does_not_parse() {
 }
 
 #[test]
+fn a_filed_child_answers_immediately_without_folding_or_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("Issues")).unwrap();
+    fs::write(
+        root.join("vissue.toml"),
+        r#"prefix = "Issues"
+[[projection.board]]
+project = "alpha"
+source = "upstream"
+mirror = "mirror.org"
+inbox = "inbox.org"
+"#,
+    )
+    .unwrap();
+    let mirror = "* alpha\n** TODO Parent\n:PROPERTIES:\n:ID: alpha-pare\n:END:\n";
+    fs::write(root.join("mirror.org"), mirror).unwrap();
+    let made = vissue_in(
+        root,
+        &[
+            "create",
+            "-p",
+            "alpha",
+            "--parent",
+            "alpha-pare",
+            "-t",
+            "bug",
+            "--body",
+            "Found while reading.",
+            "-q",
+            "File a child",
+        ],
+    );
+    assert!(made.status.success(), "{}", text(&made));
+    let child = String::from_utf8(made.stdout).unwrap();
+    let id = child.trim();
+    let inbox = root.join("inbox.org");
+    let expected = fs::read_to_string(&inbox).unwrap();
+    let shown = vissue_in(root, &["show", id, "--json"]);
+    assert!(shown.status.success(), "{}", text(&shown));
+    let card: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(card["id"], id);
+    assert_eq!(card["projected"], true);
+    assert_eq!(card["project"], "alpha");
+    assert_eq!(card["inbox"], "inbox.org");
+    assert_eq!(card["org"], expected);
+    assert!(expected.starts_with("* TODO [#B] File a child :bug:"));
+    assert!(expected.contains(":PARENT:     alpha-pare"));
+    assert!(expected.contains("Found while reading."));
+    let raw = vissue_in(root, &["show", id, "--org"]);
+    assert!(raw.status.success(), "{}", text(&raw));
+    assert_eq!(raw.stdout, expected.as_bytes());
+    assert!(String::from_utf8_lossy(&raw.stderr).contains("inbox.org"));
+    let plain = vissue_in(root, &["show", id]);
+    assert!(plain.status.success(), "{}", text(&plain));
+    assert!(text(&plain).contains("write discovered work to inbox.org"));
+    assert_eq!(fs::read_to_string(inbox).unwrap(), expected);
+    assert_eq!(fs::read_to_string(root.join("mirror.org")).unwrap(), mirror);
+}
+
+#[test]
 fn project_writes_the_mirror_and_check_then_reads_it_fresh() {
     let (dir, first, _) = tracker_repo();
     let root = dir.path();

@@ -1811,8 +1811,7 @@ fn run_show(router: &Router, id: &str, json: bool, org: bool, secrets: bool) -> 
     let found = match layout_for_id(router, id) {
         Ok(found) => found,
         Err(err) => {
-            // Not in any tracker here: a mirror this repository projects may
-            // still carry it, and the reader is told where to write.
+            // A projected issue can be in a mirror or awaiting its first fold.
             let missing = matches!(
                 err.downcast_ref::<Error>(),
                 Some(Error::IssueNotFound { .. })
@@ -1839,6 +1838,12 @@ fn run_show(router: &Router, id: &str, json: bool, org: bool, secrets: bool) -> 
                         "org": text,
                     }))?
                 );
+            } else if org {
+                if let Some(label) = vissue_core::catalog::secret_warning(id, &text) {
+                    eprintln!("{label}");
+                }
+                emit!("{text}");
+                eprintln!("{}", projection::projected_note(&board));
             } else {
                 emit!("{text}");
                 emitln!("{}", projection::projected_note(&board));
