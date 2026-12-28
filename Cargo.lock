@@ -6722,7 +6722,7 @@ name = "vissue-cli"
 version = "0.29.1"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "clap",
  "clap_complete",
@@ -6755,7 +6755,7 @@ version = "0.29.1"
 dependencies = [
  "age",
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "capnp",
  "chrono",
  "daggy",
