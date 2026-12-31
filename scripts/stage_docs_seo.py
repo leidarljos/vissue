@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Stage robots.txt, llms.txt, llms-full.txt and sitemap.xml into the built HTML."""
+"""Stage robots.txt, llms.txt, llms-full.txt, _headers, agent-skills, and sitemap.xml."""
 from __future__ import annotations
 
+import hashlib
+import json
 import pathlib
 import re
 import sys
@@ -17,6 +19,60 @@ def full_text(src: pathlib.Path, index: str, base: str) -> str:
     return "\n\n".join(parts) + "\n"
 
 
+def headers_text() -> str:
+    link = ", ".join(
+        [
+            '</llms.txt>; rel="alternate"; type="text/markdown"',
+            '</llms-full.txt>; rel="alternate"; type="text/markdown"',
+            '</.well-known/agent-skills/index.json>; rel="service-doc"; type="application/json"',
+            '</sitemap.xml>; rel="sitemap"; type="application/xml"',
+        ]
+    )
+    return (
+        "/*\n"
+        "  Vary: Accept\n"
+        f"  Link: {link}\n\n"
+        "/llms.txt\n"
+        "  Content-Type: text/markdown; charset=utf-8\n"
+        "  Access-Control-Allow-Origin: *\n"
+        "  Cache-Control: public, max-age=3600\n\n"
+        "/llms-full.txt\n"
+        "  Content-Type: text/markdown; charset=utf-8\n"
+        "  Access-Control-Allow-Origin: *\n"
+        "  Cache-Control: public, max-age=3600\n\n"
+        "/.well-known/agent-skills/index.json\n"
+        "  Content-Type: application/json; charset=utf-8\n"
+        "  Access-Control-Allow-Origin: *\n"
+        "  Cache-Control: public, max-age=3600\n"
+    )
+
+
+def agent_skills_payload(base: str, guide_bytes: bytes, full_bytes: bytes) -> dict[str, object]:
+    base_url = base.rstrip("/")
+    return {
+        "$schema": "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+        "skills": [
+            {
+                "name": "vissue-guide",
+                "type": "guide",
+                "description": (
+                    "Concise CLI reference, org-mode issue tracker model, and workflows "
+                    "for vissue."
+                ),
+                "url": f"{base_url}/llms.txt",
+                "digest": f"sha256:{hashlib.sha256(guide_bytes).hexdigest()}",
+            },
+            {
+                "name": "vissue-full-reference",
+                "type": "guide",
+                "description": "Complete concatenated vissue documentation manual in Markdown.",
+                "url": f"{base_url}/llms-full.txt",
+                "digest": f"sha256:{hashlib.sha256(full_bytes).hexdigest()}",
+            },
+        ],
+    }
+
+
 def main() -> int:
     if len(sys.argv) != 4:
         print(f"usage: {sys.argv[0]} <docs_source> <docs_build> <base_url>", file=sys.stderr)
@@ -29,10 +85,19 @@ def main() -> int:
     # address names that one.
     written = re.search(r"^Documentation: (\S+)$", index, re.M).group(1)
     index = index.replace(written, base)
+    full = full_text(src, index, base)
     robots = (src / "robots.txt").read_text(encoding="utf-8").replace(written, base)
     (out / "robots.txt").write_text(robots, encoding="utf-8")
     (out / "llms.txt").write_text(index, encoding="utf-8")
-    (out / "llms-full.txt").write_text(full_text(src, index, base), encoding="utf-8")
+    (out / "llms-full.txt").write_text(full, encoding="utf-8")
+    (out / "_headers").write_text(headers_text(), encoding="utf-8")
+    skills_dir = out / ".well-known" / "agent-skills"
+    skills_dir.mkdir(parents=True, exist_ok=True)
+    skills = agent_skills_payload(base, index.encode("utf-8"), full.encode("utf-8"))
+    (skills_dir / "index.json").write_text(
+        json.dumps(skills, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
     urls = []
     for html_file in sorted(out.rglob("*.html")):
         rel = html_file.relative_to(out).as_posix()
@@ -46,7 +111,7 @@ def main() -> int:
         loc.text = u
     ET.indent(urlset, space="  ")
     ET.ElementTree(urlset).write(out / "sitemap.xml", encoding="utf-8", xml_declaration=True)
-    print(f"Staged SEO extras + sitemap.xml ({len(urls)} URLs) in {out}")
+    print(f"Staged SEO extras + agent-skills + sitemap.xml ({len(urls)} URLs) in {out}")
     return 0
 
 
