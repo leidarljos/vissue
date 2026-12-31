@@ -3,10 +3,10 @@ name: docs
 on:
   push:
     branches: [main]
-    paths: ["docs/**", ".github/workflows/docs.yml"]
+    paths: ["docs/**", "functions/**", "scripts/stage_docs_seo.py", ".github/workflows/docs.yml"]
   pull_request:
     branches: [main]
-    paths: ["docs/**", ".github/workflows/docs.yml"]
+    paths: ["docs/**", "functions/**", "scripts/stage_docs_seo.py", ".github/workflows/docs.yml"]
   workflow_dispatch:
 
 # Each job names what it needs; nothing is granted workflow-wide.
@@ -75,6 +75,9 @@ jobs:
     permissions:
       contents: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Download Cloudflare Pages artifact
         if: env.CF_TOKEN != '' && env.CF_ACCOUNT != ''
         env:
