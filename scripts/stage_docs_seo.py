@@ -43,31 +43,61 @@ def headers_text() -> str:
         "/.well-known/agent-skills/index.json\n"
         "  Content-Type: application/json; charset=utf-8\n"
         "  Access-Control-Allow-Origin: *\n"
+        "  Cache-Control: public, max-age=3600\n\n"
+        "/.well-known/agent-skills/vissue-docs/SKILL.md\n"
+        "  Content-Type: text/markdown; charset=utf-8\n"
+        "  Access-Control-Allow-Origin: *\n"
+        "  Cache-Control: public, max-age=3600\n\n"
+        "/.well-known/security.txt\n"
+        "  Content-Type: text/plain; charset=utf-8\n"
+        "  Access-Control-Allow-Origin: *\n"
         "  Cache-Control: public, max-age=3600\n"
     )
 
 
-def agent_skills_payload(base: str, guide_bytes: bytes, full_bytes: bytes) -> dict[str, object]:
+def skill_markdown(base: str) -> str:
+    base_url = base.rstrip("/")
+    return "\n".join(
+        [
+            "---",
+            "name: vissue-docs",
+            "description: Look up vissue org-mode issue tracker CLI commands, workflow conventions, and documentation.",
+            "version: 1.0.0",
+            "---",
+            "",
+            "# vissue Documentation Guide",
+            "",
+            "Use this skill when working with the vissue org-mode issue tracker CLI and tracker file format.",
+            "",
+            "## Discovery endpoints",
+            "",
+            f"- Concise guide: `{base_url}/llms.txt`",
+            f"- Full manual: `{base_url}/llms-full.txt`",
+            f"- Security contact (RFC 9116): `{base_url}/.well-known/security.txt`",
+            f"- XML sitemap: `{base_url}/sitemap.xml`",
+            "",
+            "## Content negotiation",
+            "",
+            f"Request public pages on `{base_url}/` with `Accept: text/markdown` to receive Markdown with `x-markdown-tokens`, `Vary: Accept`, `Content-Signal`, and RFC 8288 `Link` headers.",
+            "",
+        ]
+    )
+
+
+def agent_skills_payload(base: str, skill_bytes: bytes) -> dict[str, object]:
     base_url = base.rstrip("/")
     return {
         "$schema": "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
         "skills": [
             {
-                "name": "vissue-guide",
-                "type": "guide",
+                "name": "vissue-docs",
+                "type": "skill-md",
                 "description": (
-                    "Concise CLI reference, org-mode issue tracker model, and workflows "
-                    "for vissue."
+                    "Look up vissue org-mode issue tracker CLI commands, "
+                    "workflow conventions, and documentation."
                 ),
-                "url": f"{base_url}/llms.txt",
-                "digest": f"sha256:{hashlib.sha256(guide_bytes).hexdigest()}",
-            },
-            {
-                "name": "vissue-full-reference",
-                "type": "guide",
-                "description": "Complete concatenated vissue documentation manual in Markdown.",
-                "url": f"{base_url}/llms-full.txt",
-                "digest": f"sha256:{hashlib.sha256(full_bytes).hexdigest()}",
+                "url": f"{base_url}/.well-known/agent-skills/vissue-docs/SKILL.md",
+                "digest": f"sha256:{hashlib.sha256(skill_bytes).hexdigest()}",
             },
         ],
     }
@@ -92,10 +122,26 @@ def main() -> int:
     (out / "llms-full.txt").write_text(full, encoding="utf-8")
     (out / "_headers").write_text(headers_text(), encoding="utf-8")
     skills_dir = out / ".well-known" / "agent-skills"
-    skills_dir.mkdir(parents=True, exist_ok=True)
-    skills = agent_skills_payload(base, index.encode("utf-8"), full.encode("utf-8"))
+    skill_dir = skills_dir / "vissue-docs"
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    skill_body = skill_markdown(base)
+    skill_path = skill_dir / "SKILL.md"
+    skill_path.write_text(skill_body, encoding="utf-8")
+    skills = agent_skills_payload(base, skill_path.read_bytes())
     (skills_dir / "index.json").write_text(
         json.dumps(skills, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    (out / ".well-known" / "security.txt").write_text(
+        "\n".join(
+            [
+                "Contact: mailto:rgoswami@ieee.org",
+                "Expires: 2027-12-31T23:59:59.000Z",
+                "Preferred-Languages: en",
+                f"Canonical: {base.rstrip('/')}/.well-known/security.txt",
+                "",
+            ]
+        ),
         encoding="utf-8",
     )
     urls = []
