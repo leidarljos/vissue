@@ -30,28 +30,106 @@ def headers_text() -> str:
     )
     return (
         "/*\n"
+        "  Strict-Transport-Security: max-age=31536000; includeSubDomains; preload\n"
+        "  X-Content-Type-Options: nosniff\n"
+        "  Referrer-Policy: strict-origin-when-cross-origin\n"
+        "  Cross-Origin-Opener-Policy: same-origin\n"
+        "  Cross-Origin-Resource-Policy: same-origin\n"
+        "  Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\n"
+        "  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://antics-api.turtletech.us https://snapper.turtletech.us; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: https:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' https://antics-api.turtletech.us https://snapper.turtletech.us; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'none'\n"
+        "  Content-Signal: ai-train=yes, search=yes, ai-input=yes\n"
+        "  No-Vary-Search: params\n"
         "  Vary: Accept\n"
         f"  Link: {link}\n\n"
         "/llms.txt\n"
         "  Content-Type: text/markdown; charset=utf-8\n"
         "  Access-Control-Allow-Origin: *\n"
+        "  Cross-Origin-Resource-Policy: cross-origin\n"
         "  Cache-Control: public, max-age=3600\n\n"
         "/llms-full.txt\n"
         "  Content-Type: text/markdown; charset=utf-8\n"
         "  Access-Control-Allow-Origin: *\n"
+        "  Cross-Origin-Resource-Policy: cross-origin\n"
         "  Cache-Control: public, max-age=3600\n\n"
         "/.well-known/agent-skills/index.json\n"
         "  Content-Type: application/json; charset=utf-8\n"
         "  Access-Control-Allow-Origin: *\n"
+        "  Cross-Origin-Resource-Policy: cross-origin\n"
         "  Cache-Control: public, max-age=3600\n\n"
         "/.well-known/agent-skills/vissue-docs/SKILL.md\n"
         "  Content-Type: text/markdown; charset=utf-8\n"
         "  Access-Control-Allow-Origin: *\n"
+        "  Cross-Origin-Resource-Policy: cross-origin\n"
         "  Cache-Control: public, max-age=3600\n\n"
         "/.well-known/security.txt\n"
         "  Content-Type: text/plain; charset=utf-8\n"
         "  Access-Control-Allow-Origin: *\n"
+        "  Cross-Origin-Resource-Policy: cross-origin\n"
         "  Cache-Control: public, max-age=3600\n"
+    )
+
+
+def routes_payload() -> dict[str, object]:
+    return {
+        "version": 1,
+        "include": ["/", "/index.html", "/.well-known/*"],
+        "exclude": [
+            "/.well-known/security.txt",
+            "/.well-known/api-catalog",
+            "/.well-known/agent-skills/*",
+        ],
+    }
+
+
+def signed_security_txt(base: str) -> str:
+    canonical = f"{base.rstrip('/')}/.well-known/security.txt"
+    if canonical == "https://vissue.rgoswami.me/.well-known/security.txt":
+        return (
+            "-----BEGIN PGP SIGNED MESSAGE-----\n"
+            "Hash: SHA512\n"
+            "\n"
+            "Contact: mailto:rgoswami@ieee.org\n"
+            "Expires: 2027-12-31T23:59:59Z\n"
+            "Encryption: openpgp4fpr:74b1f67d8e43a94a755407689ccce36402cb49a6\n"
+            "Preferred-Languages: en\n"
+            "Canonical: https://vissue.rgoswami.me/.well-known/security.txt\n"
+            "\n"
+            "-----BEGIN PGP SIGNATURE-----\n"
+            "\n"
+            "iHUEARYKAB0WIQTLWnIjE7Jxfx+YNxaG0nKo6W94UwUCazcYogAKCRCG0nKo6W94\n"
+            "U0t7AP0aVzK4NAzzhm42d48tj0u3u6SUOdI1VEMtetpjTdYAzQEArqjD8/psRzkn\n"
+            "BJff3CrO3gzHfdqLs2feUtkAdT2BWAI=\n"
+            "=chN9\n"
+            "-----END PGP SIGNATURE-----\n"
+        )
+    if canonical == "https://leidarljos.github.io/vissue/.well-known/security.txt":
+        return (
+            "-----BEGIN PGP SIGNED MESSAGE-----\n"
+            "Hash: SHA512\n"
+            "\n"
+            "Contact: mailto:rgoswami@ieee.org\n"
+            "Expires: 2027-12-31T23:59:59Z\n"
+            "Encryption: openpgp4fpr:74b1f67d8e43a94a755407689ccce36402cb49a6\n"
+            "Preferred-Languages: en\n"
+            "Canonical: https://leidarljos.github.io/vissue/.well-known/security.txt\n"
+            "\n"
+            "-----BEGIN PGP SIGNATURE-----\n"
+            "\n"
+            "iHUEARYKAB0WIQTLWnIjE7Jxfx+YNxaG0nKo6W94UwUCazcYogAKCRCG0nKo6W94\n"
+            "U/0SAQC2scIIp6jfxkcU7QF8Ej5onJlIg/h280bAkGj38sQwwAEA4K6fikyJIEED\n"
+            "QID787RKXgHqTwAxVVPeZPabYwxRMQY=\n"
+            "=hsG5\n"
+            "-----END PGP SIGNATURE-----\n"
+        )
+    return "\n".join(
+        [
+            "Contact: mailto:rgoswami@ieee.org",
+            "Expires: 2027-12-31T23:59:59Z",
+            "Encryption: openpgp4fpr:74b1f67d8e43a94a755407689ccce36402cb49a6",
+            "Preferred-Languages: en",
+            f"Canonical: {canonical}",
+            "",
+        ]
     )
 
 
@@ -121,6 +199,10 @@ def main() -> int:
     (out / "llms.txt").write_text(index, encoding="utf-8")
     (out / "llms-full.txt").write_text(full, encoding="utf-8")
     (out / "_headers").write_text(headers_text(), encoding="utf-8")
+    (out / "_routes.json").write_text(
+        json.dumps(routes_payload(), indent=2) + "\n",
+        encoding="utf-8",
+    )
     skills_dir = out / ".well-known" / "agent-skills"
     skill_dir = skills_dir / "vissue-docs"
     skill_dir.mkdir(parents=True, exist_ok=True)
@@ -133,15 +215,7 @@ def main() -> int:
         encoding="utf-8",
     )
     (out / ".well-known" / "security.txt").write_text(
-        "\n".join(
-            [
-                "Contact: mailto:rgoswami@ieee.org",
-                "Expires: 2027-12-31T23:59:59.000Z",
-                "Preferred-Languages: en",
-                f"Canonical: {base.rstrip('/')}/.well-known/security.txt",
-                "",
-            ]
-        ),
+        signed_security_txt(base),
         encoding="utf-8",
     )
     urls = []
