@@ -12,7 +12,7 @@
 | =note=                                                                    | Add a dated logbook entry; state and claim untouched                     |
 | =append=                                                                  | Record a dated report under the heading, from the words after the id, =--text=, =--file=, or stdin |
 | =body-excerpt=                                                            | A capped preview of an issue's file range; =show --org= for the whole heading |
-| =claims=                                                                  | Every live claim, oldest first: who holds what, for how long             |
+| =claims=                                                                  | Every live claim, oldest first: who claimed what, for how long           |
 | =vote=                                                                    | Cast this agent's ballot (=--for=, =--rev= names the revision), take it back (=--withdraw=, logged), or read the tally; =--json= without =--rev= returns every ballot, and =--rev= counts only that revision |
 | =consensus=                                                               | Weigh the same ballots by who the group listens to; social power and the two ways there is none; =--children= rolls up over a plan; =--trust JSON= lays rows over the configuration |
 | =deed=                                                                    | Cite (=--add=), drop (=--remove=), or list the deeds this issue's work produced; =d= on either board |
@@ -36,7 +36,7 @@
 | =migrate-ledger=                                                          | Split each =issues.org= into one append-only file per issue; =--dry-run= writes nothing |
 | =gen=, =events=, =wait=, =ping=                                           | Change stream for pollers; =wait --id= =--until-terminal= watches one issue |
 | =projects=, =identity=                                                    | Layout introspection                                                     |
-| =serve=                                                                   | Own the per-user Unix control socket (= -d=, =stop=, =restart=, =status=) |
+| =serve=                                                                   | Bind the per-user Unix control socket (= -d=, =stop=, =restart=, =status=) |
 | =tui=                                                                     | Terminal board (=--offline= never attaches)                              |
 | =hud=                                                                     | Iced task board; =--rofi= for the dmenu picker (=--mode=) |
 | =keys=                                                                    | The board key catalog; =--check= validates an overlay, =--occupancy= lists taken chords |
@@ -1277,7 +1277,7 @@ and =:DISCOVERED_FROM:= are read by the query verbs. =:TYPE:= is also
 written as a heading tag when Org's tag character class allows it, which
 is the form tag search sees. =:BLOCKED_BY:= is the vissue graph;
 =ready= also reads ids out of a =:BLOCKER:= org-edna form, and
-holds later children of an =:ORDERED:= parent. A rewrite
+keeps later children of an =:ORDERED:= parent out of the ready set. A rewrite
 does not mint =ids(...)=. Any other property is preserved untouched, in
 the order it appears on disk. =check= names a file whose preamble has no =#+VISSUE:= protocol
 stamp, no =#+CATEGORY:=, no =#+TAGS:=, no =#+PRIORITIES:=, or a =#+FILETAGS:= without
@@ -1288,11 +1288,11 @@ Local =#+SETUPFILE:= keyword lines merge into TODO / TAGS / PRIORITIES;
 a URL is not fetched. =vissue normalize= rewrites a tracker onto that shape;
 =--dry-run= prints the files that would change.
 
-=:DEEDS:= holds the deed accessions this issue's work produced, in the order
+=:DEEDS:= stores the deed accessions this issue's work produced, in the order
 they were cited, and accepts commas, whitespace, or both like =:BLOCKED_BY:=.
 The tracker cites; it stores no product bytes. =check= warns on a citation that is
-not one, since a hand-edited drawer is how one gets in. =deed --add= refuses a value
-that is not an accession (=deed-<kind>-<slug>=, or a =sha256:= of the deed or
+not one, since a hand-edited drawer is how one gets in. =deed --add= refuses any
+non-accession value (=deed-<kind>-<slug>=, or a =sha256:= of the deed or
 of one product path), because a citation nothing can resolve fails later and
 somewhere else.
 
@@ -1312,7 +1312,7 @@ reads them from there and nowhere else.
 | Type and tags Org can hold  | The heading's own =:bug:parser:= run                                | Tag search and =C-c \= match              |
 | Identity                    | =:ID:=                                                              | =id:= links resolve through =org-id=      |
 | Project                     | =#+CATEGORY:= in the preamble                                       | The agenda labels rows by project         |
-| Workstream override         | =:CATEGORY:= on that heading only                                   | That row's agenda label, not the file's   |
+| Workstream override         | =:CATEGORY:= on that heading only                                   | Agenda label for that row alone           |
 | Priority range              | =#+PRIORITIES: A C C= in the preamble                               | Missing cookie is =[#C]=; Emacs agrees    |
 | Ordered children            | =:ORDERED:= on the parent                                           | =ready= waits on earlier open siblings    |
 
@@ -1328,8 +1328,8 @@ parse the same; the next rewrite settles on the Org shape. =:TAGS:=,
 * Per-issue files
 
 =migrate-ledger= splits a project. Each issue gets a file of its own,
-=PROJECT/issues/ID.org=, and =issues.org= stays as it was. The file
-=PROJECT/issues/.ledger= marks a split project. A write appends to the
+=PROJECT/issues/ID.org=, and =issues.org= stays as it was. The marker file
+=PROJECT/issues/.ledger= identifies a split project. A write appends to the
 file of its issue and changes no byte above that.
 
 #+begin_example
@@ -1353,7 +1353,7 @@ STARTED
 #+end_example
 
 - The text above =#+VISSUE_LEDGER:= is the preamble of the project.
-- =#+VISSUE_LINES:= holds the lines the heading had where it was copied from.
+- =#+VISSUE_LINES:= records the lines the heading had where it was copied from.
 - The heading is the issue as it was when the file was made.
 - Below =#+VISSUE_LEDGER_LOG:= stand the records. A record is =%% OP COUNT=,
   a line break, COUNT bytes and a line break. A read applies them in order,
@@ -1378,14 +1378,14 @@ know stays as written and is not applied.
 
 After an edit by hand a count can be wrong. A read then takes the text up to
 the next record. =check= names the line with both counts, a file without its
-head, a line that is no record, and an issue that stands in =issues.org=
+head, a line that is no record, and an issue present in =issues.org=
 alone. It exits 1 where a reader, or an older vissue, misses something. It
 warns where all is read: at a conflict marker between whole records, and at a
 count that takes in the line break below its text. =normalize= writes the
 head and the counts, and =migrate-ledger= run again copies what an older
 vissue added to =issues.org= since the split. An issue that changed in both
 places merges as two branches do: deeds, notes, ballots and tags of both stay,
-the later state stands with its =CLOSED= stamp, and a close settles a claim
+the later state persists with its =CLOSED= stamp, and a close settles a claim
 taken before it.
 
 * JSONL export schema
@@ -1468,17 +1468,17 @@ prefix equal the process default is not scanned twice.
 =create --project parser= writes =~/work-notes/Issues/parser/issues.org=.
 =create --project solver-work= writes =~/work-notes/Issues/solver/issues.org=
 and mints =solver-xxxx= ids. =show= and =claim= search every distinct
-layout. Unscoped =list= / =projects= hide a default-layout directory
+layout. Unscoped =list= / =projects= omit a default-layout directory
 whose name is an identity route key, and they show alias keys.
 
 Destinations are routed too. =refile --to parser= and =reject --project
 parser= put the heading on the routed layout rather than growing a
 =parser= directory under the default root, and a successor minted by
-=reject= avoids ids the routed board already holds.
+=reject= avoids ids the routed board already contains.
 
 The route table is a client-side map, so it belongs to the process that
-reads it. =vissue serve= and the clients that talk to it -- the TUI and
-the HUD -- act on the single layout the server was started with. Run one
+reads it. =vissue serve= and the clients that talk to it (the TUI and
+the HUD) act on the single layout the server was started with. Run one
 server per tracker rather than expecting a routed view through the
 socket.
 
@@ -1546,7 +1546,7 @@ changes the picker list.
 
 =P= (=window.popout=, remappable in =keys.toml=) opens the board in a
 decorated window of its own and takes the overlay down; closing that
-window hides the HUD and leaves it running.
+window unmaps the HUD and leaves it running.
 =VISSUE_HUD_WINDOW=1= starts in that decorated window instead of the
 overlay, so a nested X walk can crop a managed client. The HUD posts a desktop
 notice when an issue is claimed, comes unblocked, or moves into BLOCKED,
@@ -1584,7 +1584,7 @@ Change one: =vissue_create=, =vissue_update=, =vissue_claim=, =vissue_release=,
 =vissue_vote=, =vissue_deed=, =vissue_target=.
 
 Work a node: =vissue_recall= before starting, to open what the plan says the
-work stands on; =vissue_deed= when it finishes, to name what it produced;
+work depends on; =vissue_deed= when it finishes, to name what it produced;
 =vissue_consensus= before acting on what a plurality looks like.
 
 Hand work over: =vissue_satchel= packs a slice of the tracker into a
@@ -1672,7 +1672,7 @@ declares it.
 
 The command line answers through =vissue surface=, a hidden subcommand that walks
 the built =clap::Command= and emits every subcommand with its aliases and long flags.
-A flag is checked because the parser accepts it, not because a line of help spelled
+A flag is checked when the parser accepts it rather than because a line of help spelled
 it in a recognisable way.
 
 Hidden because it describes the tool and not the tracker, and somebody reading
@@ -1870,7 +1870,7 @@ the acyclicity check inside that lock, so it sees every write that has landed;
 two blockers added at the same moment in different project files can still
 close a cycle between them. =check= and =cycles= report one if it happens.
 
-What holds this up is tested rather than asserted, and each guard was checked by
+These invariants are tested rather than asserted, and each guard was checked by
 removing the lock it guards:
 
 - every mutating verb at once from separate processes against one file, and all of
@@ -1898,8 +1898,8 @@ events sequence can actually be raced.
 
 No queue or broker sits in front of this. The advisory lock is the serialisation
 point and any tool writing these files is expected to take it; =serve= exists for
-clients that want one connection and a change stream, not because correctness needs
-a mediator.
+clients that want one connection and a change stream rather than as a correctness
+mediator.
 
 A mint locks more than the file it writes. Routing can put one project name on
 several layouts, and an id has to be unique across them, so =create= and a
@@ -1913,7 +1913,7 @@ Votes are per identity and a recast replaces the ballot, so two agents voting at
 once cannot overwrite each other while one agent changing its mind does not leave
 two ballots.
 
-*The change stream is a signal, not a history.* An event is emitted after the file
+*The change stream is a signal rather than a full history.* An event is emitted after the file
 lock is released, so sequences are unique, which is tested across processes, and two
 changes to different project files can reach the log in the opposite order to the one
 they reached disk in. A consumer that treats a notification as "something moved, go
@@ -1932,7 +1932,7 @@ them, and =check= and =cycles= report it afterwards rather than preventing it.
 Locking every file the check reads would prevent it and would serialise every blocker
 edit in the corpus against every other, since the check reads all of it. For a
 tracker whose blockers are added by hand a few at a time, an after-the-fact report
-is the better side of that trade. This is a decision rather than an oversight, which
+is the better side of that trade. That tradeoff is an explicit design decision, which
 is why it is written here.
 
 * Votes
@@ -1975,8 +1975,8 @@ the drawer survives the next vote.
 The tally distinguishes five outcomes, because a count that calls them all
 agreement is worth nothing:
 
-- *unanimous*, when at least two ballots all hold one choice;
-- *majority*, when one choice holds more than half of them;
+- *unanimous*, when at least two ballots all choose one option;
+- *majority*, when one choice receives more than half of them;
 - *plurality only*, when one choice leads without a majority;
 - *no consensus*, when the lead is tied;
 - *one ballot only*, when a single agent has voted, which nobody has agreed with.
@@ -2029,12 +2029,12 @@ the stationary distribution of =P=.
 That default is why the verb is safe on a tracker nobody has configured: every
 agent listens to every other equally, the influence matrix is doubly
 stochastic, and the consensus is the tally as a fraction. Configuration only
-ever moves weight away from that. =self_weight= is this holding probability.
-It is not the importance of a blocker or a link; that lives on the edge as a
-trailing =*N=.
+ever moves weight away from that. =self_weight= is this holding probability,
+distinct from the importance of a blocker or a link (which lives on the edge as a
+trailing =*N=).
 
 The report prints the count and the weighted position together, because the
-useful thing about the weighted answer is where it differs, and a reader shown
+weighted answer matters when it differs, and a reader shown
 one of them cannot tell whether the trust rows did anything. It also prints
 each agent's *social power*: the left Perron vector of the influence matrix,
 which is the weighting the consensus applies to the ballots. An agent nobody
@@ -2059,7 +2059,7 @@ $ vissue consensus api-3xq7
 #+end_src
 
 The group settles while still disagreeing, and the report says where each agent
-landed rather than naming one position none of them holds. And any anchor at all
+landed rather than naming one position none of them took. And any anchor at all
 makes the step a contraction, so the periodic case below cannot arise.
 
 Susceptibility is a diagonal rather than one number, because a maintainer who
@@ -2082,7 +2082,7 @@ over rows that used several would be the wrong number for all but one of them.
 There are two ways there is no consensus to report under a full susceptibility,
 and they are different failures:
 
-- *split*, when the trust graph holds more than one closed group. Two review
+- *split*, when the trust graph contains more than one closed group. Two review
   teams that cite only each other never converge on anything, whatever the
   arithmetic does. The report names each group and what it settled on:
 
@@ -2119,15 +2119,14 @@ agent's limit and social power, the settling (=agreed=, =split=, =oscillating=),
 whether the iteration ran out of rounds, and the factions when there are any.
 
 =consensus <plan> --children= answers the other question, whether an epic can
-close. It is a report over the children and not an average of them, and the
-reasons are worth stating because the average is the obvious implementation:
+close. It stays a per-child report rather than an average for three reasons:
 no weighting over children can be picked without a judgement the tracker has no
 basis for, and an equal-weight one lets an epic split finely outvote one split
 coarsely; a child that settled split has no single position to fold in; and a
-child nobody voted on is absent rather than neutral, which matters because
-unvoted is the common case.
+child nobody voted on is absent rather than neutral, keeping unvoted children
+uncounted since unvoted is the common case.
 
-So the rows stay rows. It says how many children carry ballots, what each holds,
+So the rows stay rows. It says how many children carry ballots, what each records,
 whether the ones that were voted on point the same way, which settled split, and
 how many carry no ballots at all.
 
@@ -2137,7 +2136,7 @@ estimate and the line says so.
 
 * Working memory
 
-An agent about to work a node needs what the node stands on. The tracker
+An agent about to work a node needs what the node depends on. The tracker
 already records that: =:PARENT:= is the plan it sits inside, =:BLOCKED_BY:= is
 what has to exist first, =:DISCOVERED_FROM:= is where a bounced issue came
 from. =recall= walks those three and prints the result.
@@ -2209,17 +2208,17 @@ prose is one nobody reads. The excerpt goes through the same path
 credential material is included, with a =[warn]= line above it.
 
 Each input also carries the last note in its logbook. An input that closed
-without naming a product would otherwise hand the next unit its title and
-nothing else, and the last thing said about it is what a reader falls back on.
+without naming a product would otherwise hand the next unit only its title,
+and the last thing said about it is what a reader falls back on.
 
 The blocker walk is one hop by default. A deed records its own =sources= and
 =deedar trail= walks them, so a second hop here would re-derive, less well, a
-graph the deed store already holds. =--depth= widens it when the inputs cited
+graph the deed store already records. =--depth= widens it when the inputs cited
 nothing.
 
 Nothing is scored and nothing is embedded. =recall= answers what the plan says
-the work stands on; =related= answers which other issues resemble it, ranks
-them, and prints the evidence for each -- including =deed:<accession>= when two
+the work depends on; =related= answers which other issues resemble it, ranks
+them, and prints the evidence for each, including =deed:<accession>= when two
 issues cite one deed, which is a declared fact and scores with the edges rather
 than with the resemblances. Mixing the two would make the exact
 answer look like the ranked one.

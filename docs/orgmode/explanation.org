@@ -13,10 +13,10 @@ and any editor that speaks orgmode is a client [1]. Each command pays a
 linear scan of the files it needs, which stays cheap until the issue
 count grows large enough to notice.
 
-* Why Org owns the dates and the tags
+* Why Org stores the dates and the tags
 
 Storing a deadline in a property drawer makes it invisible to =org-agenda=,
-which reads the planning line and nothing else. A tracker whose dates only its
+which reads only the planning line. A tracker whose dates only its
 own tool can see is a worse tracker, and the tool grows an =agenda= verb to
 paper over it.
 
@@ -40,11 +40,11 @@ Taskwarrior prints a score. Its urgency is a weighted sum over
 priority, project, due date, age, tags, and annotations, and its sync
 merges through a server by timestamps. vissue does not score the ready
 set. =ready= keeps a TODO or STARTED issue when no open =BLOCKED_BY=
-target holds it, and when no earlier unfinished sibling holds it under
+target blocks it, and when no earlier unfinished sibling blocks it under
 an =ORDERED= parent. An issue left =BLOCKED= stays out after its
 blockers close. Priority is an Org cookie. The house range is =[#A]= to
 =[#C]=, and a file may name another range. =related= is a separate sum,
-printed with the terms that fired, and it is not the ready order. Sync
+printed with the terms that fired, independent of the ready order. Sync
 is git on the org files a person edits, merged by heading. todo.txt puts a task on one line (=x 2016-05-20 (A) Call
 Mom +Family @phone=). The line is flat and greppable, and it has no
 identity past the text. vissue puts the task under a heading with a
@@ -59,7 +59,7 @@ Least-commitment planning [2] is why the stored order is a partial
 order: the terminal UI cannot start before the overlay exists, but the
 catalog and an unrelated docs pass can run together. Work stealing [9]
 and rebuild DAGs [8] are why the query that matters is the set of open
-sources, not a serial schedule [7]. Claiming a source is the same
+sources rather than a serial schedule [7]. Claiming a source is the same
 interface as assigning a bug [11].
 
 Citation graphs [12], [13], [14], [17] are the other declared-edge
@@ -84,8 +84,8 @@ $$
 
 Three consequences are worth stating because they are choices, not accidents.
 
-The intersection with $I$ is deliberate: a blocker id that names nothing in
-the corpus does *not* hold an issue back. A typo would otherwise park work
+The intersection with $I$ is deliberate: a blocker id matching nothing in
+the corpus does *not* block an issue. A typo would otherwise park work
 forever with no way to see why, so the dangling edge is reported by =check=
 and ignored by =ready=.
 
@@ -107,8 +107,8 @@ The alternative is a total order, the shape of a numbered list or a sprint
 backlog. A total order over-specifies: it asserts that the terminal UI
 comes after the schema *and* that the docs pass comes after the catalog, when
 only the first is true. The partial order says exactly what is known.
-=ready= is the TODO and STARTED issues that no open blocker holds, and
-that no earlier unfinished sibling holds when the parent is =ORDERED=.
+=ready= is the TODO and STARTED issues that no open blocker blocks, and
+that no earlier unfinished sibling blocks when the parent is =ORDERED=.
 That is the set that can proceed in parallel.
 
 * How =ready= is ordered
@@ -132,7 +132,7 @@ corpus the query sees, so unblocking work in another project counts.
 Acyclicity is checked at two moments and they are not the same check.
 =update --block= tests the prospective edge against the corpus read inside the
 lock, so a cycle is refused before it is written. =check= and =cycles= test
-the corpus as it stands, catching an edge added by hand in an
+the corpus on disk, catching an edge added by hand in an
 editor, or two edges added at the same instant in different project files.
 
 * How =related= ranks
@@ -202,12 +202,12 @@ and under one. That stays comfortable into the tens of thousands of issues and
 would not stay comfortable into the millions.
 That is the trade the format makes: no schema migration, and a backlog that
 diffs. An optional =vissue serve= is a cache of that parse plus a push of
-=vault/changed=; it is not a second store. Crashing it loses nothing, and
+=vault/changed=, separate from the on-disk store. Crashing it loses nothing, and
 every verb still works with it down.
 
 * Why =recall= is not retrieval
 
-An agent about to work a node needs what the node stands on. The usual answer
+An agent about to work a node needs what the node depends on. The usual answer
 is to build an index of everything the project ever said and ask it, at work
 time, which of that resembles the node: embeddings, a keyword score, a fused
 rank, a cutoff. Agent memory systems are largely this, and they report how well
@@ -220,25 +220,24 @@ inferred, they were written down by whoever split the work, and they are the
 same edges =ready= reads to decide the node could be started at all. =recall=
 walks them.
 
-That is a different kind of answer, not a better score on the same one. There
+Graph traversal answers a different question than scored retrieval. There
 is no k, no threshold, and nothing to tune, because there is no ranking: the
 set is what the plan says, and it is right or the plan is wrong. It cannot
 drift, because there is no second index to go stale. It is auditable,
 because every member of the set is there for a named edge a reader can see in
 the file. And it costs one parse of the corpus.
 
-Three designs answer the same question and it is worth being precise about
-what each actually does, because they are not competing implementations of one
-idea.
+Three designs answer the same question and it helps to be precise about
+what each design computes, because they serve distinct roles.
 
 | Design                        | Where the context comes from                    | What can go wrong                                     |
 |-------------------------------+-------------------------------------------------+-------------------------------------------------------|
 | Extracted memory store        | An index built from the transcript: keywords, embeddings, an entity graph, fused and cut off at k [24], [25], [26] | The right thing ranks below the cutoff, or the index drifts from what the files now say |
-| Harness-owned working set     | A view derived from the turn's own event log, compacted to fit  | What reaches the model is chosen by a compaction policy rather than by what the task needs |
+| Client-owned working set      | A view derived from the turn's own event log, compacted to fit  | What reaches the model is chosen by a compaction policy rather than by what the task needs |
 | A walk of declared edges      | =:PARENT:=, =:BLOCKED_BY:=, =:DISCOVERED_FROM:=, and the deeds those nodes cited | The plan is wrong, or nobody declared the edge        |
 
-Walking a dependency graph for context is not a new idea and this is not the
-first system to do it. ContextWeaver [38] organises an agent's interaction trace
+Prior systems also walk dependency graphs for context.
+ContextWeaver [38] organises an agent's interaction trace
 into a graph of reasoning steps and selects the ancestors a step relies on;
 LEDGER [39] does dependency-aware retrieval over the structure of a document.
 Both report the same finding from the other direction, that embeddings do not
@@ -295,8 +294,8 @@ same shape as the guess.
 The attack a memory system has to answer is poisoning: content an agent reads
 becomes a memory that steers it later. It works well. Reported injection rates
 run above 90% from a handful of crafted documents in a corpus of millions, and
-the defenses that were tried -- guard models, embedding sanitisation,
-prompt-based detection -- did not stop it [37]. The uncomfortable part is the
+the defenses that were tried (guard models, embedding sanitisation,
+prompt-based detection) did not stop it [37]. The uncomfortable part is the
 general shape of it: the write and retrieval policies that make a memory system
 good at long-horizon work are the same ones that widen the surface [36].
 
@@ -309,7 +308,7 @@ verb that ingests a file, creates issues carrying a title and a body and no edge
 at all, so a folded heading reaches nobody's working set until somebody
 separately declares one.
 
-That is not a claim that a tracker cannot be attacked. An agent with write access
+A tracker with write access still faces write-side attacks. An agent with write access
 can add an edge, and the issue it names is then in the working set exactly as
 designed. The difference is that adding it is an act with an author, a timestamp,
 and a diff, rather than a consequence of having read something. The failure mode
@@ -332,17 +331,17 @@ second summary of a summary loses more.
 
 So the tracker stores an accession and not a description.
 [[https://leidarljos.github.io/deedar/][deedar]] mints a deed for the product,
-freezes it, and issues evidence over its bytes; =:DEEDS:= holds that id. The
+freezes it, and issues evidence over its bytes; =:DEEDS:= stores that id. The
 next unit opens the deed itself, and =deedar trail= walks what it was built
 from, which is why =recall= only needs one blocker hop: the rest of the chain
 is on the deeds, recorded by the units that made them rather than reconstructed
 by the one reading them [30].
 
-The separation is the point. vissue owns the order of the work; the deed store
-owns the products and their provenance. Neither holds a copy of the other, so
+The separation is the point. vissue tracks the order of the work; the deed store
+records the products and their provenance. Neither duplicates the other, so
 there is nothing to keep in sync.
 
-That leaves one join worth naming. A deed records the agent that produced it and,
+One cross-tool join connects them. A deed records the agent that produced it and,
 optionally, the live assignment it was produced under, which for
 [[https://leidarljos.github.io/claimdag/][claimdag]] is a =WorkId=. So a product
 can be traced three ways at once: the tracker node it was for, from the issue
@@ -350,14 +349,14 @@ that cites it; the run that made it, from the deed's =producedBy=; and the
 inputs it was built on, from the deed's =sources=. Three tools, one id each, no
 shared store between them.
 
-* What a seat remembers, and what a node stands on
+* What a seat remembers, and what a node depends on
 
-This is not the only memory a seat runs, and the distinction between them is the
+A seat runs a second memory store alongside this tracker, and the distinction between them is the
 useful part rather than a rivalry.
 
 [[https://leidarljos.github.io/packset/][packset]] is a pack of typed atoms with one
 writer, a card or two of standing prose, and a search projection over the atoms.
-Every harness on the seat is a client of the same store, so what one of them
+Every client on the seat is a user of the same store, so what one of them
 learns is not private to it. It is addressed by retrieval, through an inverted
 index and optionally embeddings.
 
@@ -381,12 +380,11 @@ A pack accumulates. Something written a year ago is still in it, so a pack has t
 decide what fades, and packset decides it as a voter rather than as a deletion:
 an exponential half-life on an atom's age, multiplied into the merge, with the
 standing sources exempt and the whole thing off unless a half-life is configured.
-Nothing is removed. An atom that stops winning is still there to be found by a
-narrower query, which is the right call for a store whose writes were deliberate
-enough to be worth keeping.
+Nothing is removed. An atom that stops winning remains reachable through a
+narrower query, fitting a store whose writes were deliberate enough to keep.
 
-A working set has nothing to forget. It is not a store: it is recomputed from the
-current edges on every call, so an edge somebody removed is gone from the next
+A working set has nothing to forget. Recomputed from the
+current edges on every call, an edge somebody removed is gone from the next
 answer without a policy, and one they added is present without an ingest. There
 is no half-life to tune because there is no accumulation to tune it against.
 
@@ -395,7 +393,7 @@ with a forgetting policy. A walk buys exactness and pays for it by answering onl
 about the work somebody drew edges around.
 
 One identifier crosses all three, and it is the deed accession. This tracker
-holds them in =:DEEDS:= and refuses a value that is not one; a deed holds the
+stores them in =:DEEDS:= and refuses non-accession values; a deed records the
 node's id back in =producedBy.activityId=; and a pack atom can carry one in the
 =entities= field its own similarity already runs over. Nothing else crosses. A
 workspace name belongs to the pack and an issue id to the tracker, so the
@@ -432,7 +430,7 @@ the same.
 
 DeGroot [27] is the standard model of the thing a count is missing. Each agent
 replaces its opinion with the weighted average of the opinions it listens to,
-and the iteration is run to where it settles. What comes out is not just a
+and the iteration is run to where it settles. The result yields more than a
 weighted number: the left Perron vector of the influence matrix is each agent's
 *social power*, the weight its ballot actually carried, and it is measured
 rather than declared. An agent nobody listens to has power zero however loudly
@@ -445,9 +443,9 @@ cite only each other never converge, whatever the arithmetic does. That is a
 fact about the reviewers, and reporting it as a number would be worse than
 reporting nothing.
 
-vissue decides which of those cases holds from the graph rather than from the
+vissue decides which of those cases applies from the graph rather than from the
 iteration, by finding the closed strongly connected components and their
-period. Deciding it from the arithmetic means asking whether a number stopped
+cycle period. Deciding it from the arithmetic means asking whether a number stopped
 moving, and a group that mixes slowly stops moving long before its members
 agree, which reads as a division that is not there.
 
@@ -458,8 +456,8 @@ to a tracker nobody has set up.
 
 DeGroot is the first model of a family rather than the last word on it. Friedkin
 and Johnsen [31] generalise it with a susceptibility: an agent moves part of the
-way toward what it hears and keeps the rest of the ballot it actually cast. It is
-a diagonal and not a scalar, which is the part that carries the meaning: a
+way toward what it hears and keeps the rest of the ballot it actually cast. The
+diagonal structure carries the meaning: a
 maintainer and a first-time reviewer are not equally movable, and a model that
 gave them one number would be averaging exactly what it was brought in to
 separate. At
@@ -470,7 +468,7 @@ settles. And the group settles while still disagreeing, which for reviewers is
 the truthful outcome, since nobody expects one to abandon their own reading
 because the room leaned the other way. What is reported is then each agent's
 position and the spread between them, because a single number would name a
-position none of them holds.
+position none of them took.
 
 The seat settles an issue through the
 [[https://leidarljos.github.io/consensus/][consensus]] crate and falls back to
@@ -479,7 +477,7 @@ anchors, so the two build the influence matrix the same way. A voter with no
 row listens to every voter alike, itself included. A row that does not name its
 writer gives the writer what the other voters give it, or =self_weight= when
 none of them names it, so rows in which every voter weighs a given voter alike
-settle as the weighted vote they describe. A golden test holds the shares, each
+settle as the weighted vote they describe. A golden test pins the shares, each
 voter's position and the social power to what a pinned release of the crate
 prints for the same ballots. What still differs is what each one reports:
 
@@ -498,13 +496,13 @@ prints for the same ballots. What still differs is what each one reports:
 Work on language-model deliberation [35] argues that both models capture only the pull of
 the group and not an agent's own internal conviction, and recovers a hidden
 anchor from the deliberation itself. That is a step past what a tracker can do.
-This has the ballot an agent cast, not the belief behind it, and the
-susceptibility anchors on the ballot, which is the part that was written down.
+The tracker records the ballot an agent cast rather than any unstated belief, and the
+susceptibility anchors on that written ballot.
 
 What is here is the one model, run to its fixed point on the ballots of one
-issue. Where the interesting question is the model itself -- what a family of
+issue. Where the interesting question is the model itself (what a family of
 update rules does to a population, how bounded confidence or activity driving
-changes the outcome --
+changes the outcome),
 [[https://github.com/seldon-code/seldon][seldon]] simulates those, and this is
 not the place to reimplement it.
 
@@ -558,7 +556,7 @@ resolved there before it was pasted.
 |------------------------------------------------+---------------------------------------------------+-----------------------------------------------------------------------------------------+------------|
 | The file is the store                          | =issues.org=, Org drawers                         | Schulte et al. [1]                                                                      | implements |
 | A plan splits into tagged children             | =--parent=, =--type=, =--tags=                    | Erol et al. [3]; Nau et al. [4]                                                         | stores     |
-| Order is a partial order, not a list           | =:BLOCKED_BY:=                                    | Weld [2]                                                                                | stores     |
+| Order is a partial order                       | =:BLOCKED_BY:=                                    | Weld [2]                                                                                | stores     |
 | The graph stays acyclic                        | =DependencyGraph=, =cycles=                       | Kahn [5]; Tarjan [6]                                                                    | implements |
 | Several nodes can run at once                  | =ready=                                           | Coffman and Graham [7]; Mokhov et al. [8]                                               | analogizes |
 | Two workers do not take the same node          | =claim=, =VISSUE_AGENT=                           | Blumofe and Leiserson [9]; Anvik et al. [11]                                            | analogizes |
@@ -576,7 +574,7 @@ resolved there before it was pasted.
 | Opinion stays anchored to the ballot           | =consensus.susceptibility=                        | Friedkin and Johnsen [31]                                                               | implements |
 | Working memory is one kind of four             | =recall=, and the three it does not build         | Sumers et al. [32]                                                                      | analogizes |
 | Conversational recall is another question      | not measured here; the section says why           | Wu et al. [33]; Maharana et al. [34]                                                    | refuses    |
-| The anchor is the ballot, not a belief         | =susceptibility= anchors what was cast            | Pokharel and Dantu [35]                                                                 | refuses    |
+| The anchor is the recorded ballot              | =susceptibility= anchors what was cast            | Pokharel and Dantu [35]                                                                 | refuses    |
 | Nothing an agent reads becomes memory          | =recall= walks declared edges; =fold= writes none | Sunil et al. [37]                                                                       | refuses    |
 | No extraction, no consolidation, no forgetting | a deed is frozen when it is made                  | Hu et al. [36]                                                                          | refuses    |
 | An ancestor walk is prior art                  | =recall=, and where its graph comes from          | Wu et al. [38]; Wang et al. [39]                                                        | analogizes |

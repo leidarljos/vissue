@@ -106,7 +106,7 @@ minted on the crates.io website; the API refuses to create them.
 Publish from the tagged commit, so the registry matches the GitHub release.
 crates.io rate-limits new crate creation; a 429 names the retry time.
 Wait for each crate to appear on the registry API before publishing the
-next one that names it. `cargo info` from the workspace reads the local
+next dependent crate. `cargo info` from the workspace reads the local
 path and is not that signal.
 
 ```console
@@ -146,7 +146,7 @@ $ git push origin vX.Y.Z
 A `.sha256` file sits beside each archive.
 Apple targets are aarch64-apple-darwin and x86_64-apple-darwin.
 Linux targets are aarch64-unknown-linux-gnu and x86_64-unknown-linux-gnu.
-Each archive holds `vissue`, `vissue-mcp` and `vissue-hud`.
+Each archive bundles `vissue`, `vissue-mcp` and `vissue-hud`.
 The job attests the archives and creates the GitHub release.
 It calls `publish-crates.yml` to publish every crate through OIDC.
 It does not start until CI on that commit is green.

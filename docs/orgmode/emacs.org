@@ -36,7 +36,7 @@ exposes them as =vissue-reject-at-point= and =vissue-resolve-at-point=.
 and stay on the CLI.
 
 A deadline in a property drawer is invisible to the agenda, because Org reads
-the planning line and nothing else. =TAGS=, =DEADLINE=, and =SCHEDULED= are
+only the planning line. =TAGS=, =DEADLINE=, and =SCHEDULED= are
 also names Org reserves, so a drawer claiming them is wrong; Org ignores it
 and =org-lint= says so. Nothing vissue writes draws an =org-lint=
 finding.
@@ -66,7 +66,7 @@ A second tool is welcome to write an =issues.org= as long as it respects
 Org's own shape. Two rules cover it:
 
 - Take the advisory lock on =<path>.lock= before a read-modify-write cycle.
-  vissue holds it across parse and write; a writer that ignores it can lose an
+  vissue acquires it across parse and write; a writer that ignores it can lose an
   edit that landed in between, with nothing to report it.
 - Put drawers under the heading, after the planning line. Org does not
   require =:PROPERTIES:= to come first, and the parser no longer does

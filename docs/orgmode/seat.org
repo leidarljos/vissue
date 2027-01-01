@@ -18,4 +18,4 @@ This crate is one habitat. The seat that sits on it is
 | May this argv run? | ljos-policyd | [[https://leidarljos.github.io/ljos-policyd/][ljos-policyd]] |
 
 =ljos sitting= opens: doctor, cards, due, island, recall, timeline, claim.
-=ljos finish= closes the session node. Walk: [[https://leidarljos.github.io/docs/sit/][Sit]] · [[https://leidarljos.github.io/docs/start/][First write]].
+=ljos finish= closes the session node. Walk: [[https://leidarljos.github.io/docs/sit/][Sit]], [[https://leidarljos.github.io/docs/start/][First write]].
