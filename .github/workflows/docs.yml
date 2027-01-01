@@ -44,15 +44,17 @@ jobs:
         with:
           name: vissue-cf-docs
           path: docs/build-cf
+          include-hidden-files: true
           retention-days: 7
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
         with:
           enablement: true
       - name: Stage robots.txt, llms.txt, llms-full.txt and sitemap.xml
         run: python3 scripts/stage_docs_seo.py docs/source docs/build https://leidarljos.github.io/vissue/
-      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: docs/build
+          include-hidden-files: true
 
   deploy:
     if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'

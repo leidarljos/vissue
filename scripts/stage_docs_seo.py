@@ -36,34 +36,41 @@ def headers_text() -> str:
         "  Cross-Origin-Opener-Policy: same-origin\n"
         "  Cross-Origin-Resource-Policy: same-origin\n"
         "  Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\n"
-        "  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://antics-api.turtletech.us https://snapper.turtletech.us; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: https:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' https://antics-api.turtletech.us https://snapper.turtletech.us; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'none'\n"
+        "  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://antics-api.turtletech.us https://snapper.turtletech.us; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://antics-api.turtletech.us https://snapper.turtletech.us; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'none'\n"
         "  Content-Signal: ai-train=yes, search=yes, ai-input=yes\n"
         "  No-Vary-Search: params\n"
         "  Vary: Accept\n"
         f"  Link: {link}\n\n"
+        "/_static/fonts/*\n"
+        "  Cache-Control: public, max-age=31536000, immutable\n\n"
         "/llms.txt\n"
         "  Content-Type: text/markdown; charset=utf-8\n"
         "  Access-Control-Allow-Origin: *\n"
+        "  ! Cross-Origin-Resource-Policy\n"
         "  Cross-Origin-Resource-Policy: cross-origin\n"
         "  Cache-Control: public, max-age=3600\n\n"
         "/llms-full.txt\n"
         "  Content-Type: text/markdown; charset=utf-8\n"
         "  Access-Control-Allow-Origin: *\n"
+        "  ! Cross-Origin-Resource-Policy\n"
         "  Cross-Origin-Resource-Policy: cross-origin\n"
         "  Cache-Control: public, max-age=3600\n\n"
         "/.well-known/agent-skills/index.json\n"
         "  Content-Type: application/json; charset=utf-8\n"
         "  Access-Control-Allow-Origin: *\n"
+        "  ! Cross-Origin-Resource-Policy\n"
         "  Cross-Origin-Resource-Policy: cross-origin\n"
         "  Cache-Control: public, max-age=3600\n\n"
         "/.well-known/agent-skills/vissue-docs/SKILL.md\n"
         "  Content-Type: text/markdown; charset=utf-8\n"
         "  Access-Control-Allow-Origin: *\n"
+        "  ! Cross-Origin-Resource-Policy\n"
         "  Cross-Origin-Resource-Policy: cross-origin\n"
         "  Cache-Control: public, max-age=3600\n\n"
         "/.well-known/security.txt\n"
         "  Content-Type: text/plain; charset=utf-8\n"
         "  Access-Control-Allow-Origin: *\n"
+        "  ! Cross-Origin-Resource-Policy\n"
         "  Cross-Origin-Resource-Policy: cross-origin\n"
         "  Cache-Control: public, max-age=3600\n"
     )
@@ -195,6 +202,7 @@ def main() -> int:
     index = index.replace(written, base)
     full = full_text(src, index, base)
     robots = (src / "robots.txt").read_text(encoding="utf-8").replace(written, base)
+    (out / ".nojekyll").write_text("", encoding="utf-8")
     (out / "robots.txt").write_text(robots, encoding="utf-8")
     (out / "llms.txt").write_text(index, encoding="utf-8")
     (out / "llms-full.txt").write_text(full, encoding="utf-8")
