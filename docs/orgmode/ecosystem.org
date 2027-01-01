@@ -53,7 +53,7 @@ rather than left implicit.
 |------+---------|
 | =NOTER_DOCUMENT= =NOTER_PAGE= and =NOTER_*= overrides | org-noter. Notes are child headlines and stay in the parent body. |
 | =INTERLEAVE_PDF= =INTERLEAVE_PAGE_NOTE= | Interleave. Do not rewrite to =NOTER_*=. |
-| =org-remark-*= =org-remark-file= | GNU ELPA org-remark (usually a notes file, not the tracker). |
+| =org-remark-*= =org-remark-file= | GNU ELPA org-remark (usually kept in a notes file). |
 
 ** Knowledge
 
@@ -70,7 +70,7 @@ rather than left implicit.
 |------+---------|
 | =ORG_GTD= =ORG_GTD_*= =PREVIOUS_ORG_GTD= | org-gtd v4. Do not fold =ORG_GTD_DEPENDS_ON= into =BLOCKED_BY=. |
 | =TRIGGER= | org-edna and org-gtd share the name. Left as edna. |
-| =dowith= =doat= =on= =at= =with= | org-secretary. Not a claim. |
+| =dowith= =doat= =on= =at= =with= | org-secretary. Distinct from a vissue claim. |
 | =notify= | GNU ELPA org-notify |
 | =REL= | boxy-headings |
 | =EMAIL= =PHONE= =ADDRESS= =BIRTHDAY= =ALIAS= =NICKNAME= | org-contacts |
@@ -120,7 +120,7 @@ are already preserved. There is no on-disk contract to own.
 | Name | Trap |
 |------+------|
 | =ID= | org-gcal stores =<event_id>/<calendar_id>=. Only treat a vissue / org-id token as an issue id. |
-| =CREATED= | org-journal writes =YYYYMMDD=, not an Org stamp. Leave it if it is not a stamp. |
+| =CREATED= | org-journal writes =YYYYMMDD=, not an Org stamp. Preserve non-timestamp values as written. |
 | =CATEGORY= | Agenda label and org-gtd area of focus share the key. |
 | =TRIGGER= | org-edna and org-gtd. |
 | =PARENT= vs =BRAIN_PARENTS= / =ORG_GTD_DEPENDS_ON= | Different graphs. |

@@ -75,8 +75,8 @@ parser-k29f            TODO      [#C]  Reject a manifest with no header
 #+end_src
 
 The blocked issue is gone from the list, which is the whole point of =ready=.
-It is the open frontier, not a schedule. A parent with =:ORDERED: t=
-holds later children out of that list until the earlier ones are
+It lists the open frontier. A parent with =:ORDERED: t=
+keeps later children out of that list until the earlier ones are
 =DONE= or =CANCELLED=.
 
 * 4. Work an issue, name what it made, and close it
@@ -101,7 +101,7 @@ unaffected.
 
 The accession in the middle is the handoff.
 [[https://leidarljos.github.io/deedar/][deedar]] mints one for the thing the work
-produced and keeps the bytes; the tracker keeps the id, so whoever picks up the
+produced and keeps the bytes; the tracker keeps the id, so whoever claims the
 next issue can open the product instead of asking what happened. Nothing here
 requires deedar to be installed: the tracker only ever stores the id.
 
@@ -136,7 +136,7 @@ parser-3xq7            TODO      [#A]  Publish the release notes
 
 * 6. Put a second worker on it
 
-This is what the graph is for. A claim records who holds an issue, so the
+This separation is what the graph provides. A claim records which identity took an issue, so the
 second worker is told there is nothing free rather than repeating the first
 one's work. The identity is an opaque string: a person, a machine, a script.
 
@@ -149,7 +149,7 @@ $ VISSUE_AGENT=impl-2 vissue ready --unclaimed
 #+end_src
 
 The second worker sees nothing to take. =claims= is the standing answer to
-who holds what:
+who claimed what:
 
 #+begin_src console
 $ vissue claims

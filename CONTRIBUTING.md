@@ -24,7 +24,7 @@ every non-MSRV job names `toolchain: 1.97.1` explicitly. The MSRV job
 must use `cargo +1.89.0`; a bare `cargo` would follow the file and
 compile 1.97.1. Bump the file and those inputs together when taking a
 new clippy. `rust-version` moves when a dependency or language feature
-requires it, as a minor bump; this is not a latest-stable-only project.
+requires it, as a minor bump, keeping older supported toolchains buildable.
 
 Before changing file rewrites, add a fixture that includes properties, body
 text, LOGBOOK entries, and CLOCK entries. Tests must show that data outside the

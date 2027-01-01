@@ -104,8 +104,8 @@ It never feeds a core generation into =issue/list.since_revision=.
 
 * Identity
 
-=initialize.params.agent= is required and non-empty. That value sticks
-on the connection. =issue/claim=, =issue/release=, =issue/update=, =issue/append= and =issue/vote= may send =agent=
+=initialize.params.agent= is required and non-empty. That value stays bound
+to the connection. =issue/claim=, =issue/release=, =issue/update=, =issue/append= and =issue/vote= may send =agent=
 to override; omitting it means use the initialize agent.
 
 Serve never falls back to process =VISSUE_AGENT= for a control client,
@@ -191,7 +191,7 @@ frontier wants the socket's.
 
 =issue/list= takes optional =project=, =state=, =ready=, =query=,
 =limit=, =offset=, =since_revision=. =query= is a case-insensitive
-substring over id, title, tags, and properties, not the body. Matching
+substring over id, title, tags, and properties (excluding the body). Matching
 the current serve revision returns ={"unchanged": true, "revision": N}=
 and no rows. List rows use =claimed_by=, not =holder=.
 
@@ -237,8 +237,7 @@ response, so the caller can apply its own result before the echo.
 - =issue/selected= after =issue/open=. Params: =id=, =project=.
 - =serve/shutting_down= when the owner is exiting. Params: ={}=.
 
-=events/since= is a pull of the on-disk log, not a substitute for
-=vault/changed=. Attached clients do not call =wait=.
+=events/since= pulls the on-disk log alongside =vault/changed=. Attached clients do not call =wait=.
 
 ** Errors
 

@@ -4,7 +4,7 @@
 
 One task per section. For the guided path through the basics, read
 [[file:getting-started.org][Getting started]] first. To wire a coding seat, read
-[[file:harness.org][Harness]].
+[[file:harness.org][seat integration]].
 
 * Send a project to another checkout
 
@@ -55,7 +55,7 @@ so fields are added rather than repurposed.
 * Hand an issue to someone as the specification
 
 =show --org= writes the heading out whole: the property drawer, the
-logbook, and the body, exactly as the file holds them.
+logbook, and the body, exactly as stored in the file.
 
 #+begin_src console
 $ vissue show --org parser-1a2b > ISSUE.org
@@ -70,8 +70,8 @@ The logbook travels with
 the export, carrying the notes written when the work was
 handed over.
 
-An issue whose text looks like credential material is exported as the
-file holds it. =body-excerpt= and =recall --excerpts= do the same, and
+An issue whose text looks like credential material is exported as stored
+in the file. =body-excerpt= and =recall --excerpts= do the same, and
 each writes a =[warn]= line naming the marker. The label is not a
 redaction: keep credentials out of issue bodies. =show --org= writes
 that line to stderr so the file it prints stays the heading.
@@ -115,18 +115,18 @@ $ vissue resolve parser-1a2b --state CANCELLED
 is connected by no edge at all, and when a sibling terminal is unresolved.
 
 Both of the first two are narrower than they sound, on purpose. "Reads as a
-reject" means the shapes a rejection is written in -- =vissue reject=,
-"superseded by", "rejected in favour of", or a heading naming the outcome -- and
+reject" means the shapes a rejection is written in (=vissue reject=,
+"superseded by", "rejected in favour of", or a heading naming the outcome) and
 not the word itself: a bug report about validation says "rejected" in every
 other sentence, and warning about those is how a check gets ignored.
 
 The mention warning is narrower twice over. The edge can be =DISCOVERED_FROM=,
 =PIVOTED_TO=, =PARENT= or =BLOCKED_BY=, because a parent naming its child is a
 stated relation already. And the prose near the link has to claim the relation
-the properties name -- "discovered while", "filed from", "pivoted to" and their
-neighbours -- because a body links other issues for every reason there is: an
+the properties name ("discovered while", "filed from", "pivoted to", and their
+neighbours), because a body links other issues for every reason there is: an
 umbrella rolls up what it does not close, a note says see also. A link that
-claims nothing is a link, not a missing edge.
+claims nothing remains an ordinary link.
 
 * What merges and what conflicts
 
@@ -151,12 +151,12 @@ $ vissue append parser-1a2b --text "landed; back-pressure still open"
 the issue is indented on the way out, so a bullet list does not split the
 heading in two.
 
-This is the counterpart to =note=. A note is one line in the logbook,
+=append= is the counterpart to =note=. A note is one line in the logbook,
 which is the audit trail of what happened to the issue; a report is prose
 about the work, which belongs under the heading where a reader looks for
 what the issue is about.
 
-* Open what the work stands on
+* Open what the work depends on
 
 =recall= is the working set for one issue: the plan above it, what blocks it
 and what each of those produced, the issue it was bounced from, and what it has
@@ -190,13 +190,13 @@ parser-3xq7: deeds += deed-patch-backpressure
 $ vissue update parser-3xq7 --state DONE
 #+end_src
 
-Whoever picks up the issue this one was blocking opens the product directly:
+Whoever claims the issue this one was blocking opens the product directly:
 
 #+begin_src console
 $ deedar get $(vissue recall parser-9k2m --deeds-only)
 #+end_src
 
-The tracker stores the accession and nothing else. =deed --remove= drops a
+The tracker stores only the accession. =deed --remove= drops a
 citation, and =deed= with neither flag lists them.
 
 * Check that the citations still resolve
@@ -240,7 +240,7 @@ reach, since a product has no project of its own and anything can stand on it.
 
 The corpus decides which namespace the argument is in. A known issue id is an
 issue whatever it looks like, so a project literally named =deed= keeps
-working. A token nobody minted reads as an accession, and nothing else does. An accession
+working. Any unminted token reads as an accession. An accession
 nobody cited answers empty rather than failing, because the product may be real
 and simply unused.
 
@@ -365,7 +365,7 @@ $ vissue claims --by grind-worker-3 --json | jq -r '.[0].claimed_at'
 The identity comes from =VISSUE_AGENT=, then =agent= in =vissue.toml=, then
 =user@host=.
 
-Moving to STARTED by any route takes the claim if no one holds it. BLOCKED
+Moving to STARTED by any route takes the claim if no one has claimed it. BLOCKED
 keeps it, because the holder is still on the issue. Returning to TODO, or
 closing, gives it up and writes a logbook note naming who held it and since
 when, so the history outlives the properties.
@@ -375,7 +375,7 @@ stamp, and flags holders whose claim is older than =stale_claim_days=
 (default 7). Logbook notes do not count: they do not name who wrote them.
 STARTED issues nobody has claimed are still listed one by one.
 
-To drop every claim stamp one identity still holds, including a stamp left on a closed heading, without changing state:
+To drop every claim stamp one identity still carries, including a stamp left on a closed heading, without changing state:
 
 #+begin_src console
 $ vissue release --holder user@old-laptop --dry-run
@@ -386,7 +386,7 @@ $ vissue release --holder impl-A --older-than 7 --why "old panel persona"
 =--dry-run= prints the same report without writing. Each released issue gets a
 logbook note naming who ran the verb and why.
 
-* Report progress on an issue someone else holds
+* Report progress on an issue someone else claimed
 
 =note= adds a dated entry to the top of an issue's logbook and touches
 nothing else.
@@ -562,7 +562,7 @@ untouched.
 
 * Attach to the optional serve cache
 
-=vissue serve -d= owns the control socket and keeps a parsed catalog in
+=vissue serve -d= binds the control socket and keeps a parsed catalog in
 memory. Interactive clients attach for =issue/ready= and push
 notifications instead of polling =wait=. The files stay the store: stop
 serve, delete the socket directory, and every CLI verb still works.
@@ -574,7 +574,7 @@ live: true
 #+end_src
 
 =initialize= must send a non-empty =agent=. A claim over the socket
-stamps that agent, not the process =VISSUE_AGENT= that started serve.
+stamps that connection agent rather than the process =VISSUE_AGENT= that started serve.
 The wire is on [[file:control.org][Control]].
 
 * Browse the terminal board
@@ -590,8 +590,8 @@ $ vissue tui --offline
 #+end_src
 
 Panes: Ready, List, Claims, Agenda, Search. Detail tabs on the selected
-row: show, excerpt, tree, related, recall. The last is the working set:
-what the node stands on and what those inputs produced. Keys (also on =?=):
+row: show, excerpt, tree, related, recall. The last tab shows the working set:
+the node's dependencies and their cited products. Keys (also on =?=):
 
 | Key | Action |
 |-----+--------|
@@ -631,7 +631,7 @@ Enter cycles to it.
 Escape on the project list unmaps the overlay; =vissue hud --toggle=
 shows it again. Closing the mapped window quits.
 =n= shows the logbook and writes a note; =d= opens the recall tab and cites a
-deed on the selected issue, refusing a value that is not an accession where you
+deed on the selected issue, refusing any non-accession value where you
 can see it. Keys are a catalog;
 =~/.config/vissue/keys.toml= remaps them; reserved =Esc=, =Enter=, =Tab= and =?=.
 =s= cycles TODO/STARTED/BLOCKED, =c= claims, =p= project, =D=/=X= close,

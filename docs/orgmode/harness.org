@@ -3,7 +3,7 @@
 #+options: toc:nil num:nil
 
 Wire =ljos-mcp= so a coding seat can cite a ticket, recall what it
-stands on, and settle agreement. The binary must be on =PATH=.
+depends on, and settle agreement. The binary must be on =PATH=.
 Restart the seat after adding the server.
 
 The tracker-only server is =vissue-mcp= if you do not want the seat.
@@ -64,8 +64,8 @@ That server speaks the verbs on the [[file:reference.org][Reference]], not the o
 * Cite a deed on a ticket
 
 #+begin_src console
-$ ljos evidence deed-…
-$ ljos deed <id> --add deed-…
+$ ljos evidence deed-<id>
+$ ljos deed <id> --add deed-<id>
 $ ljos recall <id>
 #+end_src
 

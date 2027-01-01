@@ -54,17 +54,17 @@ $ vissue ready
 parser-k29f            TODO      [#C]  Reject a manifest with no header
 ```
 
-`ready` lists what can be picked up now. The
+`ready` lists what is ready to claim now. The
 [tutorial](https://vissue.rgoswami.me/getting-started) goes on to work an issue,
 name what it made, and close it.
 
-## What holds
+## Guarantees
 
 - The file is the database: `<root>/Software/<project>/issues.org`. The root
   comes from `--root`, `VISSUE_ROOT` or a table that routes projects to checkouts.
 - `:PARENT:` groups issues under a plan and `:BLOCKED_BY:` orders them. `claim`
   is the lock, so two agents do not take the same one.
-- `recall` prints what an issue stands on, `:DEEDS:` names what its work
+- `recall` prints what an issue depends on, `:DEEDS:` names what its work
   produced, and `consensus` weighs the ballots cast on it.
 - `vissue update ID --state DONE --if-gen "$(vissue gen)"` writes only if nobody
   else wrote in between. `vissue events` is the log of writes.
