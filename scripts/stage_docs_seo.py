@@ -36,7 +36,7 @@ def headers_text() -> str:
         "  Cross-Origin-Opener-Policy: same-origin\n"
         "  Cross-Origin-Resource-Policy: same-origin\n"
         "  Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\n"
-        "  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://antics-api.turtletech.us https://snapper.turtletech.us https://app.snapper.turtletech.us; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://antics-api.turtletech.us https://snapper.turtletech.us https://app.snapper.turtletech.us; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'none'\n"
+        "  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://antics-api.turtletech.us https://snapper.turtletech.us https://app.snapper.turtletech.us https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data: https://cdn.jsdelivr.net; connect-src 'self' https://antics-api.turtletech.us https://snapper.turtletech.us https://app.snapper.turtletech.us https://cdn.jsdelivr.net; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'none'\n"
         "  Content-Signal: ai-train=yes, search=yes, ai-input=yes\n"
         "  No-Vary-Search: params\n"
         "  Vary: Accept\n"
