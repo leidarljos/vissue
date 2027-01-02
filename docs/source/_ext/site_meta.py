@@ -26,6 +26,7 @@ _OG_SCRIPT = _ROOT / ".github" / "render-og-png.sh"
 
 _TITLE = re.compile(r"^#\+title:\s*(.*?)\s*$", re.IGNORECASE)
 _DESCRIPTION = re.compile(r"^#\+description:\s*(.*?)\s*$", re.IGNORECASE)
+_FOREIGN_FONT = re.compile(r"@font-face\s*\{[^{}]*url\(\s*[\"']?https?://[^{}]*\}")
 
 # Pages Sphinx writes that have no org source.
 _GENERATED = {
@@ -163,9 +164,25 @@ def _write_og(app: Sphinx, exception: Exception | None) -> None:
     subprocess.run([str(_OG_SCRIPT), str(out)], check=True)
 
 
+def _drop_foreign_fonts(app: Sphinx, exception: Exception | None) -> None:
+    """Take the font rules that name another host out of the style sheets.
+
+    The policy of this site allows its own fonts alone. A browser reports a
+    refused font rule on every page, also for a font that no text uses.
+    """
+    if exception is not None or app.builder.format != "html":
+        return
+    for sheet in (Path(app.outdir) / "_static").rglob("*.css"):
+        styles = sheet.read_text(encoding="utf-8")
+        own = _FOREIGN_FONT.sub("", styles)
+        if own != styles:
+            sheet.write_text(own, encoding="utf-8")
+
+
 def setup(app: Sphinx) -> dict:
     app.set_translator("html", VissueHTMLTranslator, override=True)
     app.connect("builder-inited", _retarget_source_links, priority=900)
     app.connect("html-page-context", _page_meta)
     app.connect("build-finished", _write_og)
+    app.connect("build-finished", _drop_foreign_fonts)
     return {"version": "1", "parallel_read_safe": True, "parallel_write_safe": True}
